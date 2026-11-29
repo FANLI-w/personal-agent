@@ -13,6 +13,7 @@ import { SettingsDisclosure } from "./SettingsDisclosure";
 import { useResearchRead } from "./useResearchRead";
 import { useResearchStore } from "./store";
 import { usePersonalOperation } from "./usePersonalOperation";
+import { useReportAssistantPageContext } from "./assistant-page-context";
 import "./lab-workspace.scss";
 
 export function LabWorkspace() {
@@ -41,6 +42,11 @@ export function LabWorkspace() {
     }
   }, "my-labs");
   const current = labs.data?.data.groups.find((g) => g.id === actor?.member.labId);
+  useReportAssistantPageContext({
+    kind: "personal",
+    label: "课题组设置",
+    selection: current ? { kind: "research_group", id: current.id, label: current.name } : undefined,
+  }, 1);
   const detail = useResearchRead(
     (signal) => researchApi("labMembership", { params: { id: current!.id }, signal }),
     "lab-members:" + current?.id,

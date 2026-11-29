@@ -27,6 +27,13 @@ if (process.isMainFrame && location.protocol === "http:" && location.hostname ==
     listRecommendations: () => ipcRenderer.invoke("dsh-workbench-literature-recommendations"),
   };
   contextBridge.exposeInMainWorld("__DSH_WORKBENCH_LITERATURE__", literature);
+  contextBridge.exposeInMainWorld("__DSH_WORKBENCH_PANEL__", {
+    report: (id: unknown) => ipcRenderer.invoke("dsh-workbench-panel-report",
+      typeof id === "string" && /^research-[a-z-]{1,40}$/.test(id) ? id : null),
+  });
+  ipcRenderer.on("dsh-workbench-panel-request", () => {
+    window.dispatchEvent(new Event("dsh-workbench-panel-request"));
+  });
   ipcRenderer.on("dsh-workbench-literature-reset", () => {
     window.dispatchEvent(new Event("dsh-workbench-literature-reset"));
   });

@@ -1,4 +1,5 @@
 import { SessionType } from "@openim/wasm-client-sdk";
+import type { ResponseFor } from "@research-agent-platform/contracts";
 import { useRef } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -14,73 +15,104 @@ import { usePersonalOperation } from "./usePersonalOperation";
 const escapeText = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
+type CoordinatorMapping = ResponseFor<"imSession">["data"]["coordinator"];
+
+function samePersonalMapping(left: CoordinatorMapping, right: CoordinatorMapping) {
+  return (
+    left?.kind === "personal" &&
+    right?.kind === "personal" &&
+    left.researchConversationId === right.researchConversationId &&
+    left.imConversationID === right.imConversationID &&
+    !!left.peerUserID &&
+    left.peerUserID === right.peerUserID
+  );
+}
+
+/** Capture the account's own coordinator independently of the active chat pane. */
+export function captureOwnAssistantConversation() {
+  const research = useResearchStore.getState();
+  const imUserId = useUserStore.getState().selfInfo.userID;
+  const actorId = research.actor?.member.id;
+  const coordinator = research.session?.coordinator;
+  const mapping =
+    research.mappings.find((item) => samePersonalMapping(coordinator ?? null, item)) ??
+    coordinator;
+  if (!actorId || mapping?.kind !== "personal" || !mapping.peerUserID)
+    throw new Error("个人助理会话暂不可用，请等待聊天连接后重试。");
+  const isCurrent = () => {
+    const state = useResearchStore.getState();
+    const user = useUserStore.getState();
+    return (
+      state.generation === research.generation &&
+      state.actor?.member.id === actorId &&
+      state.sessionActorId === actorId &&
+      state.session?.status === "available" &&
+      state.session.user?.userID === imUserId &&
+      !!imUserId &&
+      user.selfInfo.userID === imUserId &&
+      samePersonalMapping(state.session.coordinator, mapping) &&
+      !user.isLogining
+    );
+  };
+  if (!isCurrent()) throw new Error("个人助理会话暂不可用，请等待聊天连接后重试。");
+  const read = async (signal?: AbortSignal) => {
+    if (!isCurrent()) throw new Error("登录账号已变化，请返回个人助理后重试。");
+    const { data } = await researchApi("chatConversation", {
+      params: { id: mapping.researchConversationId },
+      signal,
+    });
+    if (
+      !isCurrent() ||
+      data.id !== mapping.researchConversationId ||
+      data.kind !== "personal" ||
+      data.ownerMemberId !== actorId
+    )
+      throw new Error("个人助理会话已变化，请重新打开。");
+    return data;
+  };
+  return { mapping, generation: research.generation, isCurrent, read };
+}
+
 /** Open the pinned personal conversation for this login and stage editable text. */
 export function useOwnAssistantConversation() {
   const navigate = useNavigate();
   const operation = usePersonalOperation(true, "own-assistant-conversation");
   const opening = useRef(false);
 
-  return async (draft?: string): Promise<boolean> => {
+  return async (draft?: string, draftHint?: string): Promise<boolean> => {
     if (opening.current) return false;
     const { isCurrent } = operation.capture();
     const actorId = operation.actorId;
-    const ownMapping = useResearchStore.getState().session?.coordinator;
-    const activeMapping = useResearchStore
-      .getState()
-      .mappings.find(
-        (mapping) =>
-          !!ownMapping &&
-          mapping.researchConversationId === ownMapping.researchConversationId &&
-          mapping.imConversationID === ownMapping.imConversationID &&
-          mapping.peerUserID === ownMapping.peerUserID,
-      );
-    const mapping = activeMapping ?? ownMapping;
-    const currentSession = () => {
-      const state = useResearchStore.getState();
+    const transportReady = () => {
       const user = useUserStore.getState();
-      return (
-        state.generation === operation.generation &&
-        state.actor?.member.id === actorId &&
-        state.sessionActorId === actorId &&
-        state.session?.status === "available" &&
-        state.session.user?.userID === user.selfInfo.userID &&
-        !!user.selfInfo.userID &&
-        state.session.coordinator?.researchConversationId ===
-          mapping?.researchConversationId &&
-        state.session.coordinator?.imConversationID === mapping?.imConversationID &&
-        state.session.coordinator?.peerUserID === mapping?.peerUserID &&
-        !user.isLogining &&
-        user.connectState === "success" &&
-        user.syncState === "success"
-      );
+      return user.connectState === "success" && user.syncState === "success";
     };
-    const canCommit = () => isCurrent() && currentSession();
 
     opening.current = true;
     try {
-      if (
-        !actorId ||
-        !canCommit() ||
-        mapping?.kind !== "personal" ||
-        !mapping.peerUserID
-      )
-        throw new Error("个人助理会话暂不可用，请等待聊天连接后重试。");
+      const target = captureOwnAssistantConversation();
+      const { mapping } = target;
+      const currentSession = () => target.isCurrent() && transportReady();
+      const canCommit = () => isCurrent() && currentSession();
+      if (!canCommit()) throw new Error("个人助理会话暂不可用，请等待聊天连接后重试。");
 
-      const [authorized, conversation] = await Promise.all([
-        researchApi("chatConversation", {
-          params: { id: mapping.researchConversationId },
-        }),
+      const [, conversation] = await Promise.all([
+        target.read(),
         ensureResearchConversation(mapping),
       ]);
       if (!canCommit()) return false;
-      if (activeMapping?.transportStatus !== "ready") {
+      if (
+        !useResearchStore
+          .getState()
+          .mappings.some(
+            (item) =>
+              samePersonalMapping(item, mapping) && item.transportStatus === "ready",
+          )
+      ) {
         await useResearchStore.getState().refresh();
         if (!canCommit()) return false;
       }
       if (
-        authorized.data.id !== mapping.researchConversationId ||
-        authorized.data.kind !== "personal" ||
-        authorized.data.ownerMemberId !== actorId ||
         conversation.conversationID !== mapping.imConversationID ||
         conversation.userID !== mapping.peerUserID ||
         conversation.conversationType !== SessionType.Single
@@ -91,7 +123,8 @@ export function useOwnAssistantConversation() {
       const existingDraft = text
         ? chatDrafts.get(conversation.conversationID) || ""
         : "";
-      if (text && getCleanText(existingDraft).length + text.length > 7998)
+      const draftLength = text ? getCleanText(existingDraft).length + text.length : 0;
+      if (draftLength > 7998)
         throw new Error("个人助理聊天已有较长草稿，请先处理后再带入这段内容。");
 
       // Single-conversation selection commits synchronously. Route and draft
@@ -111,7 +144,10 @@ export function useOwnAssistantConversation() {
         return false;
       }
       if (text) {
-        const paragraph = `<p>${escapeText(text).replace(/\r\n?|\n/g, "<br>")}</p>`;
+        const hint = draftHint?.trim();
+        const staged =
+          hint && draftLength + hint.length + 2 <= 7998 ? `${text}\n\n${hint}` : text;
+        const paragraph = `<p>${escapeText(staged).replace(/\r\n?|\n/g, "<br>")}</p>`;
         saveChatDraft(conversation.conversationID, existingDraft + paragraph);
       }
       navigate(`/chat/${conversation.conversationID}`);

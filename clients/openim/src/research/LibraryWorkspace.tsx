@@ -17,6 +17,7 @@ import { ResearchLibrary } from "./ResearchLibrary";
 import { useWorkspaceAvailability } from "./useWorkspaceAvailability";
 import { WorkspaceReports } from "./WorkspaceReports";
 import { TeamLibraryWorkspace } from "./TeamLibraryWorkspace";
+import { useReportAssistantPageContext } from "./assistant-page-context";
 import "./record-workspace.scss";
 
 const librarySections = [
@@ -40,6 +41,15 @@ export function LibraryWorkspace() {
   const standards = params.get("panel") === "standards" && standardsReady;
   const index = params.get("panel") === "index" && indexReady;
   const mine = !params.has("panel") && params.get("scope") === "mine";
+  const active = reports
+    ? "reports"
+    : standards
+    ? ["templates", "methods"].includes(params.get("section") || "") ? "templates" : "standards"
+    : index ? "index"
+    : params.get("panel") === "collections" ? "collections"
+    : mine ? "mine"
+    : availability.supports(44) ? "team" : "collections";
+  useReportAssistantPageContext({ kind: "library", label: librarySections.find(section => section.key === active)?.label || "资料" });
   const openSection = (key: string) => {
     const next = new URLSearchParams();
     if (key === "mine") next.set("scope", "mine");
@@ -78,19 +88,6 @@ export function LibraryWorkspace() {
       </main>
     );
   if (availability.supports(44) || (!availability.version && mine)) {
-    const active = reports
-      ? "reports"
-      : standards
-      ? ["templates", "methods"].includes(params.get("section") || "")
-        ? "templates"
-        : "standards"
-      : index
-      ? "index"
-      : params.get("panel") === "collections"
-      ? "collections"
-      : mine
-      ? "mine"
-      : "team";
     const sections = availability.version
       ? librarySections
       : librarySections.filter(({ key }) => ["team", "mine", "reports"].includes(key));

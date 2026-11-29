@@ -75,17 +75,17 @@ test("a team view stays selected, and junk ids are ignored", () => {
   assert.equal(junk.tab, "tasks");
 });
 
-test("task navigation includes full history and names the two kinds of task", async () => {
+test("the task menu offers both creation paths and existing plan links still resolve", async () => {
   const page = await readFile(
     new URL("../src/research/DesktopWorkbench.tsx", import.meta.url),
     "utf8",
   );
   assert.match(page, /label: "我的待办"/);
   assert.match(page, /label: "团队任务"/);
-  assert.match(page, /label: "计划记录"/);
+  assert.doesNotMatch(page, /label: "计划记录"/);
+  assert.match(page, /<PlanningHistory/);
   assert.doesNotMatch(page, /label: "计划"/);
   assert.doesNotMatch(page, /label: "定时"/);
-  // The menu offers direct creation in both scopes and read access to history.
   assert.match(page, /新建课题组任务/);
   assert.match(page, /新建个人任务/);
   assert.match(page, /<Dropdown/);

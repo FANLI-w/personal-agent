@@ -1,5 +1,9 @@
 # 新 AI 接手：当前项目状态
 
+## 开发分支 · 桌面业务页个人助理
+
+桌面业务页共用当前账号的个人助理输入框。配套 API 契约 0.58.0 在本人私聊的一次提问中携带当前页面、对象与限量资料片段。资料页勾选团队 Git 仓库中的 PDF 后，可切到任务页确认加入指定任务的本机工作区。生产安装包与后端版本见下方正式版记录。
+
 ## DeepChat 1.0.8 正式版
 
 Windows x64 正式版已在 GitHub 和官网发布。主线合入 Android 离线通知服务端接入（PR #289）和个人助理回访科研决定（PR #290）。开启私聊学习后，助理可用获准的新证据接续之前的科研讨论。[官网安装包](https://deepchat.acceptcat.com/download/DeepChat_1.0.8.exe) · [发布说明](https://github.com/luoyan96/personal-agent/releases/tag/v1.0.8)

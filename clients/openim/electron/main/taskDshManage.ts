@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { teamLibraryContext } from './teamLibraryManage';
-import type { TeamLibrarySelection } from '../../src/types/teamLibrary';
+import type { TeamLibraryPathSelection, TeamLibrarySelection } from '../../src/types/teamLibrary';
 import { parseImportedSkill } from '@research-agent-platform/research-skills/import';
 import type { WorkInputs, HandoffInput } from '../../../../integrations/deepseek-harness/desktop/work-memory';
 import { app, BrowserWindow, dialog, ipcMain, net, shell } from "electron";
@@ -454,6 +454,59 @@ export function registerTaskDshBridge(
   ipcMain.handle("task-dsh-status", async (event, target: TaskTarget) => {
     const a = await authorized(event, target);
     return a.store.status(target);
+  });
+  ipcMain.handle("task-dsh-import-team-papers", async (
+    event, target: TaskTarget, selections: (TeamLibraryPathSelection & { repository: string })[], memberId: string,
+  ) => {
+    const routeAllowsTarget = () => {
+      const contents = authority(event).contents;
+      const [path, query = ""] = new URL(contents.getURL()).hash.slice(1).split("?");
+      const route = path.replace(/\/+$/, "");
+      const params = new URLSearchParams(query);
+      const selected = params.get("task");
+      const view = params.get("view");
+      const matchingTask = selected === target.taskId && (params.get("taskKind") || "personal") === target.kind;
+      const taskList = [null, "tasks"].includes(view) || (view === "team" && target.kind === "research");
+      if (route === "/workbench" && taskList && !params.has("plan") && !params.has("planning") && (!selected || matchingTask)) return;
+      if (route === "/dsh" && matchingTask) return;
+      throw Error("请在对应任务页加入论文。");
+    };
+    taskKey(target);
+    routeAllowsTarget();
+    if (!Array.isArray(selections) || !selections.length || selections.length > 6 ||
+        selections.some(selection => !selection || typeof selection.path !== "string" || !/\.pdf$/i.test(selection.path) ||
+          !/^[a-f0-9]{40}$/.test(selection.revision) || selection.revision !== selections[0].revision))
+      throw Error("请在同一仓库版本中重新选择一至六篇 PDF 论文。");
+    const a = await authorized(event, target, true, true);
+    const library = await teamLibraryContext(event);
+    if (a.c.account.metadata.memberId !== memberId || library.memberId !== memberId)
+      throw Error("资料与任务账号不一致，请重新选择论文。");
+    if (selections.some(selection => selection.repository !== library.binding.url))
+      throw Error("资料仓库已变化，请重新选择论文。");
+    const check = async () => {
+      routeAllowsTarget();
+      const current = await authorized(event, target, true, true);
+      if (current.c.account.identity !== a.c.account.identity || current.c.account.lease !== a.c.account.lease)
+        throw Error("登录已变化，请重新选择论文。");
+      await Promise.all([library.current(), a.coordinator.idle(target)]);
+      routeAllowsTarget();
+      await a.c.account.valid();
+    };
+    await library.store.verifyPublishedRevision(selections[0].revision);
+    const paths = new Set<string>();
+    const papers: { origin: { repository: string; path: string; revision: string }; bytes: Buffer }[] = [];
+    for (const selection of selections) {
+      if (paths.has(selection.path)) continue;
+      paths.add(selection.path);
+      const { bytes } = await library.store.readPath(selection);
+      if (!/^%PDF-[12]\.\d/.test(bytes.subarray(0, 8).toString("ascii")))
+        throw Error("所选文件中有内容不符合 PDF 格式的文件，请重新选择。");
+      papers.push({ origin: { repository: library.binding.url, path: selection.path, revision: selection.revision }, bytes });
+    }
+    await check();
+    // Reserve the same account/task directory used by the normal workspace.
+    if (!(await a.store.load(target))) await a.store.prepareDelivery(a.context);
+    return a.store.importTeamPapers(target, papers, check);
   });
   ipcMain.handle('task-dsh-import-team-library', async(event,target:TaskTarget,selection:TeamLibrarySelection)=>{
     const a=await authorized(event,target,true), library=await teamLibraryContext(event);

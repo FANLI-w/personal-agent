@@ -164,6 +164,64 @@ test('published Git original → native IPC → task folder preserves the exact 
   library.memberId='member_B';await assert.rejects(f.call('task-dsh-import-team-library',{revision:snapshot.revision,entryId:git.entry.id}),/账号不一致/);
 });
 
+test('two selected papers in a Git folder are added to the specific meeting task once, with durable source receipts', async t => {
+  const git = await libraryFixture(t);
+  const files = new Map([
+    ['papers/第一篇.pdf', Buffer.from('%PDF-1.4\n% synthetic source one\n%%EOF\n')],
+    ['papers/第二篇.pdf', Buffer.from('%PDF-1.4\n% synthetic source two\n%%EOF\n')],
+    ['papers/not-a-paper.pdf', Buffer.from('unverified file')],
+  ]);
+  await fs.mkdir(path.join(git.work, 'papers'));
+  await Promise.all([...files].map(([name, bytes]) => fs.writeFile(path.join(git.work, name), bytes)));
+  await git.publish(git.manifest);
+  const snapshot = await git.store.sync();
+  let checks = 0, revokeOn = Infinity;
+  const library = {
+    store: git.store, binding: git.binding, memberId: 'member_A',
+    current: async () => { if (++checks >= revokeOn) throw Error('仓库授权已撤回'); },
+  };
+  const f = await fixture(t, library);
+  const [first, second, invalid] = [...files.keys()].map(path => ({ path, repository: git.binding.url, revision: snapshot.revision }));
+  const write = (papers = [first, second], member = 'member_A') => f.call('task-dsh-import-team-papers', papers, member);
+  f.set({ hash: '#/library' });
+  await assert.rejects(write(), /对应任务页/);
+  f.set({ hash: '#/workbench?task=another-task&taskKind=research' });
+  await assert.rejects(write(), /对应任务页/);
+  f.set({ hash: '#/workbench?view=team' });
+  await assert.rejects(write([first, second], 'member_B'), /账号不一致/);
+  await assert.rejects(write([{ ...first, repository: 'https://github.com/elsewhere/fork.git' }]), /仓库已变化/);
+  await assert.rejects(write([{ ...first, path: '../第一篇.pdf' }]), /路径无效/);
+  f.set({ canSubmit: false });
+  await assert.rejects(write(), /不能执行/);
+  f.set({ canSubmit: true });
+  await assert.rejects(write([first, invalid]), /不符合 PDF/);
+  checks = 0;
+  revokeOn = 3;
+  await assert.rejects(write(), /授权已撤回/);
+  f.set({ hash: '#/workbench?task=synthetic-task&taskKind=research' });
+  const empty = await f.call('task-dsh-status');
+  assert.equal(empty.binding.localMaterials?.length ?? 0, 0);
+  assert.deepEqual(await fs.readdir(empty.binding.directory), []);
+
+  revokeOn = Infinity;
+  const [one, two] = await Promise.all([write(), write([first, second, first])]);
+  assert.deepEqual([...one, ...two].map(receipt => receipt.existing).sort(), [false, false, true, true]);
+  const persisted = await f.call('task-dsh-status');
+  assert.equal(persisted.binding.localMaterials.length, 2);
+  for (const material of persisted.binding.localMaterials) {
+    const bytes = files.get(material.paper.path);
+    assert.deepEqual(await fs.readFile(path.join(persisted.binding.directory, material.localName)), bytes);
+    assert.equal(material.paper.revision, snapshot.revision);
+    assert.equal(material.paper.repository, git.binding.url);
+    assert.equal(material.sha256, createHash('sha256').update(bytes).digest('hex'));
+  }
+  assert.equal(f.uploads(), 0);
+  await fs.writeFile(path.join(git.work, 'new.txt'), 'synthetic next commit');
+  await git.publish(git.manifest);
+  await assert.rejects(write(), /版本已变化/);
+  assert.equal((await f.call('task-dsh-status')).binding.localMaterials.length, 2);
+});
+
 test('a template and figure are imported together with deduplicated project rules and source versions',async t=>{
   const git=await libraryFixture(t);
   const ppt=Buffer.from([80,75,0,255]),image=Buffer.from([137,80,78,71,0,13,10]);

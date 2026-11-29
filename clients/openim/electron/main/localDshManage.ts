@@ -7,6 +7,7 @@ import { registerDshWorkbenchMaterialBridge } from "./dshWorkbenchMaterials";
 import { registerDshWorkbenchLiteratureBridge } from "./dshWorkbenchLiterature";
 import { registerTaskDshBridge } from './taskDshManage';
 import type { DshBounds } from "../../src/types/localDsh";
+import { allowedWorkbenchPanel, type WorkbenchPanelId, type WorkbenchPanelSnapshot } from "../utils/dshWorkbenchPanel";
 import { ensureResearchPlugin, ensureTaskContextPlugin, researchPlugin } from "../utils/dshPlugin";
 // Built independently by vite.config.ts; the packaged module has no repository-relative imports.
 const { LocalDshRuntime, prepareAccountProfile, dshBrowserCompatibility } = require("./localDshRuntime") as typeof import("../../../../integrations/deepseek-harness/desktop/local-runtime");
@@ -23,18 +24,31 @@ export function registerLocalDshBridge() {
   let relay: Awaited<ReturnType<typeof createDshRelay>> | undefined;
   let account: Awaited<ReturnType<typeof dshAccount>> | undefined;
   let generation = 0, displayRequest = 0;
+  let panelReport = 0;
+  let workbenchPanel: WorkbenchPanelSnapshot = { revision: 0 };
   let unwatchAccount: (() => void) | undefined;
   let taskHooks:ReturnType<typeof registerTaskDshBridge>;
   const accountWatch = setInterval(() => { if (account) void verifyAccount(account).catch(() => {}); }, 2000);
   accountWatch.unref();
   const snapshot = () => ({ ...runtime.state, ...(pageError ? { error: pageError } : {}), pageReady,
-    accountId: account?.metadata.memberId, model: account?.metadata.model, bundled: true });
+    accountId: account?.metadata.memberId, model: account?.metadata.model, bundled: true, workbenchPanel });
+  function publishWorkbenchPanel(panelId?: WorkbenchPanelId, accountId?: string) {
+    if (workbenchPanel.panelId === panelId && workbenchPanel.accountId === accountId) return;
+    workbenchPanel = { revision: workbenchPanel.revision + 1, ...(panelId && accountId ? { panelId, accountId } : {}) };
+    const contents = viewHost?.event.sender;
+    if (contents && !contents.isDestroyed()) contents.send("dsh-workbench-panel-changed", workbenchPanel);
+  }
+  const requestWorkbenchPanel = () => {
+    if (pageReady && view && !view.webContents.isDestroyed()) view.webContents.send("dsh-workbench-panel-request");
+  };
   const hide = () => {
     displayRequest++;
     if (view && owner && !owner.isDestroyed()) owner.removeBrowserView(view);
   };
   function disposeView() {
     hide();
+    panelReport++;
+    publishWorkbenchPanel();
     viewHost?.lifetime.abort();
     if (view && !view.webContents.isDestroyed()) view.webContents.close();
     view = undefined;
@@ -54,9 +68,14 @@ export function registerLocalDshBridge() {
       auth.contents.on("did-navigate-in-page", (_e, url, main) => {
         if (!main) return;
         const nextOnDshPage = isPage(url);
-        if (!nextOnDshPage) hide();
-        else if (!onDshPage && view && !view.webContents.isDestroyed())
+        if (!nextOnDshPage) {
+          hide();
+          panelReport++;
+          publishWorkbenchPanel();
+        } else if (!onDshPage && view && !view.webContents.isDestroyed()) {
           view.webContents.send("dsh-workbench-literature-reset");
+          requestWorkbenchPanel();
+        }
         onDshPage = nextOnDshPage;
         if (new URL(url).hash.startsWith("#/login")) void stop().catch(() => {});
       });
@@ -157,7 +176,10 @@ export function registerLocalDshBridge() {
         if (!pageReady) {
           const current = view;
           await current.webContents.loadURL(url);
-          if (epoch === generation && view === current && runtime.state.phase === 'running') pageReady = true;
+          if (epoch === generation && view === current && runtime.state.phase === 'running') {
+            pageReady = true;
+            requestWorkbenchPanel();
+          }
         }
         return;
       }
@@ -187,7 +209,10 @@ export function registerLocalDshBridge() {
         disposeView();
       });
       current.webContents.on("did-fail-load", (_e, code, _description, _url, main) => {
-        if (main && code !== -3) { pageReady = false; hide(); pageError = "DSH 页面加载失败，请点击重新连接。"; }
+      if (main && code !== -3) {
+        pageReady = false; hide(); panelReport++; publishWorkbenchPanel();
+        pageError = "DSH 页面加载失败，请点击重新连接。";
+      }
       });
       try {
         await current.webContents.loadURL("about:blank");
@@ -195,7 +220,10 @@ export function registerLocalDshBridge() {
         await current.webContents.debugger.sendCommand("Page.enable");
         await current.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: dshBrowserCompatibility });
         await current.webContents.loadURL(url);
-        if (view === current && runtime.state.phase === "running") pageReady = true;
+        if (view === current && runtime.state.phase === "running") {
+          pageReady = true;
+          requestWorkbenchPanel();
+        }
       } catch {
         if (view === current) { disposeView(); pageError = "DSH 页面加载失败，请点击重新连接。"; }
       }
@@ -233,6 +261,15 @@ export function registerLocalDshBridge() {
   }
   registerDshWorkbenchMaterialBridge((event) => workbenchConnection(event, true));
   registerDshWorkbenchLiteratureBridge((event) => workbenchConnection(event, false));
+  ipcMain.handle("dsh-workbench-panel-report", async (event, value: unknown) => {
+    if (event.sender !== view?.webContents || event.senderFrame !== view.webContents.mainFrame)
+      throw Error("科研工具页面已变化。");
+    const report = ++panelReport;
+    const connection = await workbenchConnection(event, true);
+    if (report !== panelReport) return;
+    const panelId = allowedWorkbenchPanel(value);
+    publishWorkbenchPanel(panelId, panelId ? connection.account.metadata.memberId : undefined);
+  });
   ipcMain.handle('local-dsh-pick-directory', async (event) => {
     const current = view, currentAccount = account, epoch = generation;
     const validate = async () => {

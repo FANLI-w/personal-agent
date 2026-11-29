@@ -24,6 +24,8 @@ export type TaskContext = TaskTarget & {
 };
 export type TaskDiscussionRef = { conversationId: string; messageId: string };
 export type TaskChatContext = { messages: (TaskDiscussionRef & { turnId?: string; text: string })[] };
+export type TaskPaperOrigin = { repository: string; revision: string; path: string };
+export type TaskPaperReceipt = { filename: string; existing: boolean };
 export type TaskSource = {
   kind: "artifact" | "library";
   id: string;
@@ -48,7 +50,7 @@ export type TaskBinding = TaskTarget & {
   directory: string;
   agentId?: string;
   sources: TaskSource[];
-  localMaterials?: { filename: string; localName: string; sha256: string; size: number }[];
+  localMaterials?: { filename: string; localName: string; sha256: string; size: number; paper?: TaskPaperOrigin }[];
   archive?: ArchiveReceipt;
   note: string;
   updatedAt: string;
@@ -112,14 +114,70 @@ export class DshTaskWorkspace {
     private rpc: TaskRpc,
     private valid: () => Promise<void>
   ) {}
-  private async save(binding: TaskBinding) {
+  private async save(binding: TaskBinding, beforeCommit?: () => Promise<void>) {
     await this.valid();
     const file = path.join(this.root, taskKey(binding) + ".json");
     await mkdir(this.root, { recursive: true });
     const temp = file + "." + randomUUID() + ".tmp";
     binding.updatedAt = new Date().toISOString();
-    await writeFile(temp, JSON.stringify(binding), { mode: 0o600 });
-    await rename(temp, file);
+    try {
+      await writeFile(temp, JSON.stringify(binding), { mode: 0o600 });
+      if (beforeCommit) await beforeCommit();
+      await rename(temp, file);
+    } catch (error) {
+      await unlink(temp).catch(() => {});
+      throw error;
+    }
+  }
+  async importTeamPapers(
+    target: TaskTarget,
+    papers: { origin: TaskPaperOrigin; bytes: Buffer }[],
+    reauthorize: () => Promise<void>,
+  ): Promise<TaskPaperReceipt[]> {
+    return this.exclusive(target, async () => {
+      const state = await this.status(target);
+      if (!state) throw Error("请先打开任务工作区。");
+      if (state.phase === "running" || state.binding.pending)
+        throw Error("请先结束或核对正在进行的工作，再加入论文。");
+      const binding = state.binding;
+      const materials = binding.localMaterials ??= [];
+      const results: TaskPaperReceipt[] = [];
+      const created: string[] = [];
+      let changed = false;
+      try {
+        await reauthorize();
+        for (const { origin, bytes } of papers) {
+          const filename = path.posix.basename(origin.path);
+          const sha256 = createHash("sha256").update(bytes).digest("hex");
+          const prior = await this.sameMaterial(binding, sha256);
+          const localName = prior || `paper-${sha256}.pdf`;
+          const index = materials.findIndex(item => item.localName === localName && item.sha256 === sha256);
+          results.push({ filename, existing: Boolean(prior) });
+          if (index >= 0 && materials[index].paper) continue;
+          if (index < 0 && materials.length >= 100) throw Error("本任务已记录 100 个补充素材。");
+          const destination = await this.filePath(binding, localName, true);
+          if (!prior) {
+            try {
+              await this.valid();
+              await writeFile(destination, bytes, { flag: "wx" });
+              created.push(destination);
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== "EEXIST" ||
+                  (await hashLocalFile(destination)).sha256 !== sha256) throw error;
+            }
+          }
+          const record = { filename, localName, sha256, size: bytes.length, paper: origin };
+          if (index >= 0) materials[index] = record;
+          else materials.push(record);
+          changed = true;
+        }
+        if (changed) await this.save(binding, reauthorize);
+        return results;
+      } catch (error) {
+        await Promise.allSettled(created.map(file => unlink(file)));
+        throw error;
+      }
+    });
   }
   async load(target: TaskTarget): Promise<TaskBinding | undefined> {
     await this.valid();

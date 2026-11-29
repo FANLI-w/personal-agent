@@ -27,6 +27,7 @@ async function fixture() {
     './ResearchLibrary': { ResearchLibrary: 'Legacy' },
     './TeamLibraryWorkspace': { TeamLibraryWorkspace: 'Team' },
     './WorkspaceReports': { WorkspaceReports: 'Reports' },
+    './assistant-page-context': { useReportAssistantPageContext() {} },
   };
   const load = async file => {
     const source = await readFile(new URL(`../src/research/${file}`, import.meta.url), 'utf8');

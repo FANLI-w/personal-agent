@@ -6,6 +6,7 @@ import { useEffect } from "react";
 
 import { useUserStore } from "@/store";
 
+import { DesktopAssistantArea } from "@/research/DesktopAssistantArea";
 import { PeerLibraryBridge } from "@/research/PeerLibraryBridge";
 
 import LeftNavBar from "./LeftNavBar";
@@ -52,7 +53,13 @@ export const MainContentLayout = () => {
         {researchMode && <MobileNavigation />}
         <Layout>
           <LeftNavBar />
-          <Outlet />
+          {researchMode && window.electronAPI ? (
+            <DesktopAssistantArea>
+              <Outlet />
+            </DesktopAssistantArea>
+          ) : (
+            <Outlet />
+          )}
         </Layout>
       </Layout>
     </Spin>

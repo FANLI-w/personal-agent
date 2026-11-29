@@ -32,6 +32,7 @@ import { emptySchedule } from "./task-planning";
 import { useOwnAssistantConversation } from "./useOwnAssistantConversation";
 import { workbenchTaskPath, workbenchTaskTarget } from "./workbench-links";
 import { workbenchView, personalTaskTitle, type WorkbenchTab } from "./workbench-view";
+import { assistantPageList, useReportAssistantPageContext } from "./assistant-page-context";
 
 const emptyTaskForm = {
   goal: "",
@@ -280,6 +281,20 @@ export function DesktopWorkbench() {
     cards.find(
       (card) => card.id === selected.id && card.source === selected.source,
     );
+  const focusedCard = cards.find(matches) ?? activeCard;
+  useReportAssistantPageContext(!relocated && tab === "tasks" ? {
+    kind: "task",
+    label: layout === "week" ? "任务 · 周安排" : "任务 · 我的待办",
+    selection: focusedCard
+      ? { kind: focusedCard.source, id: focusedCard.taskId ?? focusedCard.id, label: focusedCard.title, version: focusedCard.version }
+      : selectedReminder ? { kind: "reminder", id: selectedReminder.id, label: selectedReminder.title, version: selectedReminder.version } : undefined,
+    reference: focusedCard?.taskId && focusedCard.source !== "followup" ? {
+      kind: focusedCard.source,
+      id: focusedCard.taskId,
+      version: focusedCard.version,
+    } : undefined,
+    read: async () => assistantPageList("当前任务列表", cards.map(card => `${card.title} · ${workspaceStatusLabel[card.status] || card.progress.label || card.status}`)),
+  } : !relocated ? { kind: "task", label: tab === "team" ? "团队任务" : "任务 · 计划记录" } : undefined);
   const eligible = contacts
     .map((e) => e.contact)
     .filter(
@@ -379,7 +394,7 @@ export function DesktopWorkbench() {
           idempotencyKey: `${key}_confirm`,
         });
         taskId = confirmed.data.taskIds[0];
-        if (!taskId) throw new Error("计划已保存，任务暂不可读取。请在计划记录中查看。");
+        if (!taskId) throw new Error("计划已保存，任务暂不可读取。请稍后重新打开任务页核对。");
       } else {
         const created = await researchApi("createPersonalWorkTask", {
           body: { title, goal, contactIds: form.contactIds, agentContactId: null },
@@ -450,12 +465,9 @@ export function DesktopWorkbench() {
                 items: [
                   { key: "personal", label: "新建个人任务", disabled: !actor },
                   { key: "research", label: "新建课题组任务", disabled: !teamCreationAvailable },
-                  { type: "divider" },
-                  { key: "history", label: "计划记录" },
                 ],
                 onClick: ({ key }) => {
-                  if (key === "history") setTab("history");
-                  else if (key === "personal" || key === "research") startTask(key);
+                  if (key === "personal" || key === "research") startTask(key);
                 },
               }}
             >
@@ -671,6 +683,7 @@ export function DesktopWorkbench() {
                   }
                   memberNames={memberNames}
                   deliveryOpen={params.get("delivery") === "1"}
+                  materialsOpen={params.get("materials") === "1"}
                   onChanged={async () => {
                     read.invalidate();
                     await read.refresh();

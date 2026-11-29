@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 const { TeamRepositoryBinding } =
   require("./localDshRuntime") as typeof import("@research-agent-platform/contracts");
-import { authority } from "./localFolderManage";
+import { authority, parseIsolatedLocalDocument } from "./localFolderManage";
 import { desktopSessionCookie } from "../utils/desktopServer";
 import { getResearchServiceStatus } from "./windowManage";
 import { TeamLibraryStore, gitRunner, discoverRepository } from "../utils/teamLibrary";
@@ -223,6 +223,18 @@ export function registerTeamLibraryBridge(discover = discoverRepository) {
     inContext(e, async (c) => {
       const { bytes, name } = await c.store.readPath(s);
       return previewBytes(bytes, s.path, name);
+    }),
+  );
+  ipcMain.handle("team-library-read-text", (e, selected: TeamLibraryPathSelection) =>
+    inContext(e, async (c) => {
+      const { bytes, name } = await c.store.readPath(selected);
+      const extension = path.extname(name).toLowerCase();
+      if (extension === ".pdf" || extension === ".docx") {
+        const result = await parseIsolatedLocalDocument(bytes, extension === ".pdf" ? "pdf" : "docx", new AbortController().signal);
+        return result.text;
+      }
+      const preview = previewBytes(bytes, selected.path, name);
+      return preview.kind === "text" ? preview.text : "";
     }),
   );
   ipcMain.handle("team-library-open", (e, s: TeamLibrarySelection) =>

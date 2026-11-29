@@ -97,6 +97,45 @@ test('embedded workbench overrides the official DSH brand slots and supplies a r
   assert.deepEqual(events, ['dismiss', 'research-ip']);
 });
 
+test('installed extension reports the documented native panel snapshot and unsubscribes on disposal', async t => {
+  const home = mkdtempSync(path.join(tmpdir(), 'dsh-panel-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  await runtime.exports.prepareAccountProfile(home, {
+    baseURL: 'http://127.0.0.1:1', model: 'fixture', protocol: 'openai-completions', maxTokens: 1000,
+  });
+  const installed = path.join(home, 'acceptcat-task-context');
+  const manifest = JSON.parse(readFileSync(path.join(installed, 'package.json'), 'utf8'));
+  assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-layout'));
+  const events = new Map(), reports = [], cleanups = [];
+  let activePanelId = 'research-slides', onChange;
+  const window = {
+    __DSH_WORKBENCH_PANEL__: { report: async id => { reports.push(id); } },
+    addEventListener: (name, callback) => events.set(name, callback),
+    removeEventListener: name => events.delete(name),
+    dispatchEvent() {},
+    __ModuleLoader__: { load({ factory }) {
+      const plugin = factory();
+      assert.ok(plugin.inject.includes('layout'));
+      plugin.apply({
+        effect: run => cleanups.push(run()),
+        layout: { panelInfo: {
+          getSnapshot: () => ({ activePanelId }),
+          subscribe: callback => { onChange = callback; return () => { onChange = undefined; }; },
+        } },
+      });
+    } },
+  };
+  vm.runInNewContext(readFileSync(path.join(installed, 'client.mjs'), 'utf8'), { window, CustomEvent });
+  onChange();
+  activePanelId = 'research-literature'; onChange();
+  events.get('dsh-workbench-panel-request')();
+  activePanelId = null; onChange();
+  assert.deepEqual(reports, ['research-slides', 'research-literature', 'research-literature', null]);
+  cleanups.forEach(cleanup => cleanup());
+  assert.equal(onChange, undefined);
+  assert.equal(events.has('dsh-workbench-panel-request'), false);
+});
+
 test('managed account overlay preserves user plugins and contains only a credential reference', async t => {
   const home = mkdtempSync(path.join(tmpdir(), 'dsh-profile-')); t.after(() => rmSync(home, { recursive: true, force: true }));
   const client = path.resolve(new URL('../', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'));

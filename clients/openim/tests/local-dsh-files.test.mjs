@@ -20,10 +20,11 @@ test('DSH file bridge accepts native Files and material commands require user ac
     vm.runInNewContext(preload,{File,Event,window:{dispatchEvent:event=>events.push(event.type)},navigator:{userActivation:activation},process:{isMainFrame:main},location:{protocol,hostname},require:id=>{
       assert.equal(id,'electron');return{contextBridge:{exposeInMainWorld:(k,v)=>exposed[k]=v},ipcRenderer:{invoke:(...args)=>calls.push(args),on:(name,callback)=>subscribed.set(name,callback)},webUtils:{getPathForFile:f=>f.path||''}};
     }});
-    assert.equal(Object.keys(exposed).length,enabled?4:0);
+    assert.equal(Object.keys(exposed).length,enabled?5:0);
     if(!enabled) continue;
     subscribed.get('dsh-workbench-literature-reset')();
-    assert.deepEqual(events,['dsh-workbench-literature-reset']);
+    subscribed.get('dsh-workbench-panel-request')();
+    assert.deepEqual(events,['dsh-workbench-literature-reset','dsh-workbench-panel-request']);
     assert.equal(exposed.__DSH_HOST_PATHS__.pathFor(new File('C:\\public\\paper.pdf')),'C:\\public\\paper.pdf');
     assert.equal(exposed.__DSH_HOST_PATHS__.pathFor(new File()),'');
     assert.equal(exposed.__DSH_HOST_PATHS__.pathFor({path:'C:\\forged.pdf'}),'');
@@ -31,6 +32,8 @@ test('DSH file bridge accepts native Files and material commands require user ac
     await assert.rejects(exposed.__DSH_WORKBENCH_MATERIALS__.read({kind:'reference',id:'synthetic'}),/手动选择/);
     await assert.rejects(exposed.__DSH_WORKBENCH_MATERIALS__.readMany({selections:[]}),/手动选择/);
     assert.deepEqual(calls,[]);
+    exposed.__DSH_WORKBENCH_PANEL__.report('research-slides');
+    exposed.__DSH_WORKBENCH_PANEL__.report({ panel: 'research-slides', private: 'fixture' });
     exposed.__DSH_WORKBENCH_LITERATURE__.listRecommendations({refresh:true,url:'https://forged.example',account:'other'});
     activation.isActive=true;
     exposed.__DSH_DIRECTORY_PICKER__.pick();
@@ -38,6 +41,8 @@ test('DSH file bridge accepts native Files and material commands require user ac
     exposed.__DSH_WORKBENCH_MATERIALS__.read({kind:'template',id:'selected',path:'forged'});
     exposed.__DSH_WORKBENCH_MATERIALS__.readMany({selections:[{kind:'reference',id:'other'}],path:'forged'});
     assert.deepEqual(JSON.parse(JSON.stringify(calls)),[
+      ['dsh-workbench-panel-report','research-slides'],
+      ['dsh-workbench-panel-report',null],
       ['dsh-workbench-literature-recommendations'],
       ['local-dsh-pick-directory'],
       ['dsh-workbench-materials-list',{kind:'template',extensions:['.pptx']}],
@@ -61,13 +66,13 @@ const managed = (await esbuild.build({entryPoints:[path.join(client,'electron/ma
 
 test('the DSH main frame exclusively reads account data and revocation closes it without leaking a late recommendation', async () => {
   const handlers=new Map();let view,valid=true,materials,hostUrl='http://app/#/dsh',afterPick=()=>{},selection={canceled:false,filePaths:['C:\\synthetic']},picks=0;
-  const requests=[],events=[]; let accountChanged;
+  const requests=[],events=[],hostEvents=[]; let accountChanged;
   const owner={isDestroyed:()=>false,removeBrowserView:()=>{}};
-  const contents=Object.assign(new EventEmitter(),{getURL:()=>hostUrl});
+  const contents=Object.assign(new EventEmitter(),{getURL:()=>hostUrl,isDestroyed:()=>false,send:(...args)=>hostEvents.push(args)});
   class View {
     constructor(){view=this;let closed=false;const wc=this.webContents=Object.assign(new EventEmitter(),{isDestroyed:()=>closed,close:()=>{closed=true;},getURL:()=> 'http://127.0.0.1:1234/',loadURL:async()=>{},send:(...args)=>events.push(args),setWindowOpenHandler:()=>{},debugger:{attach:()=>{},sendCommand:async()=>{}}});wc.mainFrame={url:'http://127.0.0.1:1234/'};}
   }
-  const account={identity:'synthetic',lease:'one',metadata:{enabled:true,fingerprint:'one'},valid:async()=>{if(!valid)throw Error('expired');},
+  const account={identity:'synthetic',lease:'one',metadata:{enabled:true,fingerprint:'one',memberId:'member_A'},valid:async()=>{if(!valid)throw Error('expired');},
     watch: callback => { accountChanged=callback;return () => {accountChanged=undefined;}; },
     request: (route, method) => {
       const request=Object.assign(new EventEmitter(),{
@@ -92,6 +97,19 @@ test('the DSH main frame exclusively reads account data and revocation closes it
   });
   mod.exports.registerLocalDshBridge();const snapshot=await handlers.get('local-dsh-connect')({sender:contents});assert.equal(snapshot.error,undefined);
   const pick=handlers.get('local-dsh-pick-directory'),event=()=>({sender:view.webContents,senderFrame:view.webContents.mainFrame});
+  const report=handlers.get('dsh-workbench-panel-report');
+  const state=()=>handlers.get('local-dsh-status')({sender:contents}).workbenchPanel;
+  assert.deepEqual(events.shift(),['dsh-workbench-panel-request']);
+  await assert.rejects(report({sender:contents,senderFrame:{url:'http://app/'}},'research-slides'),/页面已变化/);
+  await assert.rejects(report({sender:view.webContents,senderFrame:{url:'http://127.0.0.1:1234/'}},'research-slides'),/页面已变化/);
+  await report(event(),'research-slides');
+  assert.equal(state().panelId,'research-slides');
+  assert.equal(state().accountId,'member_A');
+  assert.equal(hostEvents.at(-1)[0],'dsh-workbench-panel-changed');
+  await report(event(),'research-unknown');
+  assert.equal(state().panelId,undefined);
+  assert.equal(state().accountId,undefined);
+  await report(event(),'research-literature');
   await assert.rejects(pick({sender:contents,senderFrame:{url:'http://app/'}}),/连接已变化/);assert.equal(picks,0);
   await assert.rejects(pick({sender:view.webContents,senderFrame:{url:'http://127.0.0.1:1234/'}}),/连接已变化/);
   await assert.rejects(materials({sender:contents,senderFrame:{url:'http://app/'}}),/连接已变化/);
@@ -100,8 +118,10 @@ test('the DSH main frame exclusively reads account data and revocation closes it
   assert.equal(authorized.account,account);
   assert.equal(authorized.hostEvent.sender,contents);
   hostUrl='http://app/#/chat';contents.emit('did-navigate-in-page',{},hostUrl,true);await assert.rejects(authorized.valid(),/连接已变化/);
+  await assert.rejects(report(event(),'research-slides'),/连接已变化/);
   hostUrl='http://app/#/dsh';contents.emit('did-navigate-in-page',{},hostUrl,true);
-  assert.deepEqual(events,[['dsh-workbench-literature-reset']]);
+  assert.deepEqual(events,[['dsh-workbench-literature-reset'],['dsh-workbench-panel-request']]);
+  assert.equal(state().panelId,undefined);
   assert.equal(await pick(event()),'C:\\synthetic');
   selection={canceled:true,filePaths:[]};assert.equal(await pick(event()),undefined);
   const list=handlers.get('dsh-workbench-literature-recommendations');
@@ -131,15 +151,20 @@ test('the DSH main frame exclusively reads account data and revocation closes it
   const late=list(event());
   await flush();
   const previousView=view;
+  await report(event(),'research-competitions');
   valid=false;accountChanged();
   await flush();
   assert.equal(previousView.webContents.isDestroyed(),true);
   assert.equal(requests[1].request.aborted,true);
   await assert.rejects(authorized.valid(),/连接已变化/);
 
-  valid=true;account.lease='two';account.identity='second';
+  valid=true;account.lease='two';account.identity='second';account.metadata.memberId='member_B';
   await handlers.get('local-dsh-connect')({sender:contents});
   assert.notEqual(view,previousView);
+  assert.equal(state().panelId,undefined);
+  await report(event(),'research-papers');
+  assert.equal(state().accountId,'member_B');
+  assert.equal(state().panelId,'research-papers');
   const team=list(event());
   await flush();
   respond(requests[1].request,{source:'personal',directions:['Private direction'],items:[paper]});
