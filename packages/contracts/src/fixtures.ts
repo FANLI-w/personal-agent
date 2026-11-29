@@ -70,6 +70,7 @@ function sample(s: JsonShape, key = ''): unknown {
   if (key === 'contentBase64') return 'eA=='
   if (key === 'mediaType') return 'application/octet-stream'
   if (key === 'Idempotency-Key') return 'synthetic_command_0001'
+  if (key === 'registrationToken') return 'synthetic_android_registration'
   return 'synthetic'.padEnd(s.minLength ?? 1, 'x')
 }
 export const endpointExamples = Object.fromEntries(Object.entries(routes).map(([name, route]) => {
@@ -77,7 +78,9 @@ export const endpointExamples = Object.fromEntries(Object.entries(routes).map(([
   if(name==='saveTeamRepository') (request as {body:{url:string}}).body.url='https://github.com/synthetic/team-library'
   if (name === 'updateAssistantProactiveSettings') (request as { body: unknown }).body = { mode: 'contextual', learnFromChat: true, expectedVersion: 1 }
   if (name === 'updateMyResearchDirections' || name === 'updateLabResearchDirections') (request as { body: unknown }).body = { directions: ['Synthetic imaging'], expectedVersion: 1 }
+  if (name === 'bindAndroidPushDevice') (request as { body: { provider?: string } }).body.provider = 'fcm'
   const response = name === 'content' || name === 'researchFileContent' ? new Uint8Array([120]) : sample(z.toJSONSchema(route.response, { unrepresentable: 'any' }) as JsonShape)
+  if (name === 'bindAndroidPushDevice') (response as { data: { bindingId: string } }).data.bindingId = '00000000-0000-4000-8000-000000000002'
   if (name === 'assistantProactiveSettings') (response as { data: unknown }).data = { mode: 'contextual', learnFromChat: true, version: 1 }
   if (name === 'updateAssistantProactiveSettings') (response as { data: unknown }).data = { mode: 'contextual', learnFromChat: true, version: 2 }
   if (name === 'myResearchDirections' || name === 'labResearchDirections') (response as { data: unknown }).data = { directions: [], canEdit: name === 'myResearchDirections', version: 1 }

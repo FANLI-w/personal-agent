@@ -20,10 +20,12 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
   const secretPath=(name:string)=>{const value=env[name]??null;if(value&&!isAbsolute(value))throw new Error(`${name} must be absolute`);return value}
   const openIm={apiURL:address('OPENIM_API_URL',['http:','https:'],false),publicApiURL:address('OPENIM_PUBLIC_API_URL',['http:','https:']),publicWsURL:address('OPENIM_PUBLIC_WS_URL',['ws:','wss:']),adminID:env.OPENIM_ADMIN_ID??'imAdmin',secretFile:secretPath('OPENIM_SECRET_FILE'),callbackKeyFile:secretPath('OPENIM_CALLBACK_KEY_FILE'),policyEnforced:env.OPENIM_POLICY_ENFORCED==='1'}
   const communitySync={enabled:env.GITHUB_CATALOG_SYNC==='1',tokenFile:secretPath('GITHUB_CATALOG_TOKEN_FILE')}
+  const androidFcmCredentialsFile = secretPath('ANDROID_FCM_CREDENTIALS_FILE')
+  const androidJPushCredentialsFile = secretPath('ANDROID_JPUSH_CREDENTIALS_FILE')
   const feishu={appId:env.FEISHU_APP_ID??null,secretFile:secretPath('FEISHU_APP_SECRET_FILE')}
   if(feishu.appId&&!/^cli_[A-Za-z0-9]{4,100}$/.test(feishu.appId))throw new Error('Invalid FEISHU_APP_ID')
   // 规则注入默认在开发与生产开启；测试环境默认关闭，避免改动既有预算断言的基准。
   // 需要覆盖注入路径的用例显式传 CONSTITUTION_RULES=1。
-  return { feishu, communitySync, aiEnabled: env.B3_AI_ENABLED === '1', model: env.DEEPSEEK_MODEL ?? 'deepseek-flash', constitutionRules: env.CONSTITUTION_RULES === '1' || (env.CONSTITUTION_RULES !== '0' && mode !== 'test'), credentialKeyFile, mode, databasePath, blobRoot, host: env.HOST ?? '127.0.0.1', port, origin, openIm }
+  return { feishu, communitySync, aiEnabled: env.B3_AI_ENABLED === '1', model: env.DEEPSEEK_MODEL ?? 'deepseek-flash', constitutionRules: env.CONSTITUTION_RULES === '1' || (env.CONSTITUTION_RULES !== '0' && mode !== 'test'), credentialKeyFile, mode, databasePath, blobRoot, host: env.HOST ?? '127.0.0.1', port, origin, openIm, androidFcmCredentialsFile, androidJPushCredentialsFile }
 }
 export type Config = ReturnType<typeof readConfig>

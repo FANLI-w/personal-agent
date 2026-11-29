@@ -1,4 +1,15 @@
-# HTTP 协议 0.12.0
+# HTTP 协议
+
+## Android 个人助理通知
+
+契约 0.57.0 提供 `POST /api/v1/notifications/android/bind` 与 `POST /api/v1/notifications/android/unbind`。两条接口需要 `rap_session`、精确 `Origin` 和 `X-CSRF-Token`。账号由会话决定。`installationId` 是安装时生成并保密的随机 UUIDv4。`generation` 是安装级正安全整数，跨账号持久保存。每次启动新的绑定、换令牌或解绑操作前增加代次，网络重试沿用同一个请求及代次。
+
+- 绑定正文 `{installationId,generation,registrationToken,provider?}`，返回 `{data:{bindingId}}`。`provider` 可用 `fcm` 或 `jpush`，默认 `fcm`。`registrationToken` 为对应 SDK 返回的 Android 注册令牌或极光 Registration ID，长度 1–4096，只接受可见 ASCII。绑定成功后保存新的 `bindingId`。同一安装、关联会话、代次、渠道和令牌的准确重试保留原 `bindingId`。
+- 解绑正文 `{installationId,generation}`，返回 `{data:{unbound:true}}`。服务端保留代次来拦截延迟到达的旧请求。账号只可解绑自己的安装绑定。旧代次、同一代次的冲突操作或其他安装已持有同渠道令牌时返回 `409 VERSION_CONFLICT`。
+- 正常到期保留绑定。主动登出清除与该会话关联的绑定。提交原 Cookie 重新登录时，同账号把绑定移至新会话，切换账号则清除旧会话绑定。Android 按当前登录状态串行发起设备操作，并忽略启动时会话已切换的令牌回调和响应。换账号和关通知时清除手机上保存的绑定标识与已显示通知。更换账号后，用同一个安装 UUID 和更高代次显式绑定。
+- 推送元数据由 `type: "deepchat.assistant.push.v1"`、`bindingId`、`conversationId`、`messageId` 组成。Android 先核对当前账号的有效绑定标识，再展示通用通知。用 `messageId` 去重，点按后通过现有会话读取授权的原始消息。安装 UUID、注册令牌、研究材料及消息正文不进入推送。
+
+## 既有 HTTP 协议
 
 contract0.34新增群内公开状态与会话成员档案，以及一条消息向多个已加入本地助手发送的agentContactIds/可选turns。旧单助手响应保持，批量预算为总额且最多5位；完整请求详情仍仅发起人可读。字段、事务及权限边界见[群聊助手接口](../../docs/development/group-agent-mentions-and-visibility.md)。本次无数据库结构迁移。
 

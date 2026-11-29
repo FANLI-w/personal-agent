@@ -7,6 +7,7 @@ import { ChatWorker } from './chat-worker.js'
 import { OpenImWorker } from './openim-worker.js'
 import { PersonalFollowupWorker } from './personal-followups.js'
 import { AssistantGreetingWorker } from './assistant-greetings.js'
+import { AndroidPushWorker } from './android-push-worker.js'
 import { AssistantProjectWorker } from './assistant-projects.js'
 import { CommunityCatalogWorker } from './community-catalog.js'
 import { TaskInvitationWorker } from './task-invitation.js'
@@ -25,6 +26,7 @@ let catalogFlight:Promise<unknown>|undefined
 let memoryFlight:Promise<unknown>|undefined
 let topicFlight:Promise<unknown>|undefined
 let greetingFlight:Promise<boolean|void>|undefined
+let pushFlight:Promise<boolean|void>|undefined
 const feedbackWorker = new FeedbackWorker(db, config)
 let feedbackFlight: Promise<void> | undefined
 const stop=()=>{stopping=true;catalogWorker.close()}
@@ -34,6 +36,7 @@ const chatWorker=new ChatWorker(db,config)
 const imWorker=new OpenImWorker(db,config)
 const followupWorker=new PersonalFollowupWorker(db,config)
 const greetingWorker=new AssistantGreetingWorker(db,config)
+const pushWorker = new AndroidPushWorker(db,config)
 const projectWorker=new AssistantProjectWorker(db,config)
 const invitationWorker=new TaskInvitationWorker(db,config)
 const memoryWorker=new MemoryCompressionWorker(db,config)
@@ -59,10 +62,14 @@ try {
     const chat = await workerStep('CHAT', () => chatWorker.tick())
     const execution = await workerStep('EXECUTION', () => worker.tick())
     if (process.argv.includes('--once')) await greetingFlight
+    if ((config.androidFcmCredentialsFile || config.androidJPushCredentialsFile) && !pushFlight && !stopping) pushFlight = workerStep('ANDROID_PUSH', () => pushWorker.tick()).catch(() => {
+      console.error('Android assistant push worker unavailable.')
+    }).finally(() => { pushFlight = undefined })
+    if (process.argv.includes('--once')) await pushFlight
     const im = await workerStep('IM', () => imWorker.tick())
     if (!feedbackFlight && !stopping) feedbackFlight = feedbackWorker.tick().then(() => {}).catch(() => {
       console.error('Assistant feedback worker unavailable')
     }).finally(() => { feedbackFlight = undefined })
     if (!invitation && !reminder && !project && !chat && !execution && !im) await new Promise(resolve => setTimeout(resolve, 1000))
   } while (!stopping && !process.argv.includes('--once'))
-} finally { catalogWorker.close(); await Promise.all([catalogFlight, memoryFlight, topicFlight, greetingFlight, feedbackFlight]); db.close() }
+} finally { catalogWorker.close(); await Promise.all([catalogFlight, memoryFlight, topicFlight, greetingFlight, pushFlight, feedbackFlight]); db.close() }

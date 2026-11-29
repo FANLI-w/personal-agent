@@ -1,5 +1,8 @@
 /** Use only when simulating a historical schema from a fully migrated fixture. */
 export const rewindCompanionMigrations = `
+  DROP TABLE android_assistant_push_jobs;
+  DROP TRIGGER android_push_devices_revoke_session;
+  DROP TABLE android_push_devices;
   ALTER TABLE assistant_greetings DROP COLUMN last_morning_attempt_at;
   DROP TRIGGER IF EXISTS assistant_outreach_forget;
   DROP TRIGGER IF EXISTS assistant_outreach_withdraw;
