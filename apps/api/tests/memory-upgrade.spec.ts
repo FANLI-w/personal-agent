@@ -3,22 +3,29 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { checkDatabase, migrate, openDatabase, seed } from '../src/database.js'
+import { checkDatabase, migrate, openDatabase, seed, transaction } from '../src/database.js'
 import { currentHabit, preferenceTopic } from '../src/feedback-queue.js'
 import { assistantProactiveSettings } from '../src/assistant-greetings.js'
 
 function buildHistoricalSchema(db: ReturnType<typeof openDatabase>, version: number) {
-  db.exec('PRAGMA foreign_keys=OFF; CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,checksum TEXT NOT NULL,applied_at TEXT NOT NULL) STRICT')
   const migrationRoot = new URL('../migrations/', import.meta.url)
   const oldFiles = readdirSync(migrationRoot).filter(name => /^\d{3}-/.test(name) && Number(name.slice(0, 3)) <= version).sort()
   expect(oldFiles).toHaveLength(version)
-  for (const name of oldFiles) {
-    const sql = readFileSync(new URL(name, migrationRoot), 'utf8')
-    const checksum = createHash('sha256').update(sql).digest('hex')
-    db.exec(sql)
-    db.prepare('INSERT INTO schema_migrations VALUES(?,?,?)').run(Number(name.slice(0, 3)), checksum, '2026-11-14T01:07:26Z')
+  db.exec('PRAGMA foreign_keys=OFF')
+  try {
+    transaction(db, () => {
+      db.exec('CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,checksum TEXT NOT NULL,applied_at TEXT NOT NULL) STRICT')
+      const insertMigration = db.prepare('INSERT INTO schema_migrations VALUES(?,?,?)')
+      for (const name of oldFiles) {
+        const sql = readFileSync(new URL(name, migrationRoot), 'utf8')
+        const checksum = createHash('sha256').update(sql).digest('hex')
+        db.exec(sql)
+        insertMigration.run(Number(name.slice(0, 3)), checksum, '2026-11-14T01:07:26Z')
+      }
+    })
+  } finally {
+    db.exec('PRAGMA foreign_keys=ON')
   }
-  db.exec('PRAGMA foreign_keys=ON')
   seed(db, 'test')
 }
 
