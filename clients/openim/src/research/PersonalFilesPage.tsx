@@ -7,6 +7,8 @@ import { useState } from "react";
 import { usePersonalOperation } from "./usePersonalOperation";
 import { useResearchRead } from "./useResearchRead";
 import { formatLocalFileSize } from "./local-file-size";
+import { assistantPageList, assistantTextExcerpt, useReportAssistantPageContext } from "./assistant-page-context";
+import { assertRequestActive } from "./request-deadline";
 
 const errorMessage = (error: unknown) =>
   error instanceof Error
@@ -31,6 +33,7 @@ export function PersonalFilesPage() {
     { poll: false },
   );
   const [query, setQuery] = useState("");
+  const [selection, setSelection] = useState<{ scope: string; rel: string }>();
   const [action, setAction] = useState<{ scope: string; name: string }>();
   const [failure, setFailure] = useState<{ scope: string; message: string }>();
   const busy = action?.scope === operation.scope ? action.name : undefined;
@@ -40,6 +43,24 @@ export function PersonalFilesPage() {
   const visible = search
     ? files.filter((file) => file.rel.toLocaleLowerCase().includes(search))
     : files;
+  const selected = selection?.scope === operation.scope ? visible.find(file => file.rel === selection.rel) : undefined;
+  useReportAssistantPageContext(ready ? {
+    kind: "library",
+    label: "我的资料",
+    selection: selected ? { kind: "personal_file", id: selected.rel, label: selected.name } : undefined,
+    read: async (question, signal) => {
+      if (!selected) return assistantPageList("本机个人资料文件名", visible.map(file => file.name));
+      const { isCurrent } = operation.capture();
+      let text = "";
+      try { text = await bridge?.readPersonalText?.(selected.rel) ?? ""; }
+      catch { /* An unsupported or unreadable document supplies no text. */ }
+      assertRequestActive(signal);
+      if (!isCurrent()) throw new DOMException("账号已切换，请重新选择资料。", "AbortError");
+      if (!text.trim()) return [{ label: selected.name, text: "这份本机资料的正文暂不可读。" }];
+      const excerpt = assistantTextExcerpt(text, question, 1600);
+      return [{ label: selected.name, text: excerpt.text, citation: `本机个人资料 · ${selected.name} · ${excerpt.range}` }];
+    },
+  } : undefined, 1);
   const act = async (name: string, work: (isCurrent: () => boolean) => Promise<unknown>) => {
     const { isCurrent } = operation.capture();
     if (!isCurrent()) return;
@@ -126,7 +147,10 @@ export function PersonalFilesPage() {
             <li key={file.rel}>
               <FileTextOutlined aria-hidden="true" />
               <div className="personal-files-name">
-                <strong>{file.name}</strong>
+                  <Button type="text" size="small" aria-pressed={file.rel === selected?.rel}
+                    onClick={() => setSelection(file.rel === selected?.rel ? undefined : { scope: operation.scope, rel: file.rel })}>
+                    {file.name}
+                  </Button>
                 {file.rel !== file.name && <small>{file.rel}</small>}
               </div>
               <span className="personal-files-size">

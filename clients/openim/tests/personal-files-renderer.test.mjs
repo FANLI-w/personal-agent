@@ -28,6 +28,11 @@ async function fixture(bridge) {
   const { PersonalFilesPage } = await load("PersonalFilesPage.tsx", {
     "./personal-files.scss": {},
     "./local-file-size": await load("local-file-size.ts"),
+    "./assistant-page-context": {
+      useReportAssistantPageContext(context) { f.page = context; },
+      assistantTextExcerpt: (text) => ({ text, range: "字符 0–26" }),
+    },
+    "./request-deadline": { assertRequestActive: signal => signal.throwIfAborted() },
     "@ant-design/icons": new Proxy({}, { get: (_, key) => String(key) }),
     antd: { Button: "Button", Alert: "Alert", Input: { Search: "Search" } },
     "react/jsx-runtime": { jsx, jsxs: jsx },
@@ -66,6 +71,22 @@ async function fixture(bridge) {
 const flush = () => new Promise(setImmediate);
 const empty = { root: "C:\\Synthetic\\myfiles", name: "myfiles", files: [], truncated: false };
 const zero = { rel: "nested\\empty.txt", name: "empty.txt", size: 0 };
+
+test("the selected personal file supplies a bounded text excerpt with a display-only citation", async () => {
+  const file = { rel: "nested\\notes.txt", name: "notes.txt", size: 26 };
+  const f = await fixture({
+    personalScan: async () => ({ ...empty, files: [file] }),
+    readPersonalText: async (relative) => { assert.equal(relative, file.rel); return "Actual local document text"; },
+  });
+  f.render();
+  await f.refresh();
+  f.button("notes.txt").props.onClick();
+  f.render();
+  const [evidence] = await f.page.read("阅读这份文件", new AbortController().signal);
+  assert.equal(evidence.text, "Actual local document text");
+  assert.match(evidence.citation, /本机个人资料 · notes\.txt/);
+  assert.doesNotMatch(evidence.citation, /nested|Synthetic/);
+});
 
 test("personal files are usable without a shared folder or a service read", async () => {
   const calls = [];

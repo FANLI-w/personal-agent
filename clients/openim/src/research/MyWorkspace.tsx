@@ -13,6 +13,7 @@ import {
 } from "@ant-design/icons";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { useReportAssistantPageContext } from "./assistant-page-context";
 import { useUserStore } from "@/store";
 import { AboutContent } from "@/layout/LeftNavBar/About";
 import { PersonalSettingsContent } from "@/layout/LeftNavBar/PersonalSettings";
@@ -162,6 +163,7 @@ export function MyWorkspace() {
   const relocated = relocatedMyWorkspace(params);
   const section = sections.find((item) => item.value === requested) ?? sections[0];
   const view = section.value;
+  useReportAssistantPageContext(!relocated ? { kind: "personal", label: `我的 · ${section.label}` } : undefined);
   const generation = useResearchStore((s) => s.generation);
   const navigate = useNavigate(),
     updates = useDesktopUpdates();

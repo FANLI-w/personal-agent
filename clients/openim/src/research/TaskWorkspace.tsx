@@ -78,6 +78,7 @@ export function WorkspaceTaskDetail({
   reviewContext,
   memberNames,
   deliveryOpen,
+  materialsOpen,
 }: {
   taskId: string;
   kind: "personal" | "research";
@@ -85,9 +86,10 @@ export function WorkspaceTaskDetail({
   reviewContext?: string;
   memberNames?: Map<string, string>;
   deliveryOpen?: boolean;
+  materialsOpen?: boolean;
 }) {
   return (
-    <TaskWorkPage taskId={taskId} kind={kind} onChanged={onChanged} reviewContext={reviewContext} memberNames={memberNames} deliveryOpen={deliveryOpen}>
+    <TaskWorkPage taskId={taskId} kind={kind} onChanged={onChanged} reviewContext={reviewContext} memberNames={memberNames} deliveryOpen={deliveryOpen} materialsOpen={materialsOpen}>
       {(refresh) =>
         kind === "research" ? (
           <div className="workspace-task-detail">

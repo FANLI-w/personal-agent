@@ -44,7 +44,7 @@ export function relationshipTurn(s: ChatService, conversation: Conversation, ass
 }
 
 export function relationshipLearningVersion(s: ChatService, conversation: Conversation, assistantId: string, input: TurnInput) {
-  if (!relationshipTurn(s, conversation, assistantId, input)) return undefined
+  if (input.pageContext || !relationshipTurn(s, conversation, assistantId, input)) return undefined
   const policy = assistantProactiveSettings(s.db, s.c.actor.id)
   return policy.learnFromChat ? policy.version : undefined
 }

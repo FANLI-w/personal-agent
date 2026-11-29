@@ -12,7 +12,6 @@ import {
 } from "antd";
 import {
   CloseOutlined,
-  CommentOutlined,
   FileImageOutlined,
   FilePdfOutlined,
   FilePptOutlined,
@@ -46,7 +45,15 @@ import { nativeWorkbenchTaskPath } from "./workbench-links";
 import { RepositoryEditor } from "./RepositoryEditor";
 import SafeMessageMarkdown from "./SafeMessageMarkdown";
 import { TeamLibraryFileImport } from "./TeamLibraryFileImport";
-import { useOwnAssistantConversation } from "./useOwnAssistantConversation";
+import {
+  assistantPageList,
+  assistantTextExcerpt,
+  pageQuestionTerms,
+  useReportAssistantPageContext,
+  type AssistantPageEvidence,
+  type AssistantPageSelection,
+} from "./assistant-page-context";
+import { assertRequestActive } from "./request-deadline";
 import "./team-library.scss";
 
 const canUseMaterials = (card: WorkbenchCard) =>
@@ -89,7 +96,6 @@ function FileIcon({ entry }: { entry: TeamLibraryEntry }) {
 export function TeamLibraryWorkspace({ supported }: { supported: boolean }) {
   const navigate = useNavigate(),
     actor = useResearchStore((s) => s.actor);
-  const openAssistant = useOwnAssistantConversation();
   const operation = usePersonalOperation(true, "team-library");
   const bridge = window.electronAPI?.teamLibrary;
   const repository = useResearchRead(
@@ -115,6 +121,7 @@ export function TeamLibraryWorkspace({ supported }: { supported: boolean }) {
     path: string;
     entryId: string;
   }>();
+  const [paperMarks, setPaperMarks] = useState<{ scope: string; papers: AssistantPageSelection[] }>();
   const [previewResult, setPreviewResult] = useState<{
       entryId: string;
       scope: string;
@@ -227,27 +234,89 @@ export function TeamLibraryWorkspace({ supported }: { supported: boolean }) {
         )
       : undefined;
   const selectedName = entry?.name || selectedFile?.path.split("/").pop() || "";
-  const discussMaterials = () => {
-    if (!snapshot) return;
-    const repository = snapshot.binding.url
-      .replace(/\/$/, "")
-      .replace(/\.git$/, "")
-      .split("/")
-      .slice(-2)
-      .join("/");
-    const filePath = selectedFile?.path || (entry?.source.kind === "git" ? entry.source.path : "");
-    const projectName = snapshot.manifest.projects.find(
-      (item) => item.id === (entry ? entry.projectId : project),
-    )?.name;
-    return openAssistant(
-      [
-        selectedName ? `我想和你讨论团队资料「${selectedName}」。` : "我想请你帮我查找团队资料。",
-        `GitHub 仓库：${repository}（${snapshot.binding.branch}，${snapshot.revision.slice(0, 8)}）`,
-        projectName && `项目：${projectName}`,
-        filePath ? `文件路径：${filePath}` : nav.mode === "tree" && nav.directory && `目录：${nav.directory}`,
-      ].filter(Boolean).join("\n"),
-    );
-  };
+  const revision = snapshot?.revision;
+  const gitPath = entry?.source.kind === "git" ? entry.source.path
+    : selectedFile?.kind === "file" ? selectedFile.path : undefined;
+  const markScope = JSON.stringify([snapshotScope, revision]);
+  const marked = paperMarks?.scope === markScope ? paperMarks.papers : [];
+  const gitSelection = gitPath && revision ? {
+    kind: /\.pdf$/i.test(gitPath) ? "git_file" : "git_document",
+    id: gitPath,
+    label: selectedName,
+    revision,
+    repository: snapshot.binding.url,
+  } : undefined;
+  const shared = entry?.source.kind === "shared" ? entry.source : undefined;
+  const sharedSelection = entry && shared ? {
+    kind: /\.pdf$/i.test(entry.name) ? "research_file" : "document",
+    id: shared.fileId,
+    version: shared.version,
+    label: entry.name,
+  } : undefined;
+  const selectedPaper = gitSelection?.kind === "git_file" ? gitSelection : undefined;
+  const toggleMarked = (paper: AssistantPageSelection) => setPaperMarks({
+    scope: markScope,
+    papers: marked.some(item => item.id === paper.id)
+      ? marked.filter(item => item.id !== paper.id)
+      : [...marked, paper].slice(0, 6),
+  });
+  const projectName = snapshot?.manifest.projects.find(item => item.id === (entry?.projectId ?? project))?.name;
+  const pageLocation = nav.mode === "tree" ? nav.directory || "仓库根目录" : projectName || "项目资料";
+  useReportAssistantPageContext({
+    kind: "library",
+    label: `团队资料 · ${pageLocation}`,
+    selection: gitSelection ?? sharedSelection ?? (entry
+      ? { kind: "team_entry", id: entry.id, label: entry.name, revision }
+      : revision && nav.mode === "tree" ? { kind: "git_folder", id: nav.directory, label: pageLocation, revision } : undefined),
+    selections: paperMarks ? marked : undefined,
+    reference: shared ? { kind: "research_file", id: shared.fileId, version: shared.version } : undefined,
+    read: async (question, signal) => {
+      if (!snapshot || !revision) return [];
+      const current = await bridge?.cached();
+      assertRequestActive(signal);
+      if (!current || current.revision !== revision || !matchesBinding(current))
+        throw new Error("团队仓库或资料版本已变化，请刷新后重试。");
+      const rows = nav.mode === "tree" ? treeRows?.map(item => item.path) ?? [] : visible.map(item => item.name);
+      const evidence: AssistantPageEvidence[] = [];
+      const terms = pageQuestionTerms(question);
+      const availablePapers = (treeRows ?? []).filter(item => item.kind === "file" && /\.pdf$/i.test(item.path));
+      const mentioned = availablePapers.filter(item => {
+        const name = item.path.split("/").at(-1)!.replace(/\.pdf$/i, "").toLocaleLowerCase();
+        return question.toLocaleLowerCase().includes(name) || terms.some(term => term.length >= 3 && name.includes(term));
+      });
+      const compare = /(?:论文|文章|文献|[几哪一二两三四五六\d]篇|paper).{0,22}(?:合适|适合|对比|比较|推荐|组会)|(?:推荐|适合|比较|组会|compare|recommend).{0,22}(?:论文|文章|文献|[几哪一二两三四五六\d]篇|paper)/i.test(question);
+      const candidates = mentioned.length ? mentioned : compare ? availablePapers.slice(0, 3) : [];
+      const chosen = (marked.length ? marked : gitSelection ? [gitSelection] : candidates.map(item => ({
+        id: item.path,
+        label: item.path.split("/").at(-1)!,
+      }))).slice(0, 6);
+      for (const paper of chosen) {
+        assertRequestActive(signal);
+        let text = "";
+        try {
+          if (bridge?.readText) text = await bridge.readText({ revision, path: paper.id });
+          else {
+            const value = await bridge?.previewPath({ revision, path: paper.id });
+            if (value?.kind === "text") text = value.text;
+          }
+        } catch {
+          // A missing grant, unsupported format or extraction failure supplies no text.
+        }
+        assertRequestActive(signal);
+        const excerpt = text.trim() ? assistantTextExcerpt(text, question) : undefined;
+        evidence.push({
+          label: paper.label,
+          text: excerpt?.text || "该文件的正文暂不可读。",
+          citation: `${paper.id} @ ${revision.slice(0, 12)}${excerpt ? ` · ${excerpt.range}` : ""}`,
+        });
+      }
+      if (marked.length > 1) evidence.unshift({ label: "当前选中的论文", text: marked.map(paper => paper.label).join("、") });
+      if (entry?.summary) evidence.push({ label: `${entry.name} · 登记说明`, text: entry.summary.slice(0, 800) });
+      if (compare && availablePapers.length > chosen.length && chosen.length)
+        evidence.push({ label: "正文检索范围", text: `当前目录有 ${availablePapers.length} 份 PDF，此次仅尝试读取 ${chosen.length} 份文件的正文片段。` });
+      return [...evidence, ...assistantPageList("当前团队资料目录", rows, chosen.length ? 10 : 30)].slice(0, 8);
+    },
+  }, 1);
   const previewKey = entry
     ? `entry:${entry.id}`
     : selectedFile
@@ -957,17 +1026,27 @@ export function TeamLibraryWorkspace({ supported }: { supported: boolean }) {
                     )}
                   </div>
                 )}
-                <div className="team-library-discussion">
-                  <Button
-                    icon={<CommentOutlined aria-hidden="true" />}
-                    onClick={() => void discussMaterials()}
-                  >
-                    和个人助理讨论
-                  </Button>
-                </div>
+                {marked.length > 0 && (
+                  <div className="team-library-detail-actions" aria-label="已选论文">
+                    <span>已选 {marked.length} 篇论文</span>
+                    {marked.map(paper => (
+                      <Button key={paper.id} size="small" onClick={() => toggleMarked(paper)}
+                        aria-label={`取消选择 ${paper.label}`}>
+                        {paper.label} ×
+                      </Button>
+                    ))}
+                  </div>
+                )}
               </div>
               {(entry || selectedFile) && (
                 <aside className="team-library-detail">
+                  {selectedPaper && (
+                    <Button size="small" aria-pressed={marked.some(paper => paper.id === selectedPaper.id)}
+                      disabled={marked.length >= 6 && !marked.some(paper => paper.id === selectedPaper.id)}
+                      onClick={() => toggleMarked(selectedPaper)}>
+                      {marked.some(paper => paper.id === selectedPaper.id) ? "取消选择论文" : "选择论文"}
+                    </Button>
+                  )}
                   {entry ? (
                     <>
                       <div className="team-library-detail-title">

@@ -25,6 +25,7 @@ import { TaskExecutionStatus } from "./TaskExecutionStatus";
 import { TaskKnowledgePanel } from "./TaskKnowledgePanel";
 import { usePersonalOperation } from "./usePersonalOperation";
 import { useResearchRead } from "./useResearchRead";
+import { useReportAssistantPageContext } from "./assistant-page-context";
 import { nativeWorkbenchTaskPath } from "./workbench-links";
 import { NativeWorkbenchTaskButton } from "./NativeWorkbenchTaskButton";
 import { taskStatusFailure, taskStatusRouteMatches } from "./task-status-read";
@@ -177,12 +178,14 @@ export function TaskWorkPage({
   reviewContext,
   memberNames,
   deliveryOpen,
+  materialsOpen = false,
 }: TaskTarget & {
   children: (refresh: () => Promise<void>) => ReactNode;
   onChanged: () => Promise<void>;
   reviewContext?: string;
   memberNames?: Map<string, string>;
   deliveryOpen?: boolean;
+  materialsOpen?: boolean;
 }) {
   const bridge = window.electronAPI?.localDsh;
   const navigate = useNavigate();
@@ -260,6 +263,13 @@ export function TaskWorkPage({
   );
   const task = detail.data?.task,
     actions: string[] = task?.allowedActions || [];
+  const contextKind = kind === "personal" ? "personal_task" : "research_task";
+  useReportAssistantPageContext(task ? {
+    kind: "task",
+    label: kind === "personal" ? "个人任务" : "课题组任务",
+    selection: { kind: contextKind, id: task.id, label: task.title, version: task.version },
+    reference: { kind: contextKind, id: task.id, version: task.version },
+  } : undefined, 2);
   const serviceStatus = task && "status" in task ? task.status : "";
   const personalResult =
     kind === "personal" && task && "result" in task ? task.result : undefined;
@@ -300,6 +310,7 @@ export function TaskWorkPage({
     kind === "personal" && actions.includes("activate") && Boolean(version);
   const isOpen = (id: string) => {
     if (section[id] !== undefined) return section[id];
+    if (id === "materials") return materialsOpen;
     if (id === "plan") return !canWork && !completed;
     return id === "work" && state?.phase === "running" && !completed;
   };
@@ -1068,6 +1079,17 @@ export function TaskWorkPage({
         onToggle={() => toggle("materials")}
         nodeRef={materialsRef}
       >
+        {(state?.binding.localMaterials ?? []).map(material => material.paper ? (
+          <div className="task-work-file" key={material.localName}>
+            <div>
+              <strong>{material.filename}</strong>
+              <p className="task-work-muted">{material.paper.path} · {material.paper.revision.slice(0, 8)} · SHA256 {material.sha256.slice(0, 12)}</p>
+            </div>
+            {bridge?.taskReveal && <Button size="small" onClick={() => void command(() => bridge.taskReveal(target, material.localName))}>
+              在文件夹中显示
+            </Button>}
+          </div>
+        ) : null)}
         <details className="task-work-more">
           <summary>取用共享资料（可选）</summary>
           <p>只把你选定的版本取到本机，不必先上传本地素材。</p>

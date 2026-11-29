@@ -28,6 +28,7 @@ export type LocalLibraryBridge = {
   personalScan: () => Promise<LocalLibraryManifest>;
   openPersonalFolder: () => Promise<void>;
   revealPersonalFile: (rel: string) => Promise<void>;
+  readPersonalText: (rel: string) => Promise<string>;
   /** Copies files selected in a native picker into the current account's folder. */
   addPersonalFiles: () => Promise<LocalLibraryManifest | null>;
 };

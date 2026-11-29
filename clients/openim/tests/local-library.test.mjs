@@ -26,7 +26,7 @@ async function load(file, dependencies = {}) {
       module,
       exports: module.exports,
       require: (name) => dependencies[name] ?? realRequire(name),
-      Buffer, URL, setTimeout, clearTimeout,
+      Buffer, URL, TextDecoder, AbortController, setTimeout, clearTimeout,
     },
     { filename: file },
   );
@@ -34,6 +34,7 @@ async function load(file, dependencies = {}) {
 }
 
 const library = await load("../electron/utils/localLibrary.ts");
+const folder = await load("../electron/utils/localFolder.ts");
 const { insideRoot, resolveInRoot, libraryFileName, scanLibrary } = library;
 
 test("a relative path can never escape the registered folder", () => {
@@ -139,7 +140,9 @@ async function desktop(t) {
   const { registerLocalLibraryBridge } = await load("../electron/main/localLibraryManage.ts", {
     electron,
     "../utils/localLibrary": library,
+    "../utils/localFolder": folder,
     "./desktopAccount": account,
+    "./localFolderManage": { parseIsolatedLocalDocument: async () => ({ text: "Isolated PDF extraction fixture" }) },
   });
   registerLocalLibraryBridge();
   return {
@@ -153,6 +156,23 @@ async function desktop(t) {
     foreign: (name) => handlers.get(name)({}),
   };
 }
+
+test("personal source text stays inside the verified account and rejects sensitive paths", async (t) => {
+  const f = await desktop(t);
+  f.login("token_for_alice_1");
+  const { root } = await f.call("personal-library-status");
+  await writeFile(path.join(root, "methods.txt"), "Alice's synthetic methods");
+  await writeFile(path.join(root, "paper.pdf"), "Synthetic PDF fixture bytes");
+  await writeFile(path.join(root, "api-key.txt"), "Synthetic excluded marker");
+  assert.equal(await f.call("personal-library-read-text", "methods.txt"), "Alice's synthetic methods");
+  assert.equal(await f.call("personal-library-read-text", "paper.pdf"), "Isolated PDF extraction fixture");
+  await assert.rejects(f.call("personal-library-read-text", "api-key.txt"), /无法读取/);
+  await assert.rejects(f.foreign("personal-library-read-text"), /forbidden frame/);
+  f.login("token_for_bob___1");
+  await assert.rejects(f.call("personal-library-read-text", "methods.txt"), /ENOENT/);
+  const bob = await f.call("personal-library-status");
+  await assert.rejects(f.call("personal-library-read-text", path.relative(bob.root, path.join(root, "methods.txt"))), /无法读取|不在登记/);
+});
 
 test("a verified desktop account gets a writable myfiles folder and can use it offline", async (t) => {
   const f = await desktop(t);

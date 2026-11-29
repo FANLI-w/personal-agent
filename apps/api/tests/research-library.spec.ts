@@ -14,6 +14,7 @@ import { nextResearchContinuation } from '../src/assistant-research-continuation
 import { AndroidPushWorker } from '../src/android-push-worker.js'
 import type { AndroidPushSend } from '../src/android-push-provider.js'
 import { ChatService } from '../src/chat.js'
+import { ChatWorker } from '../src/chat-worker.js'
 import { serviceFor, type ModelCall } from '../src/execution-worker.js'
 import { backup, restore } from '../src/recovery.js'
 import * as agentFiles from '../src/agent-files.js'
@@ -131,6 +132,53 @@ describe('literature continuation from real library imports', () => {
 })
 
 describe('research library actual HTTP, SQLite and original storage',{timeout:30000},()=>{
+  it('gives the own assistant the selected eighth page and authorized conversation memory without persisting raw page excerpts as messages', async () => {
+    const s = await setup()
+    const person = await s.ok('personalConversation', {})
+    const id = person.conversation.id as string
+    const assistantId = person.agent.id as string
+    const priorText = '相位对照第二张图先别上组会，因为样本量才 4 例。'
+    const earlier = await s.ok('sendChatMessage', { text: priorText }, { id })
+    const now = new Date().toISOString()
+    s.db.prepare(`INSERT INTO assistant_relationship_memories
+      (id,owner_id,assistant_id,conversation_id,message_id,kind,subject,text,status,proactive,version,created_at,updated_at,expires_at)
+      VALUES (?,?,?,?,?,'open_thread',?,?,'active',0,1,?,?,?)`)
+      .run(randomUUID(), 'member_A', assistantId, id, earlier.message.id, '相位对照第二张图', priorText, now, now, new Date(Date.now() + 86_400_000).toISOString())
+    await s.ok('createPersonalModel', { name:'Synthetic page context model',provider:'deepseek',model:'deepseek-flash',enabled:true,apiKey:'synthetic-page-context-key' })
+    const collection = await s.create()
+    const lines = Array.from({ length: 8 }, (_, index) => index === 7 ? 'PAGE_EIGHT_REAL_CONTENT' : `OTHER_PAGE_SAMPLE_${index + 1}`)
+    const file = await s.ok('importResearchFile', {
+      expectedCollectionVersion: collection.version,
+      filename: 'eight-pages.pdf',
+      mediaType: 'application/pdf',
+      contentBase64: syntheticPdf(lines).toString('base64'),
+    }, { id: collection.id })
+    const text = '相位对照第二张图当时为什么没上组会？这份资料第 8 页讲什么？'
+    const pageContext = {
+      label: '共享原件 · eight-pages.pdf',
+      reference: { kind: 'research_file', id: file.id, version: file.version },
+      evidence: [{ label: '合成页面信息', text: 'TURN_ONLY_FRAGMENT' }],
+    }
+    const other = await s.ok('personalConversation', {}, {}, 1)
+    expect((await s.call('agentChatMessage', { text, pageContext }, { id: other.conversation.id }, 1)).status).toBe(404)
+    const sent = await s.ok('agentChatMessage', { text, pageContext }, { id })
+    expect(sent.message.text).toBe(text)
+    const model = vi.fn<ModelCall>(async () => ({text:'合成回复',failure:null,inputTokens:120,outputTokens:20,elapsedMs:5}))
+    expect(await new ChatWorker(s.db, s.config, model).tick()).toBe(true)
+    expect(model).toHaveBeenCalledOnce()
+    const { prompt } = model.mock.calls[0]![0]
+    expect(prompt).toContain('PAGE_EIGHT_REAL_CONTENT')
+    expect(prompt).toContain('第 8 页')
+    expect(prompt).not.toContain('OTHER_PAGE_SAMPLE')
+    expect(prompt).toContain('TURN_ONLY_FRAGMENT')
+    expect(JSON.parse(prompt).relationshipMemories).toEqual(expect.arrayContaining([expect.objectContaining({ text: priorText })]))
+    expect(JSON.parse(prompt).messages.flat()).toContain(priorText)
+    expect((await s.ok('chatTurn', null, { id: sent.turn.id })).status).toBe('succeeded')
+    const stored = s.db.prepare('SELECT request_json FROM chat_turns WHERE id=?').get(sent.turn.id)!
+    expect(String(stored.request_json)).not.toContain('TURN_ONLY_FRAGMENT')
+    expect(s.db.prepare("SELECT 1 FROM chat_messages WHERE document LIKE '%TURN_ONLY_FRAGMENT%'").get()).toBeUndefined()
+  })
+
   it('keeps private collections and originals invisible before search/page and across accounts, restart and idempotent replay',async()=>{
     const s=await setup(),c=await s.create(),f=await s.upload(c.id),key=randomUUID()
     expect((await s.ok('researchCollections',null,{},1)).length).toBe(0)

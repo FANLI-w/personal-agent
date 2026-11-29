@@ -19,6 +19,7 @@ import { personalModelKey, personalModelRuntime } from './personal-models.js'
 import { instant } from './ai.js'
 import type { Config } from './config.js'
 import { ApiError } from './errors.js'
+import { assistantPageEvidence, assistantPageSystem } from './assistant-page-context.js'
 import { chatModelSystem, chatInputTokenBound, chatReplyTokenReserve, dailyChatSystem } from './chat-model-input.js'
 import { queueTopicCuration, topicIndexWanted } from './topic-curator-queue.js'
 import { fitTopicIndex, topicReference, topicIndexReceipt, topicReceipt, topicSystem } from './topic-context.js'
@@ -63,6 +64,7 @@ export function reconcileChat(db: DatabaseSync, config: Config) {
       turn.status = failure === 'MODEL_UNAVAILABLE' ? 'unavailable' : failure === 'LEASE_EXPIRED_USAGE_UNCERTAIN' ? 'interrupted' : 'cancelled'
       turn.failure = failure; turn.version++; turn.updatedAt = instant()
       db.prepare('UPDATE chat_turns SET status=?,document=?,fence=fence+1,lease_owner=NULL,lease_until=NULL WHERE id=?').run(turn.status, JSON.stringify(legacyTurnDocument(turn)), turn.id)
+      if (turn.status === 'cancelled') db.prepare("UPDATE chat_turns SET request_json=json_set(request_json,'$.pageContext.evidence',json('[]')) WHERE id=? AND json_type(request_json,'$.pageContext.evidence')='array'").run(turn.id)
     }
   }
 }
@@ -326,10 +328,15 @@ export class ChatWorker {
       if(input.assistantProjectEntry)system+='\n'+(input.fileSource?assistantProjectCompactSystem:assistantProjectSystem)
       const selectedSkill=input.skill?skillContext(s,input.skill,turn.agentContactId):undefined
       if(selectedSkill)system+=skillSystem
-      const library=retrieveResearchContext(s,input,currentTurnText(s,turn.id))
+      const question = currentTurnText(s, turn.id)
+      const page = input.pageContext
+      const pageEvidence = page ? assistantPageEvidence(s, page, question) : []
+      const library = pageEvidence.length ? undefined : retrieveResearchContext(s, input, question)
       assistantStickers=Boolean(input.assistantProjectEntry&&input.dailyChat&&!input.workTaskId&&!input.scheduledFollowupId&&!input.fileSource&&!input.context.length&&!library)
       let libraryExcerpts:AgentResearchContext['excerpts']=[]
       if(library)system+='\n'+researchLibrarySystem
+      let pageExcerpts: ReturnType<typeof assistantPageEvidence> = []
+      if (page) system += '\n' + assistantPageSystem
       const document=input.fileSource?s.fileDocument(input.fileSource.messageId,group.id):undefined
       if(document)system+=fileChatSystem
       const notes=input.dailyChat?olderDialogue(s,group.id,input.inputSequence,messages,currentTurnText(s,turn.id),input.fileSource?.messageId):undefined,tasks=input.dailyChat&&group.kind!=='group'&&!input.consultationVersion?dialogueTaskState(s,group,currentTurnText(s,turn.id)):[]
@@ -347,7 +354,7 @@ export class ChatWorker {
         // IDs locate the complete current batch; optional old rows need no
         // duplicate UUIDs. Source quotes carry their own durable provenance.
         const messageRows=selected.map(m=>messageColumns.map(key=>key==='id'?currentIds.includes(m.id)?m.id:null:key==='sender'?m.senderContactId===null?null:senderIds.indexOf(m.senderContactId):m[key as keyof typeof m]))
-        return JSON.stringify({...(input.assistantProjectEntry?{projectEntrySources:projectSources}:{}),...(habits ? { senderWorkPreferences: habits } : {}),...(group.kind==='group'?{groupContext:groupPublicContext(s,group)}:{}),...(input.dailyChat?{currentRequest:{messageIds:currentIds}}:{}),...(selectedSkill?{selectedSkill}:{}),...(library?{researchLibrary:{retrieval:library.retrieval,limitation:library.limitation,excerpts:libraryExcerpts.map((e,i)=>({label:`R${i+1}`,...e}))}}:{}),...(!input.dailyChat||selectedSkill?{ownerId:s.c.actor.id,labId:s.c.actor.labId}:{}),requestedAgent,conversation,contactColumns,contacts:contacts.map(c=>contactColumns.map(key=>c[key as keyof typeof c])),senderIds,messageColumns,messages:messageRows,...(agentContext.memories.length?{memories:agentContext.memories}:{}),...(personal.records.length?{personalMemories:personal.records}:{}),...(personal.omitted?{personalMemoriesOmitted:true}:{}),...(input.assistantMode==='coordinate'?{currentRequest:s.projectedMessage(turn.inputMessageId).text,localSpecialists:assistantCandidates(s),collaboratingHumans:assistantPeople(s),collaboratingAgents:assistantTeamAgents(s)}:{}),...(context.length?{context}:{}),...(earlierMessagesOmitted?{earlierMessagesOmitted:true}:{}),...(read?{fileRead:read,fileExcerpts}:{}),...(selection.notes.summary.length||selection.notes.recalled.length?{dialogueContext:selection.notes}:{}),...(selection.tasks.length?{taskState:selection.tasks.map(t=>t.value)}:{})})
+        return JSON.stringify({...(page ? { pageContext: { label: page.label, evidence: pageExcerpts } } : {}),...(input.assistantProjectEntry?{projectEntrySources:projectSources}:{}),...(habits ? { senderWorkPreferences: habits } : {}),...(group.kind==='group'?{groupContext:groupPublicContext(s,group)}:{}),...(input.dailyChat?{currentRequest:{messageIds:currentIds}}:{}),...(selectedSkill?{selectedSkill}:{}),...(library?{researchLibrary:{retrieval:library.retrieval,limitation:library.limitation,excerpts:libraryExcerpts.map((e,i)=>({label:`R${i+1}`,...e}))}}:{}),...(!input.dailyChat||selectedSkill?{ownerId:s.c.actor.id,labId:s.c.actor.labId}:{}),requestedAgent,conversation,contactColumns,contacts:contacts.map(c=>contactColumns.map(key=>c[key as keyof typeof c])),senderIds,messageColumns,messages:messageRows,...(agentContext.memories.length?{memories:agentContext.memories}:{}),...(personal.records.length?{personalMemories:personal.records}:{}),...(personal.omitted?{personalMemoriesOmitted:true}:{}),...(input.assistantMode==='coordinate'?{currentRequest:s.projectedMessage(turn.inputMessageId).text,localSpecialists:assistantCandidates(s),collaboratingHumans:assistantPeople(s),collaboratingAgents:assistantTeamAgents(s)}:{}),...(context.length?{context}:{}),...(earlierMessagesOmitted?{earlierMessagesOmitted:true}:{}),...(read?{fileRead:read,fileExcerpts}:{}),...(selection.notes.summary.length||selection.notes.recalled.length?{dialogueContext:selection.notes}:{}),...(selection.tasks.length?{taskState:selection.tasks.map(t=>t.value)}:{})})
       }
       prompt=serialize(messages)
       if(input.dailyChat){
@@ -371,6 +378,12 @@ export class ChatWorker {
           if(!result.read.ranges.length){turn.status='failed';turn.failure='BUDGET_EXCEEDED';turn.version++;turn.updatedAt=instant();s.saveTurn(turn);return null}
           input.fileRead=result.read;turn.fileRead=result.read
           this.db.prepare('UPDATE chat_turns SET request_json=? WHERE id=?').run(JSON.stringify(input),turn.id)
+        }
+        if (page) {
+          for (const excerpt of pageEvidence) {
+            pageExcerpts.push(excerpt)
+            if (input.budget.maxTokens - chatInputTokenBound(system, serialize(currentBatch, true, read, excerpts)) < desiredOutput) pageExcerpts.pop()
+          }
         }
         if(library){
           // Current file reading has priority; bounded library passages use the
@@ -623,7 +636,7 @@ export class ChatWorker {
       }
       turn.version++; turn.updatedAt = instant(); s.saveTurn(turn)
       this.db.prepare('UPDATE chat_turns SET lease_owner=NULL,lease_until=NULL WHERE id=?').run(turn.id)
-      if(turn.status==='succeeded'&&!job.externalEndpoint&&topicMemoryTurn(job.input)){try{const c=s.contact(turn.agentContactId);if(group.kind==='personal'&&c.identity.kind==='personal_agent'&&c.identity.ownerMemberId===s.c.actor.id&&personalModelRuntime(this.db,s.c.actor,this.config).source==='personal')queueTopicCuration(this.db,s.c.actor.id,c.id,group.id,turn.id)}catch{}}
+      if(turn.status==='succeeded'&&!job.input.pageContext&&!job.externalEndpoint&&topicMemoryTurn(job.input)){try{const c=s.contact(turn.agentContactId);if(group.kind==='personal'&&c.identity.kind==='personal_agent'&&c.identity.ownerMemberId===s.c.actor.id&&personalModelRuntime(this.db,s.c.actor,this.config).source==='personal')queueTopicCuration(this.db,s.c.actor.id,c.id,group.id,turn.id)}catch{}}
       if(result.failure==='OUTPUT_LIMIT')queueIntakeOutputRecovery(s,turn.id)
     })) } finally { clearInterval(lease) }
     return true

@@ -151,6 +151,10 @@ function readRecommendations(db: DatabaseSync, actor: Actor): LiteratureRecommen
   }
 }
 
+export function publishedAssistantRecommendation(db: DatabaseSync, actor: Actor, id: string) {
+  return readRecommendations(db, actor).items.find(item => item.id === id)
+}
+
 export function recentLiteratureRecommendations(db: DatabaseSync, actor: Actor, conversationId: string, since: string, batchId?: string) {
   const { scopeKey } = resolveLiteratureDirections(db, actor)
   if (!scopeKey) return []

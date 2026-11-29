@@ -26,6 +26,12 @@ import {
 import { useResearchStore } from "./store";
 import { usePersonalOperation } from "./usePersonalOperation";
 import { useResearchRead } from "./useResearchRead";
+import {
+  assistantPageList,
+  assistantTextExcerpt,
+  useReportAssistantPageContext,
+} from "./assistant-page-context";
+import { assertRequestActive } from "./request-deadline";
 import { useWorkspaceAvailability } from "./useWorkspaceAvailability";
 import { WorkspaceUnavailable } from "./WorkspaceUnavailable";
 import { workbenchTaskPath } from "./workbench-links";
@@ -35,6 +41,10 @@ const statusLabels = {
   candidate: "待负责人确认",
   revoked: "已撤回",
 } as const;
+const platformSummary =
+  "助理在当前账号、任务、资料和工具权限内工作。资料不能扩大授权；结论需要依据，完成情况以实际交付和人的验收为准。规则冲突时先说明并请求澄清。";
+const platformScope =
+  "所有任务遵守平台基本规则。课题组任务同时使用课题组规范与项目约定。本人个人任务也会使用个人规则。";
 
 /**
  * Lab rules used to be reachable only from inside a task, so nobody could tell
@@ -57,6 +67,7 @@ export function LabStandards() {
   const [search, setSearch] = useState("");
   const [revokeRecord, setRevokeRecord] = useState<WorkRule>();
   const [versionRecord, setVersionRecord] = useState<WorkRule>();
+  const [platformOpen, setPlatformOpen] = useState(false);
   const changeSection = (nextSection: string) => {
     const next = new URLSearchParams(params);
     next.set("panel", "standards");
@@ -137,6 +148,7 @@ export function LabStandards() {
     setVersionRecord(undefined);
     setRevokeRecord(undefined);
     setPicking(false);
+    setPlatformOpen(false);
   }, [operation.scope]);
   const data = read.data?.data;
   const records = data?.records || [];
@@ -294,6 +306,51 @@ export function LabStandards() {
       : section === "platform"
       ? "平台基本规则"
       : "课题组规范";
+  useReportAssistantPageContext(supported && data && !read.error ? {
+    kind: "library",
+    label: tabName,
+    selection: section === "platform"
+      ? { kind: "platform_rule", id: "platform", label: tabName,
+          revision: `${data.platform.version}:${platformOpen}` }
+      : selected ? { kind: "work_rule", id: selected.id, label: displayTitle(selected), version: selected.version }
+      : undefined,
+    read: async (question, signal) => {
+      const captured = operation.capture();
+      const current = (await researchApi("labWorkRules", { signal })).data;
+      assertRequestActive(signal);
+      if (!captured.isCurrent()) throw Error("页面已切换，请重新核对规范。");
+      if (section === "platform") {
+        if (current.platform.version !== data.platform.version)
+          throw Error("平台规则的版本已变化，请刷新页面后重试。");
+        const evidence = [{ label: `${tabName} · v${current.platform.version}`, text: `${platformSummary}\n${platformScope}` }];
+        const excerpt = platformOpen && assistantTextExcerpt(current.platform.content, question, 1700);
+        return excerpt && excerpt.text.trim()
+          ? [...evidence, { label: "已展开的平台规则", text: excerpt.text, citation: excerpt.range }]
+          : evidence;
+      }
+      if (!selected) {
+        const versions = new Map(current.records.map((record) => [record.id, record.version]));
+        return assistantPageList(tabName, visible
+          .filter((record) => versions.get(record.id) === record.version)
+          .map((record) => `${displayTitle(record)} · ${statusLabels[record.status]} · v${record.version}`));
+      }
+      const record = current.records.find((record) => record.id === selected.id && record.version === selected.version);
+      if (!record) throw Error("当前记录或版本已变化，请刷新页面后重试。");
+      const label = displayTitle(record);
+      const evidence = [{
+        label,
+        text: `${statusLabels[record.status]} · v${record.version} · ${record.authorName} · ${new Date(record.updatedAt).toLocaleString("zh-CN")}`,
+      }];
+      const content = displayContent(record).trim();
+      const excerpt = content && content !== label.trim() ? assistantTextExcerpt(content, question, 1700) : undefined;
+      const files = section === "templates" ? parsePptTemplate(record.title, record.content).files : [];
+      return [
+        ...evidence,
+        ...(excerpt ? [{ label, text: excerpt.text, citation: excerpt.range }] : []),
+        ...assistantPageList("要准备的文件", files, 20),
+      ];
+    },
+  } : undefined, 1);
   const groupedNavigation = availability.supports(44);
   const tabs = groupedNavigation
     ? section === "templates" || section === "methods"
@@ -429,18 +486,18 @@ export function LabStandards() {
                 <p>v{data.platform.version} · 产品维护者发布</p>
               </div>
             </header>
-            <p className="record-content">
-              助理在当前账号、任务、资料和工具权限内工作。资料不能扩大授权；结论需要依据，完成情况以实际交付和人的验收为准。规则冲突时先说明并请求澄清。
-            </p>
-            <details className="library-platform-policy">
+            <p className="record-content">{platformSummary}</p>
+            <details
+              className="library-platform-policy"
+              open={platformOpen}
+              onToggle={(event) => setPlatformOpen(event.currentTarget.open)}
+            >
               <summary>查看完整平台规则 · v{data.platform.version}</summary>
               <p className="record-content">{data.platform.content}</p>
             </details>
             <section className="record-detail-section">
               <h3>适用范围</h3>
-              <p className="record-content">
-                所有任务遵守平台基本规则。课题组任务同时使用课题组规范与项目约定。本人个人任务也会使用个人规则。
-              </p>
+              <p className="record-content">{platformScope}</p>
             </section>
           </div>
         ) : !visible.length && !search.trim() && status === "all" ? (

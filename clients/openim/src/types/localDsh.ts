@@ -1,4 +1,5 @@
 import type { TaskDocument, TaskTarget } from "../../../../integrations/deepseek-harness/desktop/task-workspace";
+import type { WorkbenchPanelSnapshot } from "../../../../integrations/deepseek-harness/desktop/workbench-panel";
 
 export type LocalDshSnapshot = {
   phase: "stopped" | "starting" | "running" | "stopping" | "error";
@@ -10,9 +11,11 @@ export type LocalDshSnapshot = {
   accountId?: string;
   model?: string;
   bundled?: boolean;
+  workbenchPanel?: WorkbenchPanelSnapshot;
 };
 export type DshBounds = { x: number; y: number; width: number; height: number };
 export type LocalDshBridge = {
+  onWorkbenchPanel?: (listener: (panel: WorkbenchPanelSnapshot) => void) => () => void;
   taskReadDocument?: (target: TaskTarget, name: string) => Promise<TaskDocument>;
   taskSaveDocument: (target: TaskTarget, name: string, text: string, digest: string) => Promise<TaskDocument>;
   taskOpenDocument: (target: TaskTarget, name: string) => Promise<void>;
@@ -24,6 +27,7 @@ export type LocalDshBridge = {
   taskImportLibrary: (target: import('../../../../integrations/deepseek-harness/desktop/task-workspace').TaskTarget, rels: string[]) => Promise<boolean>;
   taskImportPersonalLibrary: (target: TaskTarget, rels: string[]) => Promise<boolean>;
   taskImportTeamLibrary: (target: import('../../../../integrations/deepseek-harness/desktop/task-workspace').TaskTarget, selection: import('./teamLibrary').TeamLibrarySelection) => Promise<{count:number;revision:string}>;
+  taskImportTeamPapers?: (target: TaskTarget, selections: (import('./teamLibrary').TeamLibraryPathSelection & { repository: string })[], memberId: string) => Promise<import('../../../../integrations/deepseek-harness/desktop/task-workspace').TaskPaperReceipt[]>;
   taskReveal: (target: import('../../../../integrations/deepseek-harness/desktop/task-workspace').TaskTarget, name?: string) => Promise<void>;
   taskArchive: (target: import('../../../../integrations/deepseek-harness/desktop/task-workspace').TaskTarget,
     selection: import('../../../../integrations/deepseek-harness/desktop/material-archive').ArchiveSelection,

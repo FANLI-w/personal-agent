@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
-import { promises as fs } from "node:fs";
+import { constants, promises as fs, type Stats } from "node:fs";
 import path from "node:path";
 import {
   copyPersonalFiles,
@@ -13,8 +13,13 @@ import {
   type LocalLibraryManifest,
 } from "../utils/localLibrary";
 import { desktopAccountIdentity, desktopCredentials, desktopSessionMemberId } from "./desktopAccount";
+import { excludedLocalName, localFolderKind, localFolderLimits } from "../utils/localFolder";
+import { parseIsolatedLocalDocument } from "./localFolderManage";
 
 const userData = () => app.getPath("userData");
+const sameFile = (a: Stats, b: Stats) =>
+  a.isFile() && a.nlink === 1 && a.dev === b.dev && a.ino === b.ino &&
+  a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 
 function senderWindow(event: Electron.IpcMainInvokeEvent) {
   const window = BrowserWindow.fromWebContents(event.sender);
@@ -60,6 +65,7 @@ async function personalFolder(event: Electron.IpcMainInvokeEvent) {
 }
 
 export function registerLocalLibraryBridge() {
+  let reading = 0;
   ipcMain.handle("local-library-status", async (event) => {
     senderWindow(event);
     const directory = userData();
@@ -118,6 +124,47 @@ export function registerLocalLibraryBridge() {
     const { file } = await resolveLibraryFile(root, rel);
     await valid();
     shell.showItemInFolder(file);
+  });
+  ipcMain.handle("personal-library-read-text", async (event, rel: unknown) => {
+    const { root, valid } = await personalFolder(event);
+    if (typeof rel !== "string" || rel.split(/[\\/]/).some(excludedLocalName))
+      throw new Error("无法读取这份个人资料。");
+    const kind = localFolderKind(rel);
+    if (!kind) return "";
+    if (reading >= 2) throw new Error("个人资料正在读取，请稍后重试。");
+    reading++;
+    try {
+      const { file, info } = await resolveLibraryFile(root, rel);
+      const max = kind === "text" ? localFolderLimits.textBytes : localFolderLimits.pdfBytes;
+      if (!info.size || info.size > max || info.nlink !== 1) return "";
+      const verify = async () => {
+        await valid();
+        if (!sameFile((await resolveLibraryFile(root, rel)).info, info)) throw new Error("资料版本已变化，请重新选择。");
+      };
+      const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      let bytes: Buffer;
+      try {
+        if (!sameFile(await handle.stat(), info)) throw new Error("资料版本已变化，请重新选择。");
+        await verify();
+        bytes = Buffer.alloc(info.size);
+        let offset = 0;
+        while (offset < bytes.length) {
+          const { bytesRead } = await handle.read(bytes, offset, Math.min(65536, bytes.length - offset), offset);
+          if (!bytesRead) throw new Error("资料版本已变化，请重新选择。");
+          offset += bytesRead;
+        }
+        if (!sameFile(await handle.stat(), info)) throw new Error("资料版本已变化，请重新选择。");
+      } finally {
+        await handle.close();
+      }
+      await verify();
+      const text = kind === "text" ? new TextDecoder("utf-8", { fatal: true }).decode(bytes) :
+        (await parseIsolatedLocalDocument(bytes, kind, new AbortController().signal)).text;
+      await verify();
+      return /[\x00-\x08\x0b\x0e-\x1f]/.test(text) ? "" : text.slice(0, 200000);
+    } finally {
+      reading--;
+    }
   });
   ipcMain.handle("personal-library-add-files", async (event): Promise<LocalLibraryManifest | null> => {
     const { root, valid } = await personalFolder(event);

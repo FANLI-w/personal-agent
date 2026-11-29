@@ -68,7 +68,7 @@ test("rules are summarised instead of asking for more input", async () => {
 
 // Execute the actual work page against returned service snapshots. Transport and
 // the React host are controlled; no account data or desktop IPC is touched.
-async function workPageHost({ kind = "research", status = "completed", deliveries = [], result, localState, allowedActions = [], bridge } = {}) {
+async function workPageHost({ kind = "research", status = "completed", deliveries = [], result, localState, allowedActions = [], bridge, materialsOpen = false } = {}) {
   const ts = (await import("typescript")).default;
   const vm = await import("node:vm");
   const source = await read("../src/research/TaskWorkPage.tsx");
@@ -87,6 +87,7 @@ async function workPageHost({ kind = "research", status = "completed", deliverie
     antd: { Alert: "Alert", Button: "Button", Checkbox: "Checkbox", Input: { TextArea: "TextArea" }, Select: "Select" },
     "./task-delivery-command": { deliveryFilename: name => name.split(/[\\/]/).at(-1), deliveryDisplaySummary: summary => summary.replace(/delivery-[a-f0-9]{64}[\\/]/g, "") },
     "./api": { researchApi: async () => { throw Error("render must not write"); } },
+    "./assistant-page-context": { useReportAssistantPageContext() {} },
     "./useResearchRead": { useResearchRead: (_read, key) => ({ data: key.startsWith("work-page:") ? { task, artifacts: [], deliverables: deliveries } : undefined, refresh: async () => {} }) },
     "./usePersonalOperation": { usePersonalOperation: () => ({ scope: "synthetic", capture: () => ({ isCurrent: () => true }) }) },
     "./task-dsh-events": { taskEventRows: () => [] },
@@ -98,7 +99,7 @@ async function workPageHost({ kind = "research", status = "completed", deliverie
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, context);
   return () => {
     hook = 0;
-    return module.exports.TaskWorkPage({ taskId: task.id, kind, onChanged: async () => {}, children: () => "Arrangement controls" });
+    return module.exports.TaskWorkPage({ taskId: task.id, kind, materialsOpen, onChanged: async () => {}, children: () => "Arrangement controls" });
   };
 }
 async function renderWorkPage(options) {
@@ -109,6 +110,14 @@ function renderText(node) {
   if (node && typeof node === "object") return [node.props?.text || "", renderText(node.props?.children)].join(" ");
   return typeof node === "string" || typeof node === "number" ? String(node) : "";
 }
+test("a task materials link opens the persisted PDF with its source path and checksum", async () => {
+  const state = { phase: "ready", events: [], files: [], binding: {
+    directory: "http-fixture", sources: [], localMaterials: [{ filename: "demo.pdf", localName: "paper-demo.pdf",
+      sha256: "a".repeat(64), size: 20, paper: { path: "papers/demo.pdf", revision: "b".repeat(40), repository: "synthetic" } }],
+  } };
+  const tree = await renderWorkPage({ localState: state, materialsOpen: true });
+  assert.match(renderText(tree).replace(/\s+/g, " "), /papers\/demo\.pdf · bbbbbbbb · SHA256 aaaaaaaaaaaa/);
+});
 const delivery = (revision, decision) => ({ id: `delivery_${revision}`, revision, summary: `Report revision ${revision}`, artifactRefs: [], sources: [{ label: `report-v${revision}.pdf`, locator: "synthetic" }], review: { decision, comment: `Review ${revision}` } });
 test("a completed task shows its reviewed delivery and keeps an empty work area collapsed", async () => {
   const text = renderText(await renderWorkPage({ deliveries: [delivery(1, "accepted")] }));
@@ -197,6 +206,7 @@ async function statusHost(readStatus) {
     "react-router-dom": { useNavigate: () => () => {}, Link: "Link" },
     antd: { Alert: "Alert", Button: "Button", Checkbox: "Checkbox", Input: { TextArea: "TextArea" }, Select: "Select" },
     "./usePersonalOperation": { usePersonalOperation: () => ({ scope: "synthetic", capture: () => ({ isCurrent: () => true }) }) },
+    "./assistant-page-context": { useReportAssistantPageContext() {} },
     "./useResearchRead": { useResearchRead: (_read, key) => ({ data: key.startsWith("work-page:") ? { task: { id: "synthetic_task", title: "Synthetic task", status: "completed", allowedActions: [] }, artifacts: [], deliverables: [] } : undefined, refresh: async () => {} }) },
     "./task-dsh-events": { taskEventRows: () => [] },
     "./task-planning": { taskStateLabels: {} },

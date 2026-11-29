@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Research Agent Platform B0 contract",
-    "version": "0.57.0"
+    "version": "0.58.0"
   },
   "paths": {
     "/api/v1/library/repository": {
@@ -79205,6 +79205,87 @@
                       "acceptLimitations"
                     ],
                     "additionalProperties": false
+                  },
+                  "pageContext": {
+                    "type": "object",
+                    "properties": {
+                      "label": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                      },
+                      "evidence": {
+                        "maxItems": 8,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "label": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "text": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1800
+                            },
+                            "citation": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 500
+                            }
+                          },
+                          "required": [
+                            "label",
+                            "text"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "reference": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "research_file",
+                              "research_collection",
+                              "personal_task",
+                              "research_task",
+                              "arxiv"
+                            ]
+                          },
+                          "id": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                              },
+                              {
+                                "type": "string",
+                                "pattern": "^(?:\\d{4}\\.\\d{4,5}|[a-z][a-z.-]*\\/\\d{7})(?:v[1-9]\\d{0,3})?$"
+                              }
+                            ]
+                          },
+                          "version": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "id"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "label",
+                      "evidence"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -87638,7 +87719,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.57.0"
+                          "const": "0.58.0"
                         },
                         "checks": {
                           "type": "object",
@@ -87697,7 +87778,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.57.0",
+                    "contractVersion": "0.58.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",
@@ -87871,7 +87952,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.57.0"
+                          "const": "0.58.0"
                         },
                         "checks": {
                           "type": "object",
@@ -87930,7 +88011,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.57.0",
+                    "contractVersion": "0.58.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",
@@ -88082,7 +88163,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.57.0"
+                          "const": "0.58.0"
                         },
                         "checks": {
                           "type": "object",
@@ -88141,7 +88222,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.57.0",
+                    "contractVersion": "0.58.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",

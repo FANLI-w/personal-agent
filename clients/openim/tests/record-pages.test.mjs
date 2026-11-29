@@ -18,6 +18,22 @@ async function fixture(file) {
     canPublish: true,
     opened: [],
     requests: 0,
+    contextReads: [],
+    reportEntries: [],
+    reportScopes: [],
+    mappings: [],
+  };
+  const researchState = () => ({
+    actor: { member: { id: "member_demo", labId: "lab_demo" } },
+    generation: 1,
+    mappings: f.mappings,
+  });
+  const reportBridge = {
+    listDesktopReports: async (scope) => {
+      f.reportScopes.push(scope);
+      return f.reportEntries.filter((report) => report.conversationId === scope.conversationId);
+    },
+    openDesktopReport: async (scope, id) => f.opened.push({ scope, id }),
   };
   const record = (
     id,
@@ -91,6 +107,14 @@ async function fixture(file) {
     "./RecordWorkspace": { RecordWorkspace: "RecordWorkspace" },
     "./library-workspace.scss": {},
     "./SafeMessageMarkdown": { default: "SafeMessageMarkdown" },
+    "./assistant-page-context": {
+      useReportAssistantPageContext: context => { f.pageContext = context; },
+      assistantPageList: (label, entries) => entries.length ? [{ label, text: entries.join("\n") }] : [],
+      assistantTextExcerpt: (text, _question, limit) => ({ text: text.slice(0, limit), range: "synthetic range" }),
+    },
+    "./desktop-work": { useDesktopWork: selector => selector({ jobs: [] }) },
+    "./DesktopWorkCard": { default: "DesktopWorkCard" },
+    "./workspace-api": { useWorkspaceConversation: () => async id => f.opened.push(id) },
     "./LocalLibraryPicker": { LocalLibraryPicker: "LocalLibraryPicker" },
     "./WorkspaceUnavailable": { WorkspaceUnavailable: "WorkspaceUnavailable" },
     "./useWorkspaceAvailability": {
@@ -102,15 +126,15 @@ async function fixture(file) {
         capture: () => ({ isCurrent: () => f.current }),
       }),
     },
-    "./store": {
-      useResearchStore: (selector) =>
-        selector({
-          actor: { member: { id: "member_demo", labId: "lab_demo" } },
-          generation: 1,
-        }),
-    },
+    "./store": { useResearchStore: Object.assign(selector => selector(researchState()), { getState: researchState }) },
     "./api": {
       researchApi: async (name, options) => {
+        if (name === "labWorkRules" || name === "chatConversation") {
+          f.contextReads.push({ name, options });
+          return name === "labWorkRules"
+            ? { data: { records: f.liveRecords ?? f.records, platform: { version: "2", content: "Read-only policy" } } }
+            : { data: { id: options.params.id } };
+        }
         f.writes.push({ name, options });
         if (f.fail) throw Error("Save failed");
         return { data: { ...f.records[0], id: options?.body?.recordId || "new_rule" } };
@@ -145,6 +169,8 @@ async function fixture(file) {
           ? { data: f.plan }
           : id === "chat-planning-request-history"
           ? { data: [] }
+          : id.startsWith("workspace-native-reports:")
+          ? f.reportEntries
           : undefined,
       }),
     },
@@ -172,7 +198,7 @@ async function fixture(file) {
         },
         URLSearchParams,
         Error,
-        window: {},
+        window: { electronAPI: reportBridge },
       },
     );
     return module.exports;
@@ -182,6 +208,7 @@ async function fixture(file) {
   imports["./workbench-view"] = await load("workbench-view.ts");
   imports["./task-planning"] = await load("task-planning.ts");
   imports["./planner-chat"] = await load("planner-chat.ts");
+  imports["./request-deadline"] = await load("request-deadline.ts");
   const exports = await load(file);
   f.render = (props = {}) => {
     f.cursor = 0;
@@ -420,4 +447,61 @@ test("template browsing is visible and creation stays in the manager menu", asyn
   f.canPublish = false;
   tree = f.render();
   assert.deepEqual(Array.from(itemsFor(tree), item => item.label), ["关联课题组本机目录"]);
+});
+
+test("assistant reads the selected template at its visible version and includes prepared files", async () => {
+  const f = await fixture("LabStandards.tsx");
+  f.params.set("section", "templates");
+  f.records = [
+    { ...f.records[0], title: "PPT 模板｜组会", authorId: "internal_author",
+      content: "先写结论。\n\n需要准备的文件：\n- 组会母版.pptx\n- 数据.xlsx" },
+    { ...f.records[1], title: "PPT 模板｜其他", content: "不要带入未选择的模板。" },
+  ];
+  f.render();
+  assert.equal(f.pageContext.selection.label, "组会");
+  const signal = new AbortController().signal;
+  const evidence = JSON.stringify(await f.pageContext.read("需要准备什么？", signal));
+  assert.match(evidence, /先写结论/);
+  assert.match(evidence, /组会母版\.pptx/);
+  assert.match(evidence, /数据\.xlsx/);
+  assert.doesNotMatch(evidence, /未选择的模板|internal_author/);
+  assert.equal(f.contextReads[0].name, "labWorkRules");
+  f.liveRecords = [{ ...f.records[0], version: 5 }];
+  await assert.rejects(() => f.pageContext.read("这个模板", signal), /版本已变化/);
+});
+
+test("assistant uses full platform rule text only after the visible disclosure is expanded", async () => {
+  const f = await fixture("LabStandards.tsx");
+  f.params.set("section", "platform");
+  const signal = new AbortController().signal;
+  const details = nodes(f.render()).find(node => node.type === "details");
+  assert.doesNotMatch(JSON.stringify(await f.pageContext.read("这条规则", signal)), /Read-only policy/);
+  details.props.onToggle({ currentTarget: { open: true } });
+  f.render();
+  assert.match(JSON.stringify(await f.pageContext.read("这条规则", signal)), /Read-only policy/);
+});
+
+test("assistant supplies only selected report metadata after exact chat authorization", async () => {
+  const f = await fixture("WorkspaceReports.tsx");
+  f.mappings = [{ researchConversationId: "chat_one" }, { researchConversationId: "chat_two" }];
+  f.reportEntries = [
+    { id: "report_one", conversationId: "chat_one", title: "实验简报", createdAt: "2026-11-20T12:00:00Z", contents: "未展示的正文" },
+    { id: "report_two", conversationId: "chat_two", title: "下一轮安排", createdAt: "2026-11-21T12:00:00Z", contents: "其他正文" },
+  ];
+  let tree = f.render({ active: true });
+  const row = nodes(tree).filter(node => node.type === "article")[0];
+  button(row, "供助理参考").props.onClick();
+  tree = f.render({ active: true });
+  assert(button(tree, "已选供助理参考"));
+  assert.equal(f.pageContext.selection.label, "实验简报");
+  const signal = new AbortController().signal;
+  const evidence = JSON.stringify(await f.pageContext.read("谈这个报告", signal));
+  assert.match(evidence, /标题和保存时间/);
+  assert.match(evidence, /实验简报/);
+  assert.doesNotMatch(evidence, /未展示的正文|下一轮安排/);
+  assert.equal(f.contextReads[0].options.params.id, "chat_one");
+  assert.equal(f.reportScopes[0].actorId, "member_demo");
+  assert.equal(f.reportScopes[0].conversationId, "chat_one");
+  f.mappings = f.mappings.slice(1);
+  await assert.rejects(() => f.pageContext.read("谈这个报告", signal), /不可用/);
 });

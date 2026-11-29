@@ -41,6 +41,7 @@ export type TeamLibraryBridge = {
   cached: () => Promise<TeamLibrarySnapshot | null>;
   preview: (selected: TeamLibrarySelection) => Promise<TeamLibraryPreview>;
   previewPath: (selected: TeamLibraryPathSelection) => Promise<TeamLibraryPreview>;
+  readText: (selected: TeamLibraryPathSelection) => Promise<string>;
   open: (selected: TeamLibrarySelection) => Promise<void>;
   propose: (
     revision: string,

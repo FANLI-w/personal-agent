@@ -34,6 +34,10 @@ function loadHelper(name, dependencies = {}) {
 }
 const helper = loadHelper("local-dsh-context.ts");
 const { taskEventRows } = loadHelper("task-dsh-events.ts");
+const panelModule = { exports: {} };
+vm.runInNewContext(compile(fs.readFileSync(new URL("../../../integrations/deepseek-harness/desktop/workbench-panel.ts", import.meta.url), "utf8")), {
+  module: panelModule, exports: panelModule.exports,
+});
 
 test("task conversation strips current and historical work context before showing the user's request", () => {
   for (const brand of ["DeepChat", "AcceptCat"]) {
@@ -109,6 +113,7 @@ function host({
   promptFailOnce = false,
   withDocuments = false,
   returned = false,
+  initialPanel,
 } = {}) {
   let index = 0,
     tree;
@@ -121,11 +126,13 @@ function host({
   const service = { origin: "https://business.test" };
   const runtime = { phase: initialPhase };
   const timers = [];
+  let report, panelListener;
   const nextSnapshot = () => ({ ...snapshot(), phase: runtime.phase });
   const values = new URLSearchParams(params);
   const navigate = (...args) => calls.push(["navigate", ...args]);
   const bridge = {
-    status: async () => ({ pageReady: false, phase: "running" }),
+    status: async () => ({ pageReady: !!initialPanel, phase: "running", workbenchPanel: initialPanel }),
+    onWorkbenchPanel: listener => { panelListener = listener; return () => { panelListener = undefined; }; },
     show: async () => {},
     taskStatus: async () => {
       if (runtime.denied)
@@ -239,6 +246,11 @@ function host({
       }),
     },
     "./store": { useResearchStore: (selector) => selector(store) },
+    "./assistant-page-context": {
+      useReportAssistantPageContext(context) { report = context; },
+      assistantPageList: (label, entries) => [{ label, text: entries.join("\n") }],
+    },
+    "../../../../integrations/deepseek-harness/desktop/workbench-panel": panelModule.exports,
     "./team-material-selection": selection,
     "./local-dsh-context": helper,
     "./task-status-read": loadHelper("task-status-read.ts"),
@@ -309,11 +321,37 @@ function host({
     service,
     runtime,
     timers,
+    panel: value => panelListener(value),
+    get context() { return report; },
     get tree() {
       return tree;
     },
   };
 }
+
+test("workbench context joins the current native pane with a confirmed task and fences stale accounts", async () => {
+  const initialPanel = { revision: 1, accountId: "member_1", panelId: "research-slides" };
+  const page = host({ initialPanel });
+  page.render();
+  await page.settle();
+  assert.equal(page.context.label, "科研工作台 · PPT 工作台");
+  assert.equal(page.context.reference.id, "task_1");
+  page.panel({ revision: 3, accountId: "member_1", panelId: "research-literature" });
+  page.panel({ revision: 2, accountId: "member_1", panelId: "research-competitions" });
+  page.render();
+  assert.equal(page.context.label, "科研工作台 · 文献");
+  assert.equal(page.context.reference.id, "task_1");
+  page.panel({ revision: 4, accountId: "other", panelId: "research-papers" });
+  page.render();
+  assert.equal(page.context.label, "科研工作台");
+
+  const files = host({ initialPanel, withDocuments: true });
+  files.render();
+  await files.settle();
+  assert.equal(files.context.label, "科研工作台 · 任务文件");
+  assert.equal(files.context.reference.id, "task_1");
+  assert.match((await files.context.read())[0].text, /report\.md/);
+});
 
 test("workbench header pairs DeepChat with the assistant avatar and keeps the task and library navigation", () => {
   const tree = host().render();

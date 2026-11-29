@@ -11,12 +11,12 @@ import { getWebContents, getResearchServiceStatus } from "./windowManage";
 import { LocalFolderStore, localFolderFail } from "../utils/localFolder";
 import type {
   LocalFolderErrorCode,
+  LocalFolderFileKind,
   LocalFolderReadRequest,
 } from "../../src/types/localFolder";
 
-const store = new LocalFolderStore(
-  (bytes, kind, signal) =>
-    new Promise((resolve, reject) => {
+export function parseIsolatedLocalDocument(bytes: Uint8Array, kind: LocalFolderFileKind, signal: AbortSignal) {
+  return new Promise<{ text: string; pageCount?: number }>((resolve, reject) => {
       if (signal.aborted) {
         reject(new Error("LOCAL_FOLDER_REVOKED: 文件夹授权已失效，请重新选择。"));
         return;
@@ -86,8 +86,10 @@ const store = new LocalFolderStore(
         }
       });
       child.postMessage({ bytes, kind });
-    }),
-);
+    });
+}
+
+const store = new LocalFolderStore(parseIsolatedLocalDocument);
 const observed = new WeakSet<WebContents>(),
   epochs = new WeakMap<WebContents, number>();
 function observe(contents: WebContents) {

@@ -179,6 +179,36 @@ export class ResearchLibraryService {
     const text=String(p.text);if(end<=start||end>text.length||end-start>2000)fail('VALIDATION_ERROR')
     return {citation:{collectionId:String(c.id),collectionVersion:Number(c.version),sourceId:id,version,sha256:v.sha256,pageNumber,start,end},filename:v.filename,text:text.slice(start,end),pageCharacterCount:text.length,partial:start>0||end<text.length}
   }
+  pageSource(id: string, version: number) {
+    const row = this.file(id)
+    return { row, metadata: this.fileVersion(row, version).model }
+  }
+  pageSourceText(id: string, version: number, question: string, requestedPages: number[] = []) {
+    const { metadata } = this.pageSource(id, version)
+    const terms = queryTerms(question)
+    const requested = requestedPages.slice(0, 10)
+    const predicate = requested.length ? `AND page_number IN (${requested.map(() => '?').join(',')})` : ''
+    const pages = this.db.prepare(`SELECT page_number,text FROM research_file_pages WHERE file_id=? AND version=? ${predicate} ORDER BY page_number`).all(id, version, ...requested)
+    const ranked = pages.map(page => {
+      const text = String(page.text), lower = text.toLowerCase()
+      const hits = terms.flatMap(term => { const offset = lower.indexOf(term); return offset < 0 ? [] : [offset] })
+      return { pageNumber: Number(page.page_number), text, hits }
+    }).filter(page => page.text.trim()).sort((a, b) => b.hits.length - a.hits.length || a.pageNumber - b.pageNumber)
+    return {
+      metadata,
+      excerpts: ranked.slice(0, 3).map(page => {
+        let start = page.hits.length ? Math.max(0, Math.min(...page.hits) - 140) : 0
+        if (start && /[\uDC00-\uDFFF]/.test(page.text[start]!)) start--
+        let end = Math.min(page.text.length, start + 1100)
+        if (end < page.text.length && /[\uD800-\uDBFF]/.test(page.text[end - 1]!)) end--
+        return { pageNumber: page.pageNumber, start, end, text: page.text.slice(start, end) }
+      }),
+    }
+  }
+  pageCollectionText(id: string, question: string) {
+    this.collection(id)
+    return this.search(question, [id], 4)
+  }
   run(name:ResearchLibraryCommand,req:LibraryRequest,extraction?:Extraction,original?:{input:z.infer<typeof ResearchOriginalUpload>;path:string;byteLength:number;sha256:string}):unknown {
     const body=req.body as Record<string,any>,id=req.params.id,key=req.headers['Idempotency-Key'],command=researchLibraryRoutes[name]
     const requestHash=createHash('sha256').update(JSON.stringify(req)).digest('hex')

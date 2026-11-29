@@ -96,7 +96,8 @@ function fixture(initial = snapshot()) {
     next: initial,
     previews: [],
     paths: [],
-    drafts: [],
+    page: undefined,
+    textReads: [],
     navigation: [],
     workbench: [],
     cached: async () => null,
@@ -188,12 +189,13 @@ function fixture(initial = snapshot()) {
     "./LibraryIndexPage": {},
     "./SafeMessageMarkdown": { default: "Markdown" },
     "./TeamLibraryFileImport": {},
-    "./useOwnAssistantConversation": {
-      useOwnAssistantConversation: () => async (draft) => {
-        f.drafts.push(draft);
-        return true;
-      },
+    "./assistant-page-context": {
+      useReportAssistantPageContext: (context) => { f.page = context; },
+      assistantPageList: (label, entries) => [{ label, text: entries.join("\n") }],
+      assistantTextExcerpt: (text) => ({ text, range: "actual excerpt" }),
+      pageQuestionTerms: (question) => question.toLowerCase().split(/\s+/),
     },
+    "./request-deadline": { assertRequestActive: signal => signal.throwIfAborted() },
     "./team-library.scss": {},
   };
   const module = { exports: {} };
@@ -218,6 +220,10 @@ function fixture(initial = snapshot()) {
           previewPath: (s) => {
             f.paths.push({ ...s });
             return f.previewPath(s);
+          },
+          readText: (s) => {
+            f.textReads.push({ ...s });
+            return Promise.resolve("Extracted text: " + s.path);
           },
         },
       },
@@ -252,19 +258,36 @@ function fixture(initial = snapshot()) {
   return f;
 }
 
-test("repository discussion hands its location to the personal assistant without including preview text", async () => {
-  const f = fixture();
+test("the active Git directory marks two pinned papers and reads their real text on demand", async () => {
+  const current = snapshot();
+  current.tree.push({ path: "docs/alpha.pdf", kind: "file" }, { path: "docs/beta.pdf", kind: "file" });
+  const f = fixture(current);
+  f.cached = async () => f.next;
   await f.settle();
   assert(!nodes(f.tree).some((node) => node.props?.id === "team-library-question"));
-  await f.click("和个人助理讨论");
-  assert.match(f.drafts[0], /GitHub 仓库：synthetic\/files（main，aaaaaaaa）/);
+  assert.doesNotMatch(textOf(f.tree), /和个人助理讨论/);
   await f.rows().find((row) => textOf(row).includes("docs文件夹")).props.onClick();
   await f.settle();
-  await f.rows().find((row) => textOf(row).includes("raw.md文件")).props.onClick();
-  await f.settle();
-  await f.click("和个人助理讨论");
-  assert.match(f.drafts[1], /文件路径：docs\/raw\.md/);
-  assert.doesNotMatch(f.drafts[1], /Raw content/);
+  assert.equal(f.page.selection.id, "docs");
+  const question = "这里哪两篇适合组会讲";
+  const read = () => f.page.read(question, new AbortController().signal);
+  assert.match((await read())[0].text, /alpha\.pdf/);
+  assert.equal(f.textReads.length, 2);
+  for (const name of ["alpha.pdf", "beta.pdf"]) {
+    f.rows().find((row) => textOf(row).includes(name)).props.onClick();
+    await f.settle();
+    await f.click("选择论文");
+  }
+  assert.deepEqual([...f.page.selections].map(paper => [paper.id, paper.revision, paper.repository]), [
+    ["docs/alpha.pdf", f.next.revision, binding.url],
+    ["docs/beta.pdf", f.next.revision, binding.url],
+  ]);
+  const evidence = await read();
+  assert.match(evidence[1].text, /Extracted text: docs\/alpha\.pdf/);
+  assert.match(evidence[2].text, /Extracted text: docs\/beta\.pdf/);
+  await f.click("alpha.pdf ×");
+  await f.click("beta.pdf ×");
+  assert.equal(f.page.selections.length, 0);
 });
 
 test("catalog still lets users manually take multiple registered materials to an authorized task", async () => {
@@ -285,7 +308,7 @@ test("catalog still lets users manually take multiple registered materials to an
   const params = new URLSearchParams(f.navigation[0].split("?")[1]);
   assert.deepEqual(params.getAll("teamEntry"), ["registered", "shared"]);
   assert.equal(params.get("teamRevision"), snapshot().revision);
-  assert.deepEqual(f.drafts, []);
+  assert.doesNotMatch(textOf(f.tree), /和个人助理讨论/);
 });
 
 test("root lists every real direct child including dotfiles and manifest with no selected document", async () => {

@@ -42,9 +42,27 @@ export function apply(ctx, config) {
 export function buildNativeTaskContextClient(brand: string) {
   return String.raw`
 window.__ModuleLoader__.load({id:'acceptcat-task-context',factory:(loadDshModule)=>{
-const inject=['sessions','uiWorkspace'${brand ? ",'slots','locale'" : ''}];
+const inject=['sessions','uiWorkspace','layout'${brand ? ",'slots','locale'" : ''}];
 function apply(ctx){
   ${brand}
+  ctx.effect(()=>{
+    const info=ctx.layout?.panelInfo;
+    const bridge=window.__DSH_WORKBENCH_PANEL__;
+    if(!info||!bridge)return;
+    let reported;
+    const report=(force=false)=>{
+      const id=info.getSnapshot().activePanelId;
+      if(!force&&reported?.id===id)return;
+      const attempt={id};
+      reported=attempt;
+      void bridge.report(id).catch(()=>{if(reported===attempt)reported=undefined;});
+    };
+    const unsubscribe=info.subscribe(()=>report());
+    const request=()=>report(true);
+    window.addEventListener('dsh-workbench-panel-request',request);
+    request();
+    return ()=>{unsubscribe();window.removeEventListener('dsh-workbench-panel-request',request);};
+  },'DeepChat workbench panel');
   const pending=new Set();
   const open=async(event)=>{
     const {sessionId,nonce}=event.detail||{};
