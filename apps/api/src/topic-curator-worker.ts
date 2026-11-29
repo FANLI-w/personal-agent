@@ -312,7 +312,9 @@ export class TopicCuratorWorker {
         const service = this.service(job)
         const activeId = prepared.input?.currentTopic?.id
         const runtime = personalModelRuntime(this.db, service.c.actor, this.config)
-        const stale = JSON.stringify(this.input(service, job)) !== prepared.prompt ||
+        const { outreach: preparedOutreach, ...preparedEvidence } = prepared.input!
+        const { outreach: currentOutreach, ...currentEvidence } = this.input(service, job) ?? {}
+        const stale = JSON.stringify(currentEvidence) !== JSON.stringify(preparedEvidence) ||
           !runtime.enabled || runtime.fingerprint !== prepared.runtime.fingerprint ||
           (output.action === 'update_topic' && output.topicId !== activeId)
         if (stale) { this.finish(job, { action: 'stale' }); return }
@@ -323,9 +325,9 @@ export class TopicCuratorWorker {
           applyRelationshipCuration(service, conversation, job.assistant_id,
             prepared.input!.messages.filter(message => message.role === 'user'), prepared.input!.relationship, relationship, this.clock())
         }
-        if (prepared.input!.outreach && result.action !== 'stale') {
+        if (preparedOutreach && JSON.stringify(currentOutreach) === JSON.stringify(preparedOutreach) && result.action !== 'stale') {
           const topic = result.topicId && result.version ? { id: result.topicId, version: result.version } : prepared.input!.currentTopic
-          applyOutreachCuration(service, job.conversation_id, job.assistant_id, prepared.input!.outreach, outreach,
+          applyOutreachCuration(service, job.conversation_id, job.assistant_id, preparedOutreach, outreach,
             topic, prepared.input!.messages.filter(message => message.role === 'user'), this.clock())
         }
         this.finish(job, shaped.counts.trimmed || shaped.counts.dropped ? { ...result, shaped: shaped.counts } : result)

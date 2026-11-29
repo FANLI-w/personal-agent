@@ -71,6 +71,25 @@ export class ResearchLibraryService {
     return {row:v,model:ResearchFileVersion.parse(decode(v.document))}
   }
   private fileView(r:Row):ResearchFile {const c=this.collection(String(r.collection_id),true),model=this.fileVersion(r).model;if(!this.largeOriginals&&model.byteLength>10485760)fail('NOT_FOUND');return ResearchFile.parse({...model,id:r.id,collectionId:r.collection_id,status:r.status,owned:c.owner_id===this.actor.id})}
+  recentPaperMetadata(agentId: string, since: string, fileId?: string) {
+    const binding = this.bindings(agentId)
+    if (!binding.collectionIds.length) return []
+    // Read metadata only and keep the existing assistant binding and collection ACL.
+    return this.db.prepare(`SELECT f.id,initial.created_at,v.document FROM research_files f
+      JOIN research_collections c ON c.id=f.collection_id
+      JOIN research_file_versions v ON v.file_id=f.id AND v.version=f.version
+      JOIN (SELECT file_id,json_extract(document,'$.createdAt') created_at FROM research_file_versions WHERE version=1) initial ON initial.file_id=f.id
+      WHERE f.status='available' AND c.status='available' AND ${collectionAcl}
+        AND c.id IN (SELECT value FROM json_each(?))
+        AND initial.created_at>=? AND (? IS NULL OR f.id=?)
+        AND (json_extract(v.document,'$.metadata.doi') IS NOT NULL OR
+          (json_extract(v.document,'$.mediaType')='application/pdf' AND json_array_length(v.document,'$.metadata.authors')>0))
+      ORDER BY initial.created_at DESC,f.id LIMIT 40`).all(...this.aclArgs(),JSON.stringify(binding.collectionIds),since,fileId??null,fileId??null)
+      .map(row=>{
+        const version=ResearchFileVersion.parse(decode(row.document))
+        return {id:String(row.id),createdAt:String(row.created_at),metadata:version.metadata,sha256:version.sha256}
+      })
+  }
   authorizeImport(collectionId:string,raw:z.input<typeof ResearchFileImport>){const input=ResearchFileImport.parse(raw),c=this.owned(collectionId,input.expectedCollectionVersion);if(this.db.prepare('SELECT 1 FROM feishu_library_sources WHERE collection_id=?').get(c.id!))fail('INVALID_STATE');if(input.fileId){const f=this.file(input.fileId);if(f.collection_id!==c.id)fail('NOT_FOUND');if(f.version!==input.expectedVersion)fail('VERSION_CONFLICT')}return c}
   authorizeOriginal(collectionId:string,input:z.infer<typeof ResearchOriginalUpload>,expected?:number){
     const c=this.owned(collectionId,expected)

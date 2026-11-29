@@ -151,6 +151,18 @@ function readRecommendations(db: DatabaseSync, actor: Actor): LiteratureRecommen
   }
 }
 
+export function recentLiteratureRecommendations(db: DatabaseSync, actor: Actor, conversationId: string, since: string, batchId?: string) {
+  const { scopeKey } = resolveLiteratureDirections(db, actor)
+  if (!scopeKey) return []
+  const batches = db.prepare(`SELECT b.id,b.created_at,b.items FROM assistant_literature_batches b
+    JOIN chat_messages m ON m.id=b.message_id AND m.conversation_id=?
+    WHERE b.owner_id=? AND b.scope_key=? AND b.created_at>=? AND (? IS NULL OR b.id=?)
+    AND NOT EXISTS (SELECT 1 FROM chat_message_retractions WHERE message_id IN (b.message_id,b.input_message_id))
+    ORDER BY b.created_at DESC,b.rowid DESC LIMIT ?`).all(conversationId, actor.id, scopeKey, since,
+    batchId ?? null, batchId ?? null, recentBatchLimit)
+  return batches.map(batch=>({id:String(batch.id),createdAt:String(batch.created_at),items:BatchItems.parse(JSON.parse(String(batch.items)))}))
+}
+
 export function runAssistantLiterature(
   db: DatabaseSync, actor: Actor, name: AssistantLiteratureCommand, request: RequestFor<AssistantLiteratureCommand>,
 ) {
