@@ -3645,3 +3645,10 @@ Windows Edge 使用合成材料实际点选 PPT 和 Word 模板、个人参考�
 ## 2026-11-29 · DeepChat 1.0.8 发布准备
 
 PR #289 和 #290 合入主线 e4a848b8，随 1.0.8 准备 Windows 安装包和官网静态源码。新版增加基于本人科研决定和获准新证据的主动跟进，配套后端契约 0.57.0、迁移 050–051。此提交记录发布准备，生产后台、官网与 GitHub Release 以各自的发布记录为准。
+
+## 2026-11-29 · DeepChat 1.0.8 正式发布
+
+- #289、#290 已合入。Windows 正式标签 `v1.0.8` 指向 `1f8d8e2e`，对应源码树 `9f6a76ce`。发布 PR 的四项托管检查通过。Windows x64 安装包为 425,259,996 字节，SHA-256 为 `54431361715c9e73d62232681cf14842c8c0b727517e3c1e287e8f69740e3ce8`。解包后在隔离配置下启动通过。安装包未签署 Authenticode。GitHub 四项公开附件的大小与摘要均已核对。公开自动更新清单已核对。[发布说明](https://github.com/luoyan96/personal-agent/releases/tag/v1.0.8)
+- 广州生产 API 与 worker 已部署至 `e4a848b8`。候选镜像的 8 组隔离测试共 121 项通过。备份已试恢复，SQLite 两次迁移核验结果一致，版本为 051，139 张原业务表的数据指纹一致，完整性与外键检查通过。公网就绪接口为 0.57.0，8 个私有接口的匿名访问均返回 401，含 Android 设备绑定与解绑。
+- 官网主入口和兼容入口的首页与直链均已切换到 1.0.8。官网主域名的安装包已从公网完整下载，SHA-256 与 GitHub 发布附件一致。原官网入口另通过下载大小与分段校验。[官网安装包](https://deepchat.acceptcat.com/download/DeepChat_1.0.8.exe) · [原官网入口](https://chat.acceptcat.com/deepchat/)
+- 生产 FCM 和极光均待配置。真实模型的跨端对话与厂商离线通知送达待验收。发布与部署回执位于 `D:/deepseek-agent/.runtime/deepchat-release-1.0.8/`。

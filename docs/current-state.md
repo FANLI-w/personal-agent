@@ -1,14 +1,16 @@
 # 新 AI 接手：当前项目状态
 
-## DeepChat 1.0.8 发布准备
+## DeepChat 1.0.8 正式版
 
-主线已合入 Android 离线通知服务端接入（PR #289）和个人助理回访科研决定（PR #290），功能基线为 e4a848b8，配套契约 0.57.0 和迁移 050–051。Windows 客户端版本和官网静态源码更新至 1.0.8。安装包与更新清单待验证，正式版、生产后台与官网以已公开状态为准。Android 实际离线送达仍需要供应商配置和真机验收。
+Windows x64 正式版已在 GitHub 和官网发布。主线合入 Android 离线通知服务端接入（PR #289）和个人助理回访科研决定（PR #290）。开启私聊学习后，助理可用获准的新证据接续之前的科研讨论。[官网安装包](https://deepchat.acceptcat.com/download/DeepChat_1.0.8.exe) · [发布说明](https://github.com/luoyan96/personal-agent/releases/tag/v1.0.8)
+
+广州生产 API 与 worker 已升级至 `e4a848b8`，公网契约为 0.57.0，SQLite 已从 049 升至 051。备份试恢复、重复迁移、数据完整性和外键检查通过。真机离线送达仍待生产推送配置，个人助理的真实模型体验待跨端验收。
 
 ## DeepChat 1.0.7 正式版
 
-默认个人助理采用有科研经验、活泼开朗的高年级女研究生角色。没有保存过问候设置的账号默认开启私聊学习与情境问候；已有设置沿用原值。整理器可提炼带消息来源的长期科研事实，同时为近期值得跟进的事情拟一句话，问候服务在合适时段检查后投递。主人可在「我的习惯」管理记录。早晨优先接回有来源的话题。没有可用草稿时，使用本人配置的模型按角色口吻写简短晨聊；模型不可用或只生成套话时跳过。契约 0.56.0，迁移 047–049。主线已合入 PR #286，Windows 客户端及官网静态源码已切换至 1.0.7。GitHub 稳定版与官网 Windows 安装包均为 1.0.7。生产 API 与 worker 已升级至 d3018788，契约 0.56.0，迁移 049。备份已试恢复，数据及外键校验通过。[发布说明](https://github.com/luoyan96/personal-agent/releases/tag/v1.0.7)
+默认个人助理采用有科研经验、活泼开朗的高年级女研究生角色。没有保存过问候设置的账号默认开启私聊学习与情境问候；已有设置沿用原值。整理器可提炼带消息来源的长期科研事实，同时为近期值得跟进的事情拟一句话，问候服务在合适时段检查后投递。主人可在「我的习惯」管理记录。早晨优先接回有来源的话题。没有可用草稿时，使用本人配置的模型按角色口吻写简短晨聊；模型不可用或只生成套话时跳过。1.0.7 随 PR #286 发布，生产 API 与 worker 当时运行 `d3018788`，契约 0.56.0，迁移 047–049。备份已试恢复，数据及外键校验通过。[发布说明](https://github.com/luoyan96/personal-agent/releases/tag/v1.0.7)
 
-## 个人助理回访科研决定候选
+## 个人助理回访科研决定
 
 PR #290 已合入主线，叠加 #289 的 Android 离线通知代码，沿用契约 0.57.0 和迁移 051。默认角色 v6 加入科研取舍、轻松闲聊和收尾示例。未保存设置时默认开启私聊学习与情境问候，按账号保存和调整。
 
@@ -16,11 +18,11 @@ PR #290 已合入主线，叠加 #289 的 Android 离线通知代码，沿用契
 
 受控时钟下，合成模型和 OpenIM 替身验证了三周后的新实验数据触发回访，以及同账号两个独立会话通过桌面和 Android 聊天接口接续，另一账号无法读取或获得该记忆。真实模型与真机体验待验收。验证日志位于 `D:/deepseek-agent/evidence/research-decision-recall/`。
 
-## Android 个人助理离线通知候选
+## Android 个人助理离线通知后端
 
 PR #289 已合入主线，契约为 0.57.0，新增迁移 050–051。Android 用当前登录会话绑定本机的 FCM token 或极光 Registration ID。助理在本人私聊保存主动问候后，为已绑定的设备排队。发送前复核助理设置、免打扰时段、已读序号及设备绑定。客户端接入时需在点击后核对当前绑定，再用登录账号读取同一条服务端消息。
 
-本机真实 HTTP 和 SQLite 验证两个独立会话用同一账号续聊，另一个账号读取原会话返回 404，其模型输入也没有原会话内容。极光通知固定显示应用名和通用提示，点击参数包含会话、消息及绑定标识。端侧 Android 安装及厂商通道的熄屏送达、点击、切换账号仍待生产配置后用真机验收。部署状态见上方正式版。[极光推送 API](https://docs.jiguang.cn/jpush/server/push/rest_api_v3_push) · [厂商通道接入](https://docs.jiguang.cn/jpush/client/Android/android_3rd_param)
+本机真实 HTTP 和 SQLite 验证两个独立会话用同一账号续聊，另一个账号读取原会话返回 404，其模型输入也没有原会话内容。极光通知固定显示应用名和通用提示，点击参数包含会话、消息及绑定标识。生产 worker 的 FCM 和极光凭据均待配置。Android 真机需验收关闭 App 后的到达、点击和切换账号。部署状态见上方正式版。[极光推送 API](https://docs.jiguang.cn/jpush/server/push/rest_api_v3_push) · [厂商通道接入](https://docs.jiguang.cn/jpush/client/Android/android_3rd_param)
 
 ## DeepChat 1.0.6 正式版
 
@@ -56,7 +58,7 @@ PPT、项目书、专利、软著和 LaTeX 写作会话可从 `myfiles`、已连
 
 ## 官网与 Windows 下载
 
-[产品官网](https://deepchat.acceptcat.com/) 和 [Windows 1.0.6 安装包](https://deepchat.acceptcat.com/download/DeepChat_1.0.6.exe) 由广州 ECS 提供。[原官网地址](https://chat.acceptcat.com/deepchat/) 同步显示 1.0.6。官网源码位于 `site/deepchat`。发布新版本时同步已校验的安装包、官网按钮和下载路由。
+官网与 Windows 安装包由广州 ECS 提供。新旧两个入口均提供 1.0.8 下载。官网源码位于 `site/deepchat`。[产品官网](https://deepchat.acceptcat.com/) · [Windows 1.0.8 安装包](https://deepchat.acceptcat.com/download/DeepChat_1.0.8.exe) · [原官网地址](https://chat.acceptcat.com/deepchat/)
 
 ## DeepChat 1.0.3 已发布
 
