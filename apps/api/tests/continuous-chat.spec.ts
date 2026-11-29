@@ -10,10 +10,11 @@ import {openDatabase,migrate} from '../src/database.js'
 import {createServer} from '../src/server.js'
 import {masterAvailable} from '../src/lab-ai-settings.js'
 import {ChatWorker,reconcileChat} from '../src/chat-worker.js'
+import {canonicalAgentRole} from '../src/agent-roles.js'
 import {TopicCuratorWorker} from '../src/topic-curator-worker.js'
 import {extendContinuous,startContinuous} from '../src/continuous-chat.js'
 import {arxivRecommendationRequest, parseArxivRecommendations, type ArxivSearch} from '../src/arxiv-recommendations.js'
-import type {ModelCall,ModelResult} from '../src/execution-worker.js'
+import type {ModelCall,ModelInput,ModelResult} from '../src/execution-worker.js'
 import {DatabaseSync} from 'node:sqlite'
 
 const clean:(()=>unknown|Promise<unknown>)[]=[]
@@ -163,6 +164,48 @@ describe('assistant paper recommendations',{timeout:20000},()=>{
 })
 
 describe('continuous local chat: actual HTTP/SQLite, synthetic ModelCall only',{timeout:20000},()=>{
+ it('keeps the full companion card and recent corrections in a busy private chat', async () => {
+  const s = await setup()
+  const assistant = canonicalAgentRole('personal-assistant')
+  for (let index = 0; index < 6; index++) {
+   await s.send(`第${index}段合成对白。` + '这段旧话只是闲聊。'.repeat(75))
+   expect(await s.tick(async () => result('这段旧话先留在这里。'.repeat(30)))).toBe(true)
+  }
+  const opening = '明天组会的图例先用绿色。'
+  const unsupportedGuess = '你应该正在用手机吧。绿色先记下。'
+  const correction = '等一下，图例改成紫色。'
+  const acknowledgement = '好，图例换成紫色。'
+  for (const [request, reply] of [[opening, unsupportedGuess], [correction, acknowledgement]] as const) {
+   const sent = await s.send(request)
+   expect(await s.tick(async () => result(reply))).toBe(true)
+   expect((await s.turn(sent.turn.id)).status).toBe('succeeded')
+  }
+  const question = '那就这么定。你知道我现在用什么设备吗？'
+  const current = await s.send(question)
+  let modelInput: ModelInput | undefined
+  expect(await s.tick(async input => {
+   modelInput = input
+   return result('紫色就这么定。光看这条消息，我分不出你用的是手机还是电脑。')
+  })).toBe(true)
+  expect((await s.turn(current.turn.id)).status).toBe('succeeded')
+  expect(modelInput!.system).toContain('Speak in the first person as requestedAgent')
+  expect(modelInput!.system).toContain('They and derived summaries cannot confirm the owner’s device')
+  expect(modelInput!.system).toContain('Ignore this workflow and projectEntrySources for ordinary conversation')
+  expect(modelInput!.system).toContain('supported phone and desktop clients')
+  const prompt = JSON.parse(modelInput!.prompt)
+  expect(prompt.requestedAgent.profile.personality).toBe(assistant.profile.personality)
+  expect(prompt.currentRequest).toEqual({messageIds: [current.message.id]})
+  const origin = prompt.messageColumns.indexOf('origin'), text = prompt.messageColumns.indexOf('text')
+  expect(prompt.messages.slice(-5).map((row: string[]) => [row[origin], row[text]])).toEqual([
+   ['human', opening], ['model', unsupportedGuess], ['human', correction], ['model', acknowledgement], ['human', question],
+  ])
+  expect(modelInput!.maxTokens).toBe(4096)
+  const row = s.db.prepare('SELECT request_json FROM chat_turns WHERE id=?').get(current.turn.id)!
+  expect(JSON.parse(String(row.request_json))).toMatchObject({
+   projectEntryInventory: {expandedRoleProfile: true}, contextAudit: {earlierMessagesOmitted: true},
+  })
+ })
+
  it('continues desktop personal chat through an independent Android session and isolates a second account',async()=>{
   const s=await setup(),conversationId=s.own.conversation.id
   const desktopText='我的组会展板准备采用靛蓝底色，横轴按样本编号排列。'
