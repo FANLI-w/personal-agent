@@ -1,6 +1,6 @@
 import { AssistantProactiveSettings, QuietHours, Timezone, type ChatMessage, type RequestFor } from '@research-agent-platform/contracts'
 import type { DatabaseSync } from 'node:sqlite'
-import { relationshipReminder } from './assistant-relationship-memory.js'
+import { currentOutreach } from './assistant-outreach.js'
 import { ChatService } from './chat.js'
 import { linkMessageReply } from './chat-message-actions.js'
 import type { Config } from './config.js'
@@ -23,7 +23,7 @@ const morningGreetings = [
 
 type LocalTime = ReturnType<typeof parts>
 type Quiet = ReturnType<typeof QuietHours.parse>
-type Policy = { mode: AssistantProactiveSettings['mode']; timeZone: string; quiet: Quiet | null }
+type Policy = { settings: AssistantProactiveSettings; timeZone: string; quiet: Quiet | null }
 type GreetingState = {
   member_id: string
   welcome_message_id: string
@@ -46,7 +46,7 @@ function wallTime(local: LocalTime, day: number, minutes: number, timeZone: stri
 
 export function assistantProactiveSettings(db: DatabaseSync, memberId: string) {
   const row = db.prepare('SELECT mode,learn_from_chat,version FROM assistant_proactive_settings WHERE member_id=?').get(memberId)
-  return AssistantProactiveSettings.parse({ mode: row?.mode ?? 'greeting', learnFromChat: row?.learn_from_chat === 1, version: row?.version ?? 1 })
+  return AssistantProactiveSettings.parse({ mode: row?.mode ?? 'contextual', learnFromChat: row ? row.learn_from_chat === 1 : true, version: row?.version ?? 1 })
 }
 
 export function updateAssistantProactiveSettings(chat: ChatService, body: RequestFor<'updateAssistantProactiveSettings'>['body']) {
@@ -54,19 +54,19 @@ export function updateAssistantProactiveSettings(chat: ChatService, body: Reques
   const current = assistantProactiveSettings(chat.db, memberId)
   chat.c.checkVersion(current.version, body.expectedVersion)
   const learnFromChat = body.learnFromChat ?? current.learnFromChat
-  if (body.mode === current.mode && learnFromChat === current.learnFromChat) return current
+  if (body.mode === current.mode && learnFromChat === current.learnFromChat &&
+    chat.db.prepare('SELECT 1 FROM assistant_proactive_settings WHERE member_id=?').get(memberId)) return current
   chat.db.prepare(`INSERT INTO assistant_proactive_settings(member_id,mode,learn_from_chat,version) VALUES (?,?,?,?)
     ON CONFLICT(member_id) DO UPDATE SET mode=excluded.mode,learn_from_chat=excluded.learn_from_chat,version=excluded.version`)
     .run(memberId, body.mode, learnFromChat ? 1 : 0, current.version + 1)
-  if (body.mode !== current.mode) {
-    if (body.mode !== 'contextual') {
-      chat.db.prepare(`UPDATE im_message_outbox SET status='denied',lease_until=NULL
-        WHERE operation_id IS NULL AND status IN ('pending','sending') AND message_id IN (
-          SELECT message_id FROM assistant_proactive_deliveries WHERE member_id=? AND (?='off' OR context_key IS NOT NULL)
-        )`).run(memberId, body.mode)
-    }
-    rescheduleAssistantGreeting(chat.db, memberId, chat.clock())
+  chat.db.prepare('DELETE FROM assistant_outreach_drafts WHERE member_id=?').run(memberId)
+  if (body.mode !== 'contextual' || !learnFromChat) {
+    chat.db.prepare(`UPDATE im_message_outbox SET status='denied',lease_until=NULL
+      WHERE operation_id IS NULL AND status IN ('pending','sending') AND message_id IN (
+        SELECT message_id FROM assistant_proactive_deliveries WHERE member_id=? AND (?='off' OR context_key IS NOT NULL)
+      )`).run(memberId, body.mode)
   }
+  if (body.mode !== current.mode) rescheduleAssistantGreeting(chat.db, memberId, chat.clock())
   return assistantProactiveSettings(chat.db, memberId)
 }
 
@@ -75,7 +75,7 @@ function policyFor(db: DatabaseSync, memberId: string, deviceTimeZone: string | 
   const accountTimeZone = settings && (Number(settings.version) > 1 || settings.time_zone !== defaultTimeZone)
     ? Timezone.safeParse(settings.time_zone).data : undefined
   return {
-    mode: assistantProactiveSettings(db, memberId).mode,
+    settings: assistantProactiveSettings(db, memberId),
     timeZone: accountTimeZone ?? deviceTimeZone ?? defaultTimeZone,
     quiet: settings?.quiet_hours_json ? QuietHours.parse(JSON.parse(String(settings.quiet_hours_json))) : null,
   }
@@ -91,7 +91,7 @@ function nextAllowedMinute(value: number, quiet: Quiet | null) {
 }
 
 function nextCheck(at: number, policy: Policy, state: Pick<GreetingState, 'last_greeting_date' | 'last_daily_at'>) {
-  const { timeZone, mode, quiet } = policy
+  const { timeZone, settings: { mode }, quiet } = policy
   const local = parts(at, timeZone)
   const earliestMorning = state.last_daily_at ? Math.max(at, Date.parse(state.last_daily_at) + 20 * hour) : at
   const morningLocal = parts(earliestMorning, timeZone)
@@ -102,6 +102,8 @@ function nextCheck(at: number, policy: Policy, state: Pick<GreetingState, 'last_
       const first = window === morning ? morningLocal : local
       const firstDate = localDate(first)
       if (date < firstDate || (window === morning && date <= state.last_greeting_date)) continue
+      // The first welcome already opened the conversation for this local day.
+      if (window === afternoon && date === state.last_greeting_date && !state.last_daily_at) continue
       const firstMinute = date === firstDate ? localMinute(first) : 0
       const allowed = nextAllowedMinute(Math.max(window.start, firstMinute), quiet)
       if (allowed >= window.end) continue
@@ -137,15 +139,16 @@ export function authorizeProactiveDelivery(chat: ChatService, message: ChatMessa
   const memberId = chat.c.actor.id
   if (stored.member_id !== memberId || !message.senderContactId) fail('FORBIDDEN')
   const policy = policyFor(chat.db, memberId, stored.device_time_zone as string | null)
-  if (policy.mode === 'off') fail('FORBIDDEN')
+  if (policy.settings.mode === 'off') fail('FORBIDDEN')
   const at = chat.clock()
   const nowMinute = localMinute(parts(at, policy.timeZone))
   if (nextAllowedMinute(nowMinute, policy.quiet) !== nowMinute) fail('FORBIDDEN')
   const conversation = privateConversation(chat, message.conversationId, message.senderContactId)
   if (stored.context_key === null) return
-  if (policy.mode !== 'contextual') fail('FORBIDDEN')
-  const context = relationshipReminder(chat, conversation, message.senderContactId, at, key => key !== stored.context_key)
-  if (!context || context.sourceMessageId !== stored.source_message_id) fail('FORBIDDEN')
+  if (policy.settings.mode !== 'contextual' || !policy.settings.learnFromChat) fail('FORBIDDEN')
+  const draft = currentOutreach(chat, conversation.id, message.senderContactId, policy.settings.version, at)
+  if (!draft || draft.context_key !== stored.context_key || draft.source_message_id !== stored.source_message_id ||
+    draft.text !== message.text || explicitReminderNearby(chat.db, memberId, at) || hasMatchingReminder(chat.db, memberId, draft.detail)) fail('FORBIDDEN')
 }
 
 /** Called during authenticated IM session provisioning, in the same write transaction. */
@@ -203,7 +206,10 @@ function hasMatchingReminder(db: DatabaseSync, memberId: string, subject: string
   const normalize = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{Z}\s]+/gu, '')
   const key = normalize(subject)
   return db.prepare(`SELECT json_extract(document,'$.title') title FROM personal_followups
-    WHERE member_id=? AND status IN ('active','completed')`).all(memberId).some(row => normalize(String(row.title)) === key)
+    WHERE member_id=? AND status IN ('active','completed')`).all(memberId).some(row => {
+    const title = normalize(String(row.title))
+    return title.includes(key) || (title.length >= 3 && key.includes(title))
+  })
 }
 
 export class AssistantGreetingWorker {
@@ -213,7 +219,7 @@ export class AssistantGreetingWorker {
     const due = this.db.prepare(`SELECT g.* FROM assistant_greetings g
       JOIN auth_accounts a ON a.member_id=g.member_id AND a.disabled=0
       LEFT JOIN assistant_proactive_settings p ON p.member_id=g.member_id
-      WHERE g.next_daily_at<=? AND COALESCE(p.mode,'greeting')!='off'
+      WHERE g.next_daily_at<=? AND COALESCE(p.mode,'contextual')!='off'
       ORDER BY g.next_daily_at,g.member_id LIMIT 1`)
     const now = iso(at)
     if (!due.get(now)) return false
@@ -258,20 +264,21 @@ export class AssistantGreetingWorker {
     const date = localDate(local)
     const record = this.db.prepare(`INSERT INTO assistant_proactive_deliveries(member_id,context_key,local_date,recorded_at,source_message_id,message_id)
       VALUES (?,?,?,?,?,?)`)
-    if (policy.mode === 'contextual') {
+    if (policy.settings.mode === 'contextual') {
       const idleAt = waitUntilIdle(chat, conversation.id, at)
       if (idleAt > at) return { retryAt: idleAt }
       if (explicitReminderNearby(this.db, row.member_id, at)) return {}
-      const seen = this.db.prepare('SELECT 1 FROM assistant_proactive_deliveries WHERE member_id=? AND context_key=?')
       const recent = this.db.prepare('SELECT 1 FROM assistant_proactive_deliveries WHERE member_id=? AND context_key IS NOT NULL AND (local_date=? OR recorded_at>?)')
         .get(row.member_id, date, iso(at - 20 * hour))
       if (recent && !isMorning) return {}
-      const context = recent ? undefined : relationshipReminder(chat, conversation, assistantId, at, key => !!seen.get(row.member_id, key))
-      if (context && !hasMatchingReminder(this.db, row.member_id, context.subject)) {
-        const question = `要接着聊「${context.subject}」吗？`
-        const message = sendGreeting(chat, conversation.id, assistantId, isMorning ? `早上好。${question}` : question)
-        linkMessageReply(chat, message.id, context.sourceMessageId)
-        record.run(row.member_id, context.key, date, iso(at), context.sourceMessageId, message.id)
+      const draft = !recent && policy.settings.learnFromChat
+        ? currentOutreach(chat, conversation.id, assistantId, policy.settings.version, at) : undefined
+      const seen = draft && this.db.prepare('SELECT 1 FROM assistant_proactive_deliveries WHERE member_id=? AND (context_key=? OR source_message_id=?)')
+        .get(row.member_id, draft.context_key, draft.source_message_id)
+      if (draft && !seen && !hasMatchingReminder(this.db, row.member_id, draft.detail)) {
+        const message = sendGreeting(chat, conversation.id, assistantId, draft.text)
+        linkMessageReply(chat, message.id, draft.source_message_id)
+        record.run(row.member_id, draft.context_key, date, iso(at), draft.source_message_id, message.id)
         return { delivered: true }
       }
       if (!isMorning) return { retryAt: at + hour }

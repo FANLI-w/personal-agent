@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { data, ErrorResponse, errorStatus, Id, Instant, page, Version } from './models.js'
 
-export const AssistantRelationshipMemoryKind = z.enum(['open_thread', 'experience'])
+export const AssistantRelationshipMemoryKind = z.enum(['open_thread', 'experience', 'personal_fact'])
 const subject = z.string().trim().min(2).max(80)
 const text = z.string().trim().min(2).max(600)
 const activeStatus = z.enum(['active', 'resolved'])
@@ -16,7 +16,7 @@ export const AssistantRelationshipMemory = z.strictObject({
   source: z.strictObject({ conversationId: Id, messageId: Id }),
   createdAt: Instant,
   updatedAt: Instant,
-  expiresAt: Instant,
+  expiresAt: Instant.nullable(),
 })
 
 export type AssistantRelationshipMemory = z.infer<typeof AssistantRelationshipMemory>
@@ -38,9 +38,9 @@ const common = { stage: 'CHAT1', implemented: true, access: 'session', status: 2
 export const assistantRelationshipMemoryRoutes = {
   assistantRelationshipMemories: {
     ...common, method: 'GET', path: '/api/v1/me/assistant-relationship-memories', idempotent: false,
-    rule: 'Current owner only. Lists sourced relationship memories that remain available and unexpired.',
+    rule: 'Current owner only. Lists sourced relationship memories. Use memoryKinds=all to include persistent personal facts. Older clients receive episodes and open threads.',
     request: z.strictObject({ params: empty, headers: empty, body: z.null(),
-      query: z.strictObject({ cursor: z.string().max(2048).optional(), limit: z.number().int().min(1).max(100).default(30) }) }),
+      query: z.strictObject({ cursor: z.string().max(2048).optional(), limit: z.number().int().min(1).max(100).default(30), memoryKinds: z.literal('all').optional() }) }),
     response: page(AssistantRelationshipMemory),
   },
   updateAssistantRelationshipMemory: {

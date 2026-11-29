@@ -10,9 +10,9 @@ import { assistantProactiveSettings, rescheduleAssistantGreeting, updateAssistan
 export const personalCommands=Object.keys(personalAssistantRoutes)
 export function memorySettings(s:ChatService){s.db.prepare('INSERT INTO personal_memory_settings(member_id) VALUES(?) ON CONFLICT DO NOTHING').run(s.c.actor.id);const r=s.db.prepare('SELECT * FROM personal_memory_settings WHERE member_id=?').get(s.c.actor.id)!;return PersonalMemorySettings.parse({candidateLearning:r.candidate_learning===1,timeZone:r.time_zone,quietHours:r.quiet_hours_json?JSON.parse(String(r.quiet_hours_json)):null,version:r.version})}
 export function memory(s:ChatService,id:string){const r=s.db.prepare('SELECT * FROM personal_memories WHERE id=? AND member_id=?').get(id,s.c.actor.id);if(!r)fail('NOT_FOUND');return PersonalMemory.parse({id:r.id,topic:r.topic,content:r.content,scope:r.scope,status:r.status,origin:r.origin,sourceMessageId:r.source_message_id,version:r.version,createdAt:r.created_at,updatedAt:r.updated_at,allowedActions:r.status==='revoked'?[]:r.status==='candidate'?['edit','confirm','revoke']:['edit','revoke']})}
-function revision(s:ChatService,id:string){const value=memory(s,id);s.db.prepare('INSERT INTO personal_memory_revisions VALUES(?,?,?,?)').run(id,value.version,JSON.stringify({...value,allowedActions:[]}),value.updatedAt);return value}
+function revision(s:ChatService,id:string,automaticHabit=false){const value=memory(s,id);s.db.prepare('INSERT INTO personal_memory_revisions VALUES(?,?,?,?)').run(id,value.version,JSON.stringify({...value,allowedActions:[],...(automaticHabit?{automaticHabit:true}:{})}),value.updatedAt);return value}
 export function revokeMemory(s:ChatService,id:string){const value=memory(s,id);if(value.status==='revoked')fail('INVALID_STATE');s.db.prepare("UPDATE personal_memories SET status='revoked',version=version+1,updated_at=? WHERE id=?").run(new Date().toISOString(),id);return revision(s,id)}
-export function saveMemory(s:ChatService,value:unknown,origin:'explicit'|'feedback'|'inferred'='explicit',source:ChatMessage|null=null,id?:string){
+export function saveMemory(s:ChatService,value:unknown,origin:'explicit'|'feedback'|'inferred'='explicit',source:ChatMessage|null=null,id?:string,automaticHabit=false){
  const body=PersonalMemoryInput.parse(value),status=origin==='inferred'?'candidate':'confirmed',now=new Date().toISOString()
  const aliases:Record<string,string>={'回答方式':'回复方式','回复风格':'回复方式','回答风格':'回复方式','名字':'称呼'}
  body.topic=aliases[body.topic]??body.topic
@@ -27,7 +27,7 @@ export function saveMemory(s:ChatService,value:unknown,origin:'explicit'|'feedba
  const sourceId=source?.id??(old?('sourceMessageId' in old?old.sourceMessageId:old.source_message_id):null)??null
  if(old)s.db.prepare('UPDATE personal_memories SET topic=?,scope=?,status=?,origin=?,source_message_id=?,content=?,version=version+1,updated_at=? WHERE id=?').run(body.topic,body.scope,status,origin,sourceId,body.content,now,target)
  else s.db.prepare('INSERT INTO personal_memories VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(target,s.c.actor.id,body.topic,body.scope,status,origin,source?.id??null,body.content,1,now,now)
- return revision(s,target)
+ return revision(s,target,automaticHabit)
 }
 export function handleMemory(s:ChatService,name:string,req:ChatRequest):unknown{
  if(name==='assistantProactiveSettings')return {data:assistantProactiveSettings(s.db,s.c.actor.id)}
@@ -78,7 +78,7 @@ export function memoryCommand(s:ChatService,text:string,message:ChatMessage,pers
  if(forget){let topic=forget[1]!.trim();topic=memoryTopic(topic)??topic;const matches=s.db.prepare("SELECT id FROM personal_memories WHERE member_id=? AND status!='revoked' AND (id=? OR topic=?)").all(s.c.actor.id,topic,topic);if(matches.length!==1)return {receipt:{operation:'clarify' as const,memoryId:null,topic:null,status:null,version:0,question:'请明确要忘记的记忆主题或编号。'},text:'请明确要忘记的记忆主题或编号；尚未修改。'};const saved=revokeMemory(s,String(matches[0]!.id));return {receipt:{operation:'forgotten' as const,memoryId:saved.id,topic:saved.topic,status:saved.status,version:saved.version,question:null},text:`已撤回本人记忆“${saved.topic}”。`}}
  const explicit=/^(?:请)?记住\s*[:：]?\s*(.+)$/.exec(value),correction=/^(?:请)?(?:纠正|更正)(?:我的)?(?:偏好|记忆)\s*[:：]\s*(.+)$/.exec(value),future=/^以后(?:请)?(?:回答|回复|称呼我|叫我|写作|分析|处理材料)[^?？]+$/.test(value)
  // A directly stated, durable reply preference can arrive in ordinary conversation.
- const statedStyle = personalAssistant && directlyStatedReplyStyle(value)
+ const statedStyle = personalAssistant && directlyStatedReplyStyle(value) && assistantProactiveSettings(s.db,s.c.actor.id).learnFromChat
  const inferred=!statedStyle&&!explicit&&!correction&&!future&&/^(?:我通常|我一般|我习惯|我更喜欢)[^?？]+$/.test(value)&&memorySettings(s).candidateLearning
  if(!statedStyle&&!explicit&&!correction&&!future&&!inferred)return null
  let content=(explicit?.[1]??correction?.[1]??value).trim(),topic=statedStyle?'回复方式':memoryTopic(content),scope:'general'|'topic'='general'

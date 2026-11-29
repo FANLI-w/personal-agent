@@ -23,6 +23,7 @@ export interface AgentRoleDefinition {
   teams: readonly (typeof roleTeams[number]['id'])[]
   methods: readonly string[]
   profile: AgentRoleProfile
+  compactProfile?: AgentRoleProfile
   skill: string
 }
 export const roleFormat = 'acceptcat-agent-role/v1' as const
@@ -41,10 +42,14 @@ export function effectiveRoleProfile(profile: AgentRoleProfile, fallback: AgentR
 }
 
 export function resolveRoleProfile(profile: AgentRoleProfile, fallback: AgentRoleProfile,
-  roles: readonly AgentRoleDefinition[], legacy: readonly { id: string; profile: AgentRoleProfile }[]): AgentRoleProfile {
-  const previous = legacy.find(item => (['displayName', 'introduction', 'capabilityDescription', 'personality'] as const).every(key => item.profile[key] === profile[key]))
-  const current = previous ? roles.find(role => role.id === previous.id)?.profile : undefined
-  return effectiveRoleProfile(current ? { ...current, displayName: profile.displayName } : profile, fallback)
+  roles: readonly AgentRoleDefinition[], legacy: readonly { id: string; profile: AgentRoleProfile }[], compact = false): AgentRoleProfile {
+  const matches = (candidate: AgentRoleProfile) => (['displayName', 'introduction', 'capabilityDescription', 'personality'] as const)
+    .every(key => candidate[key] === profile[key])
+  const previous = legacy.find(item => matches(item.profile))
+  const current = previous ? roles.find(role => role.id === previous.id) :
+    compact ? roles.find(role => role.compactProfile && matches(role.profile)) : undefined
+  const chosen = compact ? current?.compactProfile ?? current?.profile : current?.profile
+  return effectiveRoleProfile(chosen ? { ...chosen, displayName: profile.displayName } : profile, fallback)
 }
 
 export function combinedRoleSkill(profile: AgentRoleProfile): string {

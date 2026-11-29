@@ -1,5 +1,9 @@
 /** Use only when simulating a historical schema from a fully migrated fixture. */
 export const rewindCompanionMigrations = `
+  DROP TRIGGER IF EXISTS assistant_outreach_forget;
+  DROP TRIGGER IF EXISTS assistant_outreach_withdraw;
+  DROP TABLE IF EXISTS assistant_outreach_drafts;
+  ALTER TABLE assistant_feedback DROP COLUMN learning_version;
   DROP TABLE IF EXISTS assistant_literature_batches;
   DROP TABLE IF EXISTS lab_research_directions;
   DROP TABLE IF EXISTS personal_research_directions;

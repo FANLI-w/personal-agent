@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { checkDatabase, migrate, openDatabase, seed } from '../src/database.js'
 import { currentHabit, preferenceTopic } from '../src/feedback-queue.js'
+import { assistantProactiveSettings } from '../src/assistant-greetings.js'
 
 function buildHistoricalSchema(db: ReturnType<typeof openDatabase>, version: number) {
   db.exec('PRAGMA foreign_keys=OFF; CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,checksum TEXT NOT NULL,applied_at TEXT NOT NULL) STRICT')
@@ -45,7 +46,10 @@ it('upgrades the deployed 036 schema twice without losing habits, revocations, o
     db.prepare('INSERT INTO group_dialogue_preferences VALUES(?,?,?)').run('member_A', 'group_old', '组内讨论先列取舍。')
     db.prepare('INSERT INTO assistant_feedback(member_id,lab_id,scope,kind,source_id,available_at,attempts) VALUES(?,?,?,?,?,?,?)').run('member_A', 'lab_synthetic', '', 'planning', 'planning_old', 123456, 2)
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('schema_migrations') AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(row => String(row.name))
-    const snapshot = () => Object.fromEntries(tables.map(name => [name, createHash('sha256').update(JSON.stringify(db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all())).digest('hex')]))
+    const snapshot = () => Object.fromEntries(tables.map(name => {
+      const columns = name === 'assistant_feedback' ? 'seq,member_id,lab_id,scope,kind,source_id,available_at,attempts' : '*'
+      return [name, createHash('sha256').update(JSON.stringify(db.prepare(`SELECT ${columns} FROM "${name}" ORDER BY rowid`).all())).digest('hex')]
+    }))
     const before = snapshot()
     const history = db.prepare('SELECT * FROM schema_migrations ORDER BY version').all()
     migrate(db)
@@ -53,10 +57,11 @@ it('upgrades the deployed 036 schema twice without losing habits, revocations, o
     checkDatabase(db)
     expect(snapshot()).toEqual(before)
     expect(db.prepare('SELECT * FROM schema_migrations WHERE version<=36 ORDER BY version').all()).toEqual(history)
-    expect(db.prepare('SELECT max(version) version FROM schema_migrations').get()!.version).toBe(46)
+    expect(db.prepare('SELECT max(version) version FROM schema_migrations').get()!.version).toBe(48)
     expect(db.prepare('SELECT count(*) n FROM assistant_memories').get()!.n).toBe(0)
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name='assistant_memory_settings'").get()).toBeUndefined()
-    expect(currentHabit(db, 'member_A')).toMatchObject({ content: '先列证据，再讲判断。', revoked: false, version: 4 })
+    expect(db.prepare('SELECT learning_version FROM assistant_feedback').get()?.learning_version).toBeNull()
+    expect(currentHabit(db, 'member_A')).toMatchObject({ content: '先列证据，再讲判断。', revoked: false, version: 4, writable: false })
     expect(currentHabit(db, 'member_B')).toMatchObject({ content: '', revoked: true, version: 4 })
     expect(currentHabit(db, 'member_A', 'group_old').content).toBe('组内讨论先列取舍。')
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
@@ -71,7 +76,7 @@ it('upgrades the deployed 036 schema twice without losing habits, revocations, o
   }
 }, 20000)
 
-it('upgrades schema 043 without opting old habit learners into chat learning or changing the greeting schedule', () => {
+it('preserves candidate settings and the greeting schedule independently of the new default', () => {
   const folder = mkdtempSync(join(tmpdir(), 'assistant-upgrade-043-'))
   const db = openDatabase(join(folder, 'research.sqlite'), true)
   try {
@@ -86,11 +91,38 @@ it('upgrades schema 043 without opting old habit learners into chat learning or 
     const history = db.prepare('SELECT * FROM schema_migrations ORDER BY version').all()
     migrate(db); migrate(db); checkDatabase(db)
     expect(db.prepare('SELECT * FROM schema_migrations WHERE version<=43 ORDER BY version').all()).toEqual(history)
-    expect(db.prepare('SELECT max(version) version FROM schema_migrations').get()?.version).toBe(46)
+    expect(db.prepare('SELECT max(version) version FROM schema_migrations').get()?.version).toBe(48)
     expect(db.prepare('SELECT * FROM assistant_proactive_settings').all()).toEqual([])
+    expect(assistantProactiveSettings(db, 'member_A').learnFromChat).toBe(true)
     expect(db.prepare('SELECT candidate_learning,version FROM personal_memory_settings').get()).toEqual({ candidate_learning: 1, version: 6 })
     expect(db.prepare('SELECT welcome_message_id,next_daily_at,last_daily_at FROM assistant_greetings').get()).toEqual({ welcome_message_id: welcome.id, next_daily_at: next, last_daily_at: null })
     expect(db.prepare('SELECT document FROM chat_messages WHERE id=?').get(welcome.id)?.document).toBe(JSON.stringify(welcome))
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  } finally {
+    db.close()
+    rmSync(folder, { recursive: true, force: true })
+  }
+}, 20000)
+
+it('upgrades schema 046 without changing stored learning choices or shortening existing experience retention', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'assistant-upgrade-046-'))
+  const db = openDatabase(join(folder, 'research.sqlite'), true)
+  try {
+    buildHistoricalSchema(db, 46)
+    const at = '2026-11-29T02:00:00.000Z'
+    db.prepare('INSERT INTO assistant_proactive_settings VALUES (?,?,?,?)').run('member_A', 'contextual', 0, 4)
+    db.prepare('INSERT INTO assistant_proactive_settings VALUES (?,?,?,?)').run('member_B', 'greeting', 1, 7)
+    db.prepare('INSERT INTO chat_contacts VALUES (?,?,?,?,?)').run('agent_old', 'lab_synthetic', 'personal_agent', 'member_A', 'old_assistant')
+    db.prepare('INSERT INTO chat_conversations VALUES (?,?,?,?,?,?)').run('personal_old', 'lab_synthetic', 'member_A', 'personal', null, '{"id":"personal_old"}')
+    db.prepare('INSERT INTO chat_messages VALUES (?,?,?,?)').run('message_old', 'personal_old', 1, '{"id":"message_old"}')
+    db.prepare('INSERT INTO assistant_relationship_memories VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run('experience_old', 'member_A', 'agent_old', 'personal_old', 'message_old', 'experience', '合成经历', '合成经历的正文', 'active', 0, 0, 2, at, at, '2027-03-29T02:00:00.000Z')
+    const before = db.prepare('SELECT * FROM assistant_relationship_memories').all()
+    migrate(db); migrate(db); checkDatabase(db)
+    expect(db.prepare('SELECT * FROM assistant_relationship_memories').all()).toEqual(before)
+    expect(assistantProactiveSettings(db, 'member_A')).toEqual({ mode: 'contextual', learnFromChat: false, version: 4 })
+    expect(assistantProactiveSettings(db, 'member_B')).toEqual({ mode: 'greeting', learnFromChat: true, version: 7 })
+    expect(assistantProactiveSettings(db, 'member_C').learnFromChat).toBe(true)
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   } finally {
     db.close()

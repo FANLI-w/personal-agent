@@ -78,7 +78,7 @@ export const endpointExamples = Object.fromEntries(Object.entries(routes).map(([
   if (name === 'updateAssistantProactiveSettings') (request as { body: unknown }).body = { mode: 'contextual', learnFromChat: true, expectedVersion: 1 }
   if (name === 'updateMyResearchDirections' || name === 'updateLabResearchDirections') (request as { body: unknown }).body = { directions: ['Synthetic imaging'], expectedVersion: 1 }
   const response = name === 'content' || name === 'researchFileContent' ? new Uint8Array([120]) : sample(z.toJSONSchema(route.response, { unrepresentable: 'any' }) as JsonShape)
-  if (name === 'assistantProactiveSettings') (response as { data: unknown }).data = { mode: 'greeting', learnFromChat: false, version: 1 }
+  if (name === 'assistantProactiveSettings') (response as { data: unknown }).data = { mode: 'contextual', learnFromChat: true, version: 1 }
   if (name === 'updateAssistantProactiveSettings') (response as { data: unknown }).data = { mode: 'contextual', learnFromChat: true, version: 2 }
   if (name === 'myResearchDirections' || name === 'labResearchDirections') (response as { data: unknown }).data = { directions: [], canEdit: name === 'myResearchDirections', version: 1 }
   if (name === 'updateMyResearchDirections' || name === 'updateLabResearchDirections') (response as { data: unknown }).data = { directions: ['Synthetic imaging'], canEdit: true, version: 2 }

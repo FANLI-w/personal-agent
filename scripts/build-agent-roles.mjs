@@ -37,14 +37,16 @@ for (const id of ids) {
   }
   const profile = { displayName: meta.displayName, introduction: meta.introduction,
     personality: (await read(`${id}/persona.md`)).trim(), capabilityDescription: (await read(`${id}/work.md`)).trim() }
-  const bundle = createRoleBundle(profile, meta.kind, meta.version)
-  if (Buffer.byteLength(JSON.stringify(profile)) > (meta.kind === 'coordinator' ? 500 : 1600)) throw Error(`Default role exceeds chat admission budget: ${id}`)
+  createRoleBundle(profile, meta.kind, meta.version)
+  if (Buffer.byteLength(JSON.stringify(profile)) > 1600) throw Error(`Default role exceeds chat admission budget: ${id}`)
+  const compactProfile = meta.kind === 'coordinator' ? { ...profile, personality: profile.personality.split('\n## ', 1)[0].trimEnd() } : undefined
+  if (compactProfile && Buffer.byteLength(JSON.stringify(compactProfile)) > 500) throw Error(`Compact role exceeds chat admission budget: ${id}`)
   const skill = await read(`${id}/SKILL.md`)
   if (!skill.includes(`name: ${id}\n`) || !skill.includes('](persona.md)') || !skill.includes('](work.md)') || !skill.includes('](../_shared/colleague.md)')) throw Error(`Missing role loading references: ${id}`)
   if (meta.methods.some(method => !skill.includes(`](../../skills/${method}/SKILL.md)`))) throw Error(`Missing role method reference: ${id}`)
   for (const heading of ['## 身份与协作', '## 表达与判断', '## 对话示例', '## 纠正与边界']) if (!profile.personality.includes(heading)) throw Error(`Missing persona section ${heading}: ${id}`)
   for (const heading of ['## 职责', '## 工作方法', '## 交付与限制']) if (!profile.capabilityDescription.includes(heading)) throw Error(`Missing work section ${heading}: ${id}`)
-  roles.push({ ...meta, profile, skill })
+  roles.push({ ...meta, profile, compactProfile, skill })
 }
 for (const kind of ['coordinator', 'specialist', 'public_capability']) if (!roles.some(role => role.kind === kind && role.id === manifest.defaults[kind])) throw Error(`Missing default role: ${kind}`)
 for (const legacy of legacyRoleProfiles) {

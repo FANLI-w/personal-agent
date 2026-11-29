@@ -214,7 +214,7 @@ export class ChatWorker {
       let shownProjectSpecialistIds:string[]=[],shownProjectHumanIds:string[]=[]
       let projectSources=allProjectSources?minimalProjectEntrySources(allProjectSources,input):undefined
       const projectDecisionSuffix=()=> (input.assistantMode==='coordinate'||input.fileSource)&&projectSources?.projects.some(p=>p.commitments.some(c=>['blocked','waiting'].includes(c.status)))?'\n'+assistantProjectDecisionSystem:''
-      let system:string,prompt:string,assistantStickers=false
+      let system:string,prompt:string,assistantStickers=false,detailedPersona:string|undefined
       const external=input.externalAgent?externalForChat(s,turn.agentContactId):null
       if(input.externalAgent&&!external)throw new ApiError('FORBIDDEN')
       if(external){
@@ -246,7 +246,8 @@ export class ChatWorker {
           if(ref.kind==='deliverable')return {...ref,data:s.c.deliverable(ref.ref.id)}
           return {...ref,data:s.c.assignment(ref.ref.id).model}
         })
-        const serialize=()=>JSON.stringify({currentRequest:current,requestedAgent:{id:agentContext.agent.id,displayName:agentContext.agent.displayName,profile:Object.fromEntries(Object.entries(modelAgentProfile(agentContext.agent)).filter(([key,value])=>key!=='version'&&value!==''))},...(personal.records.length?{personalMemories:personal.records}:{}),...(personal.omitted?{personalMemoriesOmitted:true}:{}),...(agentContext.memories.length?{memories:agentContext.memories}:{}),...(context.length?{context}:{}),projectEntrySources:projectSources})
+        const profile=modelAgentProfile(agentContext.agent,true)
+        const serialize=()=>JSON.stringify({currentRequest:current,requestedAgent:{id:agentContext.agent.id,displayName:agentContext.agent.displayName,profile:Object.fromEntries(Object.entries(profile).filter(([key,value])=>key!=='version'&&value!==''))},...(personal.records.length?{personalMemories:personal.records}:{}),...(personal.omitted?{personalMemoriesOmitted:true}:{}),...(agentContext.memories.length?{memories:agentContext.memories}:{}),...(context.length?{context}:{}),projectEntrySources:projectSources})
         admitProjectEntrySources(full,projectSources,()=>input.budget.maxTokens-chatInputTokenBound(system,serialize())>=1024)
         prompt=serialize();input.agentContextFingerprint=agentContext.fingerprint
         input.memoryContextSources=memoryContextSources(s,personal.records,agentContext.memories)
@@ -263,7 +264,8 @@ export class ChatWorker {
         const baseSystem=system,contextSystem=(selection:DialogueLayers)=>baseSystem+projectDecisionSuffix()+(selection.notes.summary.length||selection.notes.recalled.length||selection.tasks.length?'\n'+dialogueContextSystem:'\nAnswer currentRequest only; forwarded names may differ from the sender.')
         system=contextSystem(layers)
         const candidates=rankedAssistantCandidates(s,current),shown:typeof candidates=[]
-        const serialize=(selection=layers)=>JSON.stringify({currentRequest:current,...(input.assistantProjectEntry?{projectEntrySources:projectSources}:{}),requestedAgent:{id:agentContext.agent.id,displayName:agentContext.agent.displayName,profile:Object.fromEntries(Object.entries(modelAgentProfile(agentContext.agent)).filter(([key,value])=>key!=='version'&&value!==''))},...(personal.records.length?{personalMemories:personal.records}:{}),...(personal.omitted?{personalMemoriesOmitted:true}:{}),...(agentContext.memories.length?{memories:agentContext.memories}:{}),localSpecialists:shown,...(shown.length<candidates.length?{specialistsOmitted:true}:{}),...(complex?{labId:s.c.actor.labId,collaboratingHumans:assistantPeople(s),collaboratingAgents:assistantTeamAgents(s)}:{}),...(selection.messages.some(m=>!required.has(m.id))?{recentDialogue:selection.messages.filter(m=>!required.has(m.id))}:{}),...(selection.notes.summary.length||selection.notes.recalled.length?{dialogueContext:selection.notes}:{}),...(selection.tasks.length?{taskState:selection.tasks.map(t=>t.value)}:{})})
+        const profile=modelAgentProfile(agentContext.agent,true)
+        const serialize=(selection=layers)=>JSON.stringify({currentRequest:current,...(input.assistantProjectEntry?{projectEntrySources:projectSources}:{}),requestedAgent:{id:agentContext.agent.id,displayName:agentContext.agent.displayName,profile:Object.fromEntries(Object.entries(profile).filter(([key,value])=>key!=='version'&&value!==''))},...(personal.records.length?{personalMemories:personal.records}:{}),...(personal.omitted?{personalMemoriesOmitted:true}:{}),...(agentContext.memories.length?{memories:agentContext.memories}:{}),localSpecialists:shown,...(shown.length<candidates.length?{specialistsOmitted:true}:{}),...(complex?{labId:s.c.actor.labId,collaboratingHumans:assistantPeople(s),collaboratingAgents:assistantTeamAgents(s)}:{}),...(selection.messages.some(m=>!required.has(m.id))?{recentDialogue:selection.messages.filter(m=>!required.has(m.id))}:{}),...(selection.notes.summary.length||selection.notes.recalled.length?{dialogueContext:selection.notes}:{}),...(selection.tasks.length?{taskState:selection.tasks.map(t=>t.value)}:{})})
         prompt=serialize()
         const replyReserve=chatReplyTokenReserve(system,prompt,input.budget.maxTokens)
         for(const candidate of candidates){if(shown.length>=3)break;shown.push(candidate);const trial=serialize();if(input.budget.maxTokens-chatInputTokenBound(system,trial)>=replyReserve)prompt=trial;else shown.pop()}
@@ -299,7 +301,13 @@ export class ChatWorker {
       const publicContact = (contact:ReturnType<typeof s.contact>) => ({id:contact.id,displayName:contact.displayName,identity:contact.identity,availability:{status:contact.availability.status,...(contact.availability.reason?{reason:contact.availability.reason}:{})},profile:Object.fromEntries(Object.entries(contact.profile).filter(([key,value])=>key!=='version'&&value!==''))})
       const candidates=input.dailyChat?group.members.filter(m=>m.status==='joined').map(m=>m.contactId).filter(id=>id!==turn.agentContactId):this.db.prepare('SELECT id FROM chat_contacts WHERE lab_id=? AND id<>? ORDER BY id').all(s.c.actor.labId,turn.agentContactId).map(r=>String(r.id))
       const contacts = candidates.flatMap(id => { try { const contact=s.contact(id);return [group.kind==='group'?{id:contact.id,displayName:contact.displayName,identity:contact.identity,availability:{status:contact.availability.status},profile:{}}:publicContact(contact)] } catch { return [] } }).slice(0, 100)
-      const agentContext=s.directory.modelContext(turn.agentContactId,group.id),requestedAgent=(({availability:_availability,...value})=>value)(publicContact({...agentContext.agent,profile:modelAgentProfile(agentContext.agent)}))
+      const agentContext=s.directory.modelContext(turn.agentContactId,group.id)
+      const profile=modelAgentProfile(agentContext.agent,true)
+      if(input.dailyChat&&!input.scheduledFollowupId&&profile.role==='coordinator'&&input.budget.maxTokens>4000){
+        const fullPersona=modelAgentProfile(agentContext.agent).personality
+        if(fullPersona!==profile.personality)detailedPersona=fullPersona
+      }
+      const {availability:_availability,...requestedAgent}=publicContact({...agentContext.agent,profile})
       const personal=personalMemoryContext(s,agentContext.agent,group,currentTurnText(s,turn.id))
       input.memoryContextSources=memoryContextSources(s,personal.records,agentContext.memories)
       if(personal.records.length||agentContext.memories.length)console.log(`CHAT_MEMORY conversation=${group.id} ${lifecycleReceipt({preference:personal.records.length+agentContext.memories.length,turn:1})} omitted=${personal.omitted}`)
@@ -420,6 +428,14 @@ export class ChatWorker {
         const styledSystem=system+'\n'+conversationDialogueStyle
         const replyReserve=chatReplyTokenReserve(system,prompt,input.budget.maxTokens)
         if(input.budget.maxTokens-chatInputTokenBound(styledSystem,prompt)>=replyReserve)system=styledSystem
+      }
+      // The extended examples use spare room after source selection. Keep the
+      // bounded reply allowance and all selected context if they do not fit.
+      if(detailedPersona&&input.budget.maxTokens-chatInputTokenBound(system,prompt)>=4096){
+        const expanded=JSON.parse(prompt)
+        expanded.requestedAgent.profile.personality=detailedPersona
+        const expandedPrompt=JSON.stringify(expanded)
+        if(input.budget.maxTokens-chatInputTokenBound(system,expandedPrompt)>=4096)prompt=expandedPrompt
       }
       const inputTokenBound=chatInputTokenBound(system,prompt),remainingOutput=input.budget.maxTokens-inputTokenBound
       const admitted=prompt.length <= (input.skill?256000:100000) && remainingOutput>=(input.intakeOutputLimitRecovery?1024:64)

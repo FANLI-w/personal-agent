@@ -11,6 +11,7 @@ import { applyTopicPatch, createTopic, pauseActiveTopic } from './assistant-topi
 import { personalModelKey, personalModelRuntime } from './personal-models.js'
 import { curatorSystem } from './topic-curator-prompt.js'
 import { applyRelationshipCuration, expireRelationshipMemories, privateRelationshipMessage, relationshipCuratorInput, relationshipCuratorSystem, topicRelationshipSourcesCurrent, trackTopicRelationshipSources } from './assistant-relationship-memory.js'
+import { applyOutreachCuration, expireOutreachDrafts, outreachCuratorInput, outreachCuratorSystem } from './assistant-outreach.js'
 import { waitForWorkerDatabase } from './worker-database.js'
 
 type Job = { id: string; owner_id: string; assistant_id: string; conversation_id: string; turn_id: string; attempts: number }
@@ -188,11 +189,13 @@ export class TopicCuratorWorker {
     const evidence = messages.filter(message => message.role === 'user' && currentIds.includes(message.id))
     if (!evidence.length) return
     const relationship = relationshipCuratorInput(service, conversation, job.assistant_id, request, evidence, this.clock())
+    const outreach = relationship && outreachCuratorInput(service, conversation.id, job.assistant_id,
+      relationship.sourceMessageIds, currentIds.at(-1)!, relationship.policyVersion)
     // A body that overflowed last time is a split signal for the next patch, not a
     // reason to retry the same patch.
     const previous = service.db.prepare("SELECT failure FROM assistant_topic_curator_jobs WHERE owner_id=? AND assistant_id=? AND conversation_id=? AND turn_id<>? AND status IN ('succeeded','failed') ORDER BY created_at DESC,rowid DESC LIMIT 1")
       .get(job.owner_id, job.assistant_id, job.conversation_id, job.turn_id) as { failure: string | null } | undefined
-    return { currentTopic, messages, ...(relationship ? { relationship } : {}), ...(previous?.failure === 'PAYLOAD_TOO_LARGE' ? { previousFailure: 'over_limit' as const } : {}) }
+    return { currentTopic, messages, ...(relationship ? { relationship } : {}), ...(outreach ? { outreach } : {}), ...(previous?.failure === 'PAYLOAD_TOO_LARGE' ? { previousFailure: 'over_limit' as const } : {}) }
   }
 
   private async complete(prepared: { prompt: string; system: string; runtime: ReturnType<typeof personalModelRuntime>; apiKey: string | undefined }, signal: AbortSignal) {
@@ -251,7 +254,10 @@ export class TopicCuratorWorker {
 
   async tick(): Promise<boolean> {
     if (this.clock() >= this.nextExpirySweep) {
-      await waitForWorkerDatabase(() => expireRelationshipMemories(this.db, this.clock()))
+      await waitForWorkerDatabase(() => {
+        expireRelationshipMemories(this.db, this.clock())
+        expireOutreachDrafts(this.db, this.clock())
+      })
       this.nextExpirySweep = this.clock() + 60 * 60_000
     }
     const job = await waitForWorkerDatabase(() => transaction(this.db, () => {
@@ -282,7 +288,7 @@ export class TopicCuratorWorker {
         if (!runtime.enabled || runtime.source !== 'personal') return { owned: true as const, enabled: false as const }
         const input = this.input(service, job)
         return { owned: true as const, enabled: true as const, runtime, input, prompt: JSON.stringify(input),
-          system: input?.relationship ? curatorSystem + '\n' + relationshipCuratorSystem : curatorSystem,
+          system: [curatorSystem, ...(input?.relationship ? [relationshipCuratorSystem] : []), ...(input?.outreach ? [outreachCuratorSystem] : [])].join('\n'),
           apiKey: input ? personalModelKey(this.db, service.c.actor, this.config) : undefined }
       }))
       if (!prepared.owned) return true
@@ -292,8 +298,8 @@ export class TopicCuratorWorker {
       if (!text) { await waitForWorkerDatabase(() => this.fail(job, 'MODEL_UNAVAILABLE')); return true }
       const raw = parseJson(text)
       const action = raw && typeof raw === 'object' ? (raw as { action?: unknown }).action : undefined
-      // Keep the optional relationship result out of strict topic validation.
-      const { relationship, ...topicOutput } = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
+      // The optional relationship and outreach results are validated independently of the topic patch.
+      const { relationship, outreach, ...topicOutput } = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
       // Only an update counts new entries against the three-item patch cap; a new
       // topic carries its own first body.
       const shaped = shapeTopic(topicOutput, prepared.input.currentTopic?.body ?? null, action === 'update_topic')
@@ -316,6 +322,11 @@ export class TopicCuratorWorker {
           const conversation = service.conversation(job.conversation_id, false)
           applyRelationshipCuration(service, conversation, job.assistant_id,
             prepared.input!.messages.filter(message => message.role === 'user'), prepared.input!.relationship, relationship, this.clock())
+        }
+        if (prepared.input!.outreach && result.action !== 'stale') {
+          const topic = result.topicId && result.version ? { id: result.topicId, version: result.version } : prepared.input!.currentTopic
+          applyOutreachCuration(service, job.conversation_id, job.assistant_id, prepared.input!.outreach, outreach,
+            topic, prepared.input!.messages.filter(message => message.role === 'user'), this.clock())
         }
         this.finish(job, shaped.counts.trimmed || shaped.counts.dropped ? { ...result, shaped: shaped.counts } : result)
       })).catch(error => {

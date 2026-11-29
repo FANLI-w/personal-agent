@@ -62,7 +62,7 @@ it('shares the same companion, conversation and greeting policy across two indep
   phone.csrf = (await call('session')).value.data.csrfToken
   expect((await call('personalConversation', {})).value.data.conversation.id).toBe(s.own.conversation.id)
   const policy = (await call('assistantProactiveSettings')).value.data
-  expect(policy.learnFromChat).toBe(false)
+  expect(policy.learnFromChat).toBe(true)
   expect((await call('updateAssistantProactiveSettings', { mode: 'contextual', learnFromChat: true, expectedVersion: policy.version })).status).toBe(200)
   expect((await s.call('assistantProactiveSettings')).value.data).toEqual({ mode: 'contextual', learnFromChat: true, version: policy.version + 1 })
   expect((await s.call('updateAssistantProactiveSettings', { mode: 'off', expectedVersion: policy.version })).status).toBe(409)
@@ -211,11 +211,13 @@ it('uses the latest confirmed preference or revocation across both domains, whil
   const feedback = '对比方法时，这样先列证据的写法更清楚。'
   await s.send(feedback)
   await s.tick(async () => result('继续按证据比较。'))
-  await new FeedbackWorker(s.db, s.config, async input => {
-    expect(JSON.parse(input.prompt).previous).toBe('NEW_SHARED_HABIT')
+  let reflections = 0
+  await new FeedbackWorker(s.db, s.config, async () => {
+    reflections++
     return result(JSON.stringify({ evidence: feedback, summary: 'UPDATED_SHARED_HABIT' }))
   }).tick()
-  expect(currentHabit(s.db, s.owner).content).toBe('UPDATED_SHARED_HABIT')
+  expect(reflections).toBe(0)
+  expect(currentHabit(s.db, s.owner).content).toBe('NEW_SHARED_HABIT')
   expect(s.db.prepare('SELECT version FROM assistant_memories WHERE id=?').get(habit.value.data.id)!.version).toBe(1)
   const otherName = `other_${randomUUID().slice(0, 8)}`
   expect((await s.call('register', { username: otherName, password: '12345678', displayName: 'Other owner' })).status).toBe(201)
