@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import { modelAgentProfile } from './agent-roles.js'
-import { privateRelationshipMessage, safeRelationshipText, topicRelationshipSourcesCurrent } from './assistant-relationship-memory.js'
+import { privateRelationshipMessage, relationshipSubjectClosed, safeRelationshipText, topicRelationshipSourcesCurrent } from './assistant-relationship-memory.js'
 import type { ChatService } from './chat.js'
 import { isMessageRetracted } from './chat-message-actions.js'
 
@@ -63,6 +63,7 @@ export function applyOutreachCuration(chat: ChatService, conversationId: string,
   const supplied = evidence.find(message => message.id === draft.messageId)?.text
   if (!source || !supplied?.includes(draft.quote) || !draft.quote.includes(draft.detail) || !draft.text.includes(draft.detail) ||
     !safeRelationshipText(draft.text) || /[\r\n]/.test(draft.text) || draft.text.includes(draft.quote) || key(draft.detail).length < 3) return
+  if (relationshipSubjectClosed(chat, conversationId, assistantId, draft.detail, source.id)) return
   const expiresAt = Date.parse(source.createdAt) + lifetimeMs
   if (expiresAt <= now) return
   const contextKey = 'outreach:' + createHash('sha256').update(key(draft.detail)).digest('hex')
@@ -85,6 +86,7 @@ export function currentOutreach(chat: ChatService, conversationId: string, assis
   if (!draft || draft.policy_version !== policyVersion || draft.profile_version !== chat.contact(assistantId).profile.version ||
     latestOwnerMessage(chat, conversationId) !== draft.anchor_message_id || !chatSource(chat, conversationId, draft.source_message_id) ||
     (draft.anchor_message_id !== draft.source_message_id && !chatSource(chat, conversationId, draft.anchor_message_id))) return undefined
+  if (relationshipSubjectClosed(chat, conversationId, assistantId, draft.detail, draft.source_message_id)) return undefined
   if (draft.topic_id) {
     const topic = chat.db.prepare("SELECT version FROM assistant_topics WHERE id=? AND owner_id=? AND assistant_id=? AND state!='closed'")
       .get(draft.topic_id, chat.c.actor.id, assistantId)

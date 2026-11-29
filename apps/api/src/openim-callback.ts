@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { timingSafeEqual } from 'node:crypto'
 import { OpenImResearchPointer } from '@research-agent-platform/contracts'
+import { authorizeProactiveDelivery } from './assistant-greetings.js'
 import { hash } from './auth.js'
 import { serviceFor } from './execution-worker.js'
 import { OpenImBridge } from './openim-bridge.js'
@@ -44,7 +45,7 @@ export class OpenImCallbacks {
     if(message.sequence!==pointer.data.sequence||this.bridge.identity(chat,message.senderContactId??chat.human().id).userID!==body.sendID)fail('FORBIDDEN')
     return {chat,message}
   }
-  message(body:Body,operator:ReturnType<OpenImCallbacks['operator']>){
+  message(body:Body,operator:ReturnType<OpenImCallbacks['operator']>,beforeSend=false){
     if(operator.admin&&body.msgFrom===200&&body.senderPlatformID===0&&typeof body.contentType==='number'&&body.contentType>=1000&&body.contentType<=5000){
       // Trusted internal OpenIM notifications update the SDK, never research facts.
       if(body.groupID)this.group(body.groupID)
@@ -53,6 +54,7 @@ export class OpenImCallbacks {
     const server=body.msgFrom===200&&body.senderPlatformID===10
     if(server&&!operator.admin)fail('FORBIDDEN')
     const canonical=server?this.serverPointer(body):null
+    if(beforeSend&&canonical)authorizeProactiveDelivery(canonical.chat,canonical.message)
     if(!server){if(operator.admin||operator.userID!==body.sendID||body.msgFrom!==100||body.senderPlatformID!==(operator.platform==='Windows'?3:5))fail('FORBIDDEN');this.actor(body.sendID,body.senderPlatformID)}
     if(body.groupID){const {chat,group,members}=this.group(body.groupID),mapping=this.bridge.mapping(chat,group.id);if(mapping.transportStatus!=='ready')fail('FORBIDDEN');if(!members.includes(String(body.sendID)))fail('FORBIDDEN');if(canonical&&canonical.message.conversationId!==group.id)fail('FORBIDDEN');chat.contact(this.contact(body.sendID).id)}
     else if(canonical){
@@ -63,7 +65,7 @@ export class OpenImCallbacks {
     }else this.pair(body.sendID,body.recvID)
   }
   before(command:string,body:Body,operator:ReturnType<OpenImCallbacks['operator']>){
-    if(command==='callbackBeforeSendSingleMsgCommand'||command==='callbackBeforeSendGroupMsgCommand'){this.message(body,operator);return}
+    if(command==='callbackBeforeSendSingleMsgCommand'||command==='callbackBeforeSendGroupMsgCommand'){this.message(body,operator,true);return}
     // In v3.8.3 this is a text-send transform hook, not editing existing messages.
     // Its body lacks the destination; the preceding send hook checks that ACL.
     if(command==='callbackBeforeMsgModifyCommand'){if(body.contentType!==101||operator.admin||operator.userID!==body.sendID||body.senderPlatformID!==(operator.platform==='Windows'?3:5)||body.msgFrom!==100)fail('FORBIDDEN');this.actor(body.sendID,body.senderPlatformID);return}

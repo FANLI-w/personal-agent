@@ -13,7 +13,7 @@ import { runPersonalModel } from '../src/personal-models.js'
 import { queueTopicCuration, topicIndexWanted } from '../src/topic-curator-queue.js'
 import { TopicCuratorWorker } from '../src/topic-curator-worker.js'
 import { ChatWorker } from '../src/chat-worker.js'
-import { expireRelationshipMemories, relationshipReminder } from '../src/assistant-relationship-memory.js'
+import { expireRelationshipMemories, fitRelationshipContext, relationshipReminder } from '../src/assistant-relationship-memory.js'
 
 const cleanup: (() => void)[] = []
 afterEach(() => { for (const fn of cleanup.splice(0).reverse()) fn() })
@@ -225,8 +225,9 @@ it('resolves only explicit owner updates and erases expired or withdrawn memory 
   const [memory] = f.call('assistantRelationshipMemories').data
   const complete = `${threadSubject}已经完成，结果等我自己核对。`
   const updated = await sendDaily(f, complete)
+  expect(f.call('assistantRelationshipMemories').data).toMatchObject([{ id: memory.id, status: 'resolved', version: 2 }])
   expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async input => {
-    expect(JSON.parse(input.prompt).relationship.openThreads).toContainEqual({ id: memory.id, version: 1, subject: threadSubject })
+    expect(JSON.parse(input.prompt).relationship.openThreads).toEqual([])
     return result({ action: 'no_change', relationship: { resolve: [{ id: memory.id, messageId: updated.message.id, quote: complete }] } })
   }).tick()).toBe(true)
   expect(f.call('assistantRelationshipMemories').data).toMatchObject([{ id: memory.id, status: 'resolved', version: 2 }])
@@ -240,6 +241,97 @@ it('resolves only explicit owner updates and erases expired or withdrawn memory 
   expect(f.db.prepare('SELECT status,subject,text FROM assistant_relationship_memories ORDER BY status').all()).toEqual([
     { status: 'expired', subject: null, text: null }, { status: 'forgotten', subject: null, text: null },
   ])
+})
+
+const figureSubject = '相位对照第二张图'
+const figureDecision = `${figureSubject}先别上组会，样本量才 4 例。`
+const benchSubject = '恒温槽标定'
+const benchDecision = `${benchSubject}先暂停，因为温度读数的误差太大。`
+
+async function curateDecision(f: Awaited<ReturnType<typeof fixture>>, subject: string, quote: string, text = quote) {
+  const sent = await sendDaily(f, text)
+  const worker = new TopicCuratorWorker(f.db, f.config, Date.now, async () => result({ action: 'no_change', relationship: {
+    remember: [{ kind: 'research_decision', messageId: sent.message.id, subject, quote }],
+  } }))
+  expect(await worker.tick()).toBe(true)
+  return sent.message.id as string
+}
+
+it('recalls the attributable reason weeks later after unrelated messages fill the budget, including after closure', { timeout: 30000 }, async () => {
+  const f = await fixture()
+  const source = await curateDecision(f, figureSubject, figureDecision)
+  await curateDecision(f, benchSubject, benchDecision)
+  // The model can propose a recall, but only exact owner decisions with an
+  // attributable reason qualify. A quoted adviser, question, or unspoken
+  // rationale must never be stored as the owner's decision.
+  await curateDecision(f, '第一张图', '第一张图先别上组会，样本量不够。', '导师说第一张图先别上组会，样本量不够。')
+  await curateDecision(f, '第三张图', '第三张图先别上组会，样本量也不够。', '第三张图先别上组会。')
+  await curateDecision(f, '第四张图', '第四张图先别上组会，样本量也不够。', '如果第四张图先别上组会，样本量也不够。')
+  await curateDecision(f, '第五张图', '第五张图可能先不带去，样本量也不够。')
+  expect(f.call('assistantRelationshipMemories').data).toHaveLength(2)
+
+  for (let n = 0; n < 85; n++) f.message(`无关记录 ${n}：${'公开词典举例，不涉及任何科研内容。'.repeat(12)}`, 'human')
+  const question = '上回汇报为什么没展示第二幅结果？'
+  const remembered = { kind: 'research_decision', subject: figureSubject, text: figureDecision, sourceMessageId: source }
+  const threeWeeksLater = Date.now() + 21 * 86400_000
+  const recalled = await sendDaily(f, question, prompt => {
+    expect(prompt.earlierMessagesOmitted).toBe(true)
+    expect(prompt.relationshipMemories).toEqual([expect.objectContaining({ ...remembered, status: 'active' })])
+  })
+  expect(JSON.parse(String(f.db.prepare('SELECT request_json FROM chat_turns WHERE id=?').get(recalled.turn.id)!.request_json)).relationshipMemorySources).toHaveLength(1)
+
+  const closed = await sendDaily(f, `${figureSubject}这件事已经处理完了，不用再跟进。`)
+  const memory = f.call('assistantRelationshipMemories').data.find((value: { subject: string }) => value.subject === figureSubject)
+  expect(memory).toMatchObject({ kind: 'open_thread', status: 'resolved', text: figureDecision, source: { messageId: source } })
+  expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async () => result({ action: 'no_change' })).tick()).toBe(true)
+  expect(f.job(closed.turn.id).status).toBe('queued')
+
+  expireRelationshipMemories(f.db, threeWeeksLater)
+  const context = () => fitRelationshipContext(f.service, f.agent.id, question, 'system', '{}', 16000, threeWeeksLater)
+  expect(JSON.parse(context()!.prompt).relationshipMemories).toEqual([expect.objectContaining({ ...remembered, status: 'resolved' })])
+  f.call('updateAssistantRelationshipMemory', { operation: 'forget', expectedVersion: memory.version }, memory.id)
+  expect(context()).toBeUndefined()
+})
+
+it('closes only the presentation referenced by an adjacent proactive message', { timeout: 30000 }, async () => {
+  const f = await fixture()
+  const figure = await curateDecision(f, figureSubject, figureDecision)
+  const bench = await curateDecision(f, benchSubject, benchDecision)
+  const delivery = (source: string, suffix: string, at = Date.now()) => {
+    const notice = f.service.message(f.conversation.id, { senderContactId: f.agent.id, origin: 'service', text: '刚刚的事有新进展吗？',
+      mentions: [], resources: [], actionIds: [], turnId: null })
+    f.db.prepare('INSERT INTO assistant_proactive_deliveries VALUES (?,?,?,?,?,?)')
+      .run('member_A', `research-decision:${suffix}`, `2026-11-${suffix}`, new Date(at).toISOString(), source, notice.id)
+  }
+  const statuses = () => Object.fromEntries(f.call('assistantRelationshipMemories').data.map(({ subject, status }: { subject: string; status: string }) => [subject, status]))
+  delivery(figure, '21', Date.now() - 7 * 60 * 60_000)
+  await sendDaily(f, '组会讲完了')
+  delivery(figure, '22')
+  await sendDaily(f, '还没讲完，等讲完再说。')
+  delivery(figure, '23')
+  f.message('先聊件别的事。', 'human')
+  await sendDaily(f, '组会讲完了')
+  delivery(bench, '24')
+  await sendDaily(f, '讲完啦')
+  expect(statuses()).toEqual({ [figureSubject]: 'active', [benchSubject]: 'active' })
+  delivery(figure, '25')
+  await sendDaily(f, '我已经汇报完了，老师让我再补对照。')
+  expect(statuses()).toEqual({ [figureSubject]: 'resolved', [benchSubject]: 'active' })
+})
+
+it('retains the original rationale without reopening it when completion precedes curation', { timeout: 30000 }, async () => {
+  const f = await fixture()
+  const first = await sendDaily(f, figureDecision)
+  const curator = new TopicCuratorWorker(f.db, f.config, Date.now, async input => {
+    expect(JSON.parse(input.prompt).outreach.sourceMessageIds).toEqual([first.message.id])
+    await sendDaily(f, `${figureSubject}已经处理完了。`)
+    return result({ action: 'no_change', relationship: { remember: [{ kind: 'research_decision', messageId: first.message.id,
+      subject: figureSubject, quote: figureDecision }] }, outreach: { purpose: 'ask', messageId: first.message.id,
+      quote: figureDecision, detail: figureSubject, text: `你对${figureSubject}有新的打算吗？` } })
+  })
+  expect(await curator.tick()).toBe(true)
+  expect(f.call('assistantRelationshipMemories').data).toMatchObject([{ subject: figureSubject, status: 'resolved', text: figureDecision }])
+  expect(f.db.prepare('SELECT count(*) AS count FROM assistant_outreach_drafts').get()?.count).toBe(0)
 })
 
 it('applies an update_topic patch and consumes one job', { timeout: 30000 }, async () => {

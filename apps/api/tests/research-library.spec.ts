@@ -9,6 +9,12 @@ import { migrate, openDatabase, seed } from '../src/database.js'
 import { provisionTestAccounts } from '../src/auth.js'
 import { createServer } from '../src/server.js'
 import { syntheticPdf } from '../src/agent-file-smoke.js'
+import { AssistantGreetingWorker, authorizeProactiveDelivery, welcomeAssistantOwner } from '../src/assistant-greetings.js'
+import { nextResearchContinuation } from '../src/assistant-research-continuation.js'
+import { AndroidPushWorker } from '../src/android-push-worker.js'
+import type { AndroidPushSend } from '../src/android-push-provider.js'
+import { ChatService } from '../src/chat.js'
+import { serviceFor, type ModelCall } from '../src/execution-worker.js'
 import { backup, restore } from '../src/recovery.js'
 import * as agentFiles from '../src/agent-files.js'
 
@@ -17,7 +23,10 @@ afterEach(async()=>{vi.restoreAllMocks();for(const fn of cleanup.splice(0).rever
 const sha=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex')
 async function setup(){
   const dir=mkdtempSync(join(tmpdir(),'research-library-'));cleanup.push(()=>rmSync(dir,{recursive:true,force:true}))
-  const config=readConfig({NODE_ENV:'test',DATABASE_PATH:join(dir,'db.sqlite'),BLOB_ROOT:join(dir,'blobs'),APP_ORIGIN:'http://127.0.0.1:4497'})
+  const credential=join(dir,'fixture-model.key')
+  writeFileSync(credential,randomBytes(32).toString('hex'),{mode:0o600})
+  const config=readConfig({NODE_ENV:'test',DATABASE_PATH:join(dir,'db.sqlite'),BLOB_ROOT:join(dir,'blobs'),APP_ORIGIN:'http://127.0.0.1:4497',B3_AI_ENABLED:'1',LAB_CREDENTIAL_KEY_FILE:credential,
+    ANDROID_FCM_CREDENTIALS_FILE:join(dir,'synthetic-fcm.json')})
   mkdirSync(config.blobRoot)
   const db=openDatabase(config.databasePath,true);cleanup.push(()=>db.close());migrate(db);seed(db,'test')
   const accounts=['A','B','C'].map(letter=>({memberId:`member_${letter}`,username:`library_${letter}`,password:randomBytes(24).toString('hex')}))
@@ -43,6 +52,83 @@ async function setup(){
   const own=async(actor=0)=>(await ok('personalConversation',{}, {},actor)).agent.id
   return {dir,db,config,clients,call,ok,create,collection,upload,own,streamOriginal:(id:string)=>fetch(url+`/api/v1/research-library/files/${id}/content`,{headers:{cookie:clients[0]!.cookie}}),restart:async()=>{await app.close();app=createServer(config);url=await app.listen({host:'127.0.0.1',port:0})}}
 }
+
+describe('literature continuation from real library imports', () => {
+  it.each(['send','withdraw during composition','unbind before transport','close during composition'] as const)(
+    'handles a bound paper when the owner chooses to %s', async outcome => {
+      vi.useFakeTimers({toFake:['Date']})
+      cleanup.push(()=>vi.useRealTimers())
+      vi.setSystemTime(new Date('2026-11-11T22:00:00Z'))
+      const s=await setup()
+      const personal=await s.ok('personalConversation',{})
+      const id=personal.conversation.id as string, assistantId=personal.agent.id as string
+      const chat=new ChatService(serviceFor(s.db,'member_A',s.config).c,s.config)
+      welcomeAssistantOwner(chat,id,assistantId,'UTC')
+      const subject='相位对照第二张图'
+      const original=`${subject}（phase contrast microscopy）先别上组会，因为样本量才 4 例。`
+      const source=await s.ok('sendChatMessage',{text:original},{id})
+      const turnCount=s.db.prepare('SELECT count(*) count FROM chat_turns').get()!.count
+      const decisionId=randomUUID()
+      s.db.prepare(`INSERT INTO assistant_relationship_memories
+        (id,owner_id,assistant_id,conversation_id,message_id,kind,subject,text,status,proactive,version,created_at,updated_at,expires_at)
+        VALUES (?,?,?,?,?,'open_thread',?,?,'active',0,1,?,?,?)`)
+        .run(decisionId,'member_A',assistantId,id,source.message.id,subject,original,new Date().toISOString(),new Date().toISOString(),'2027-01-01T00:00:00.000Z')
+      await s.ok('createPersonalModel',{name:'Synthetic curator account model',provider:'deepseek',model:'deepseek-flash',enabled:true,apiKey:'synthetic-library-model-entry'})
+      const collection=await s.create()
+      vi.setSystemTime(new Date('2026-11-12T07:15:00Z'))
+      const paperTitle='Robust Phase Contrast Microscopy with Stratified Sampling'
+      const ingest=(title:string,doi:string)=>s.upload(collection.id,'SYNTHETIC_UNEXPOSED_PAPER_CONTENT',`${randomUUID()}.txt`,'text/plain',0,
+        {metadata:{title,doi,authors:['Synthetic Author']}})
+      const file=await ingest(paperTitle,'10.0000/phase.test')
+      vi.setSystemTime(new Date('2026-11-12T07:20:00Z'))
+      await ingest('Small Sample Analysis of Workshop Attendance','10.0000/workshop.test')
+      vi.setSystemTime(new Date('2026-11-12T09:00:00Z'))
+      const next=()=>nextResearchContinuation(chat,chat.conversation(id),assistantId,1,Date.now())
+      expect(next()).toBeUndefined()
+      await s.ok('bindAgentResearchCollections',{expectedVersion:1,collectionIds:[collection.id]},{id:assistantId})
+      if(outcome==='unbind before transport') await s.ok('bindAndroidPushDevice',{
+        installationId:randomUUID(),generation:1,registrationToken:`synthetic:${randomUUID()}`,provider:'fcm',
+      })
+      expect(next()).toMatchObject({evidence:{kind:'library',quote:paperTitle},source_message_id:source.message.id})
+      let finish!: (result: Awaited<ReturnType<ModelCall>>) => void
+      const call=vi.fn<ModelCall>(()=>new Promise(resolve=>{finish=resolve}))
+      const worker=new AssistantGreetingWorker(s.db,s.config,call)
+      const pending=worker.tick()
+      expect(call).toHaveBeenCalledTimes(1)
+      const prompt=call.mock.calls[0]![0].prompt
+      expect(JSON.parse(prompt)).toMatchObject({researchDecision:{subject,quote:original},evidence:{kind:'library',quote:paperTitle}})
+      expect(prompt).not.toContain('SYNTHETIC_UNEXPOSED_PAPER_CONTENT')
+      if(outcome==='withdraw during composition') await s.ok('withdrawResearchFile',{expectedVersion:file.version},{id:file.id})
+      if(outcome==='close during composition') await s.ok('sendChatMessage',{text:`${subject}这件事已经处理完了，不用再跟进。`},{id})
+      finish({text:`还记得${subject}因为样本量暂缓吗？新题录提到 Stratified Sampling，值得顺着这个思路再看一下吗？`,failure:null,inputTokens:1,outputTokens:1,elapsedMs:1})
+      expect(await pending).toBe(true)
+      expect(s.db.prepare('SELECT count(*) count FROM chat_turns').get()!.count).toBe(turnCount)
+      const deliveries=s.db.prepare("SELECT message_id FROM assistant_proactive_deliveries WHERE context_key LIKE 'research-decision:%'").all()
+      if(outcome==='withdraw during composition'||outcome==='close during composition') {
+        expect(deliveries).toHaveLength(0)
+        return
+      }
+      expect(deliveries).toHaveLength(1)
+      const message=chat.projectedMessage(String(deliveries[0]!.message_id))
+      expect(message.text).toContain('https://doi.org/10.0000/phase.test')
+      expect(message.text).not.toContain(paperTitle)
+      expect(()=>authorizeProactiveDelivery(chat,message)).not.toThrow()
+      expect(next()).toBeUndefined() // A newly imported unrelated paper cannot replace the already considered one.
+      if(outcome==='unbind before transport') {
+        let allowSend!: (send:AndroidPushSend)=>void
+        const authorize=vi.fn(()=>new Promise<AndroidPushSend>(resolve=>{allowSend=resolve}))
+        const send=vi.fn<AndroidPushSend>(async()=>({outcome:'accepted'}))
+        const push = new AndroidPushWorker(s.db,s.config,{fcm:{authorize}}).tick()
+        expect(authorize).toHaveBeenCalledOnce()
+        await s.ok('bindAgentResearchCollections',{expectedVersion:2,collectionIds:[]},{id:assistantId})
+        expect(()=>authorizeProactiveDelivery(chat,message)).toThrow('FORBIDDEN')
+        allowSend(send)
+        expect(await push).toBe(true)
+        expect(send).not.toHaveBeenCalled()
+        expect(s.db.prepare('SELECT status FROM android_assistant_push_jobs WHERE message_id=?').get(message.id)?.status).toBe('discarded')
+      }
+    })
+})
 
 describe('research library actual HTTP, SQLite and original storage',{timeout:30000},()=>{
   it('keeps private collections and originals invisible before search/page and across accounts, restart and idempotent replay',async()=>{

@@ -16,7 +16,7 @@ import { randomUUID, createHmac } from 'node:crypto'
 import { z } from 'zod'
 import { Contact, Conversation, ConversationMember, ConversationViewerState, ChatMessage, ChatAction, ChatActionPayload, AgentTurn, SendChatMessage, ChatResource, routes, chatRoutes, agentIntegrationRoutes, personalAssistantRoutes, assistantMemoryRoutes, assistantRelationshipMemoryRoutes, assistantTopicRoutes, workspaceRoutes } from '@research-agent-platform/contracts'
 import { assistantMemoryCommands, assistantMemoryReplay, authorizeAssistantMemory, handleAssistantMemory } from './assistant-memories.js'
-import { listRelationshipMemories, relationshipLearningVersion, relationshipMemoryReceipt, relationshipSourcesCurrent, topicRelationshipSourcesCurrent, updateRelationshipMemory } from './assistant-relationship-memory.js'
+import { listRelationshipMemories, recordRelationshipCompletion, relationshipLearningVersion, relationshipMemoryReceipt, relationshipSourcesCurrent, relationshipTurn, topicRelationshipSourcesCurrent, updateRelationshipMemory } from './assistant-relationship-memory.js'
 import { assistantTopicCommands, assistantTopicReplay, authorizeAssistantTopic, handleAssistantTopic } from './assistant-topics.js'
 import type { RequestFor } from '@research-agent-platform/contracts'
 import { Collaboration } from './collaboration.js'
@@ -755,6 +755,7 @@ export class ChatService {
       // Every current owner request reaches the model's project interpretation,
       // including attachments and wording outside the legacy work shortcut.
       nextInput.assistantProjectEntry=!skill&&!purpose&&!external&&['agentChatMessage','agentFileMessage'].includes(name)&&group.kind==='personal'&&group.ownerMemberId===this.c.actor.id&&agent?.profile.role==='coordinator'||undefined
+      if(agent&&!external&&relationshipTurn(this,group,agent.id,nextInput))recordRelationshipCompletion(this,group,agent.id,message)
       // A fresh ordinary local conversation gets more room for continuity.
       // Explicit collaboration/file/external/creation/schedule budgets and all
       // already queued or retried requests keep their original total limits.

@@ -358,6 +358,10 @@ export class ChatWorker {
         const base=serialize(currentBatch,input.inputSequence>currentBatch.length)
         const minimumOutput=chatReplyTokenReserve(system,base,input.budget.maxTokens)
         let read=document?fileReadMetadata(document):undefined,excerpts:unknown[]=[],desiredOutput=minimumOutput
+        if(relationshipTurn(s,group,turn.agentContactId,input)){
+          const relationship=fitRelationshipContext(s,turn.agentContactId,currentTurnText(s,turn.id),system,base,input.budget.maxTokens,this.clock())
+          if(relationship?.hasResearchDecision)desiredOutput+=chatInputTokenBound(relationship.system,relationship.prompt)-chatInputTokenBound(system,base)
+        }
         if(document){
           // Select the best authorized file content with only the complete
           // current batch. Old history may use spare room, never displace that

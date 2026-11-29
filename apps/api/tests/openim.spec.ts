@@ -90,12 +90,12 @@ async function setup(configured=true, androidPush=false){
   }
   const client=new OpenImClient(config,call);app=createServer(config,{imClient:client});cleanup.push(()=>app.close())
   const clients:{cookie:string;csrf:string;token:string}[]=[]
-  async function login(index:number){
+  async function login(index:number,sessionIndex=index){
     const account=accounts[index]!
     const response=await app.inject({method:'POST',url:'/api/v1/auth/login',headers:{origin:config.origin},payload:{username:account.username,password:account.password}})
     expect(response.statusCode, response.body).toBe(200)
     const cookie=String(response.headers['set-cookie']).split(';')[0]!,session=await app.inject({url:'/api/v1/auth/session',headers:{cookie}})
-    clients[index]={cookie,csrf:session.json().data.csrfToken,token:cookie.slice('rap_session='.length)}
+    clients[sessionIndex]={cookie,csrf:session.json().data.csrfToken,token:cookie.slice('rap_session='.length)}
   }
   for(let index=0;index<accounts.length;index++)await login(index)
   async function request(name:RouteName,body:unknown=null,params:Record<string,string>={},actor=0,keyValue=randomUUID(),headers:Record<string,string>={}){
@@ -479,6 +479,152 @@ describe('OpenIM bridge with explicit synthetic management adapter, not live ser
     finish(greetingResult(greetingText))
     expect(await flight).toBe(true)
     expect(s.db.prepare('SELECT * FROM assistant_proactive_deliveries').all()).toEqual([])
+  })
+
+  it('revisits a weeks-old decision when new evidence arrives, then continues and closes it through the Android HTTP contract', { timeout: 45000 }, async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    cleanup.push(() => vi.useRealTimers())
+    vi.setSystemTime(new Date('2026-11-02T10:00:00Z')) // Monday
+    const s = await setup()
+    const desktop = 0, otherOwner = 1, phone = s.accounts.length
+    const utc = { 'x-acceptcat-time-zone': 'UTC' }
+    const local = await s.request('imSession', { platformID: 3 }, {}, desktop, undefined, utc)
+    expect(local.status, local.raw).toBe(200)
+    const id = local.value.data.coordinator.researchConversationId
+    const subject = '相位对照第二张图'
+    const quote = subject + '先别上组会，样本量才 4 例。'
+    expect((await s.request('createPersonalModel', syntheticModel)).status).toBe(201)
+    const sent = await s.request('agentChatMessage', { text: quote }, { id })
+    expect(sent.status, sent.raw).toBe(201)
+    const sourceMessageId = sent.value.data.message.id
+    const answer = '我也会先撤下来。4 例先留在草稿里，有独立批次再比较趋势。'
+    expect(await new ChatWorker(s.db, s.config, async () => greetingResult(answer)).tick()).toBe(true)
+    const remember = vi.fn<ModelCall>(async input => {
+      expect(input.prompt).toContain(sourceMessageId)
+      expect(input.prompt).toContain(quote)
+      return greetingResult(JSON.stringify({
+        action: 'no_change', relationship: { remember: [{ kind: 'research_decision', subject, quote, messageId: sourceMessageId }] },
+      }))
+    })
+    expect(await new TopicCuratorWorker(s.db, s.config, Date.now, remember).tick()).toBe(true)
+    expect(remember).toHaveBeenCalledOnce()
+    const decisions = async (actor: number) => {
+      const result = await s.request('assistantRelationshipMemories', null, {}, actor)
+      expect(result.status, result.raw).toBe(200)
+      return routes.assistantRelationshipMemories.response.parse(result.value).data
+    }
+    const [decision] = await decisions(desktop)
+    expect(decision).toMatchObject({ subject, text: quote, status: 'active', source: { conversationId: id, messageId: sourceMessageId } })
+
+    const progress = subject + '有新数据：刚跑完独立验证，样本从 4 增到 24 例，两批趋势同向。'
+    const suggestion = subject + '之前因样本少撤下。你说「' + progress + '」这次要不要把两批分开画，看看该不该放回正文？'
+    const compose = vi.fn<ModelCall>(async input => {
+      expect(JSON.parse(input.prompt)).toMatchObject({
+        roleStyle: expect.stringContaining('高年级女研究生'),
+        researchDecision: { subject, quote },
+        evidence: { quote: progress },
+      })
+      return greetingResult(suggestion)
+    })
+    const worker = new AssistantGreetingWorker(s.db, s.config, compose)
+    const deliveries = () => s.db.prepare('SELECT * FROM assistant_proactive_deliveries WHERE context_key IS NOT NULL ORDER BY recorded_at').all()
+    vi.setSystemTime(new Date('2026-11-16T14:15:00Z'))
+    expect(await worker.tick()).toBe(true)
+    expect(compose).not.toHaveBeenCalled()
+    expect(deliveries()).toEqual([])
+
+    vi.setSystemTime(new Date('2026-11-23T10:00:00Z'))
+    await s.login(desktop)
+    expect((await decisions(desktop))[0]).toEqual(decision)
+    const update = await s.request('sendChatMessage', { text: progress }, { id })
+    expect(update.status, update.raw).toBe(201)
+    const progressMessageId = update.value.data.message.id
+    expect(progressMessageId).toEqual(expect.any(String))
+
+    vi.setSystemTime(new Date('2026-11-23T14:15:00Z'))
+    expect(await worker.tick()).toBe(true)
+    expect(compose).toHaveBeenCalledOnce()
+    const [delivered, ...extra] = deliveries()
+    expect(extra).toEqual([])
+    expect(delivered).toMatchObject({ member_id: 'member_A', source_message_id: sourceMessageId, context_key: expect.stringMatching(/^research-decision:/) })
+    expect(await worker.tick()).toBe(false)
+    const messageId = String(delivered!.message_id)
+
+    await s.login(desktop, phone)
+    expect(s.clients[phone]!.cookie).not.toBe(s.clients[desktop]!.cookie)
+    const mobile = await s.request('chatConversations', null, {}, phone)
+    expect(mobile.status, mobile.raw).toBe(200)
+    expect(mobile.value.data[0]).toMatchObject({ id, kind: 'personal', ownerMemberId: 'member_A' })
+    const detail = await s.request('chatMessageDetails', null, { id, messageId }, phone)
+    expect(detail.status, detail.raw).toBe(200)
+    expect(detail.value.data).toMatchObject({
+      message: { id: messageId, origin: 'service', conversationId: id, text: suggestion, turnId: null },
+      replyTo: { messageId: progressMessageId },
+    })
+    expect((await s.request('chatMessages', null, { id }, phone)).value.data).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: sourceMessageId }), expect.objectContaining({ id: messageId }),
+    ]))
+    const im = new OpenImWorker(s.db, s.config, s.client)
+    const outboxStatus = () => s.db.prepare('SELECT status FROM im_message_outbox WHERE message_id=?').get(messageId)?.status
+    for (let tick = 0; tick < 8 && outboxStatus() !== 'sent'; tick++) expect(await im.tick()).toBe(true)
+    expect(outboxStatus()).toBe('sent')
+    expect(s.sent.filter(message => JSON.parse(JSON.parse(message.content).data).messageId === messageId)).toMatchObject([
+      { recvID: local.value.data.user.userID },
+    ])
+
+    // Fill the recent-message window with unrelated owner chat. The old decision must be recalled from its own source record.
+    for (let index = 0; index < 80; index++) {
+      const message = await s.request('sendChatMessage', { text: '随手记的合成日常 ' + index }, { id }, phone)
+      expect(message.status, message.raw).toBe(201)
+    }
+    const follow = await s.request('agentChatMessage', { text: subject + '现在适合放回去吗？', continuous: true }, { id }, phone)
+    expect(follow.status, follow.raw).toBe(201)
+    vi.setSystemTime(new Date('2026-11-23T14:15:02Z'))
+    const recall = vi.fn<ModelCall>(async input => {
+      const { messages, messageColumns, relationshipMemories } = JSON.parse(input.prompt)
+      expect(messages.length).toBeGreaterThan(0)
+      expect(messages.map((row: unknown[]) => row[messageColumns.indexOf('id')])).not.toContain(sourceMessageId)
+      expect(relationshipMemories).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'research_decision', subject, text: quote, status: 'active', sourceMessageId }),
+      ]))
+      return greetingResult('是时候重看这张图了。我会先按同一坐标分批绘图，确认两批同向后再决定是否放回正文。')
+    })
+    expect(await new ChatWorker(s.db, s.config, recall).tick()).toBe(true)
+    expect(recall).toHaveBeenCalledOnce()
+    const followed = await s.request('chatTurn', null, { id: follow.value.data.turn.id }, desktop)
+    expect(followed.value.data.status).toBe('succeeded')
+
+    await s.login(otherOwner)
+    expect((await s.request('chatMessageDetails', null, { id, messageId }, otherOwner)).status).toBe(404)
+    expect(await decisions(otherOwner)).toEqual([])
+    expect((await s.request('updateAssistantRelationshipMemory', { operation: 'resolve', expectedVersion: decision!.version }, { id: decision!.id }, otherOwner)).status).toBe(404)
+    expect((await s.request('createPersonalModel', syntheticModel, {}, otherOwner)).status).toBe(201)
+    const another = await s.request('personalConversation', {}, {}, otherOwner)
+    const otherId = another.value.data.conversation.id
+    expect(otherId).not.toBe(id)
+    const other = await s.request('agentChatMessage', { text: '刚才那个方案怎么接着做？' }, { id: otherId }, otherOwner)
+    expect(other.status, other.raw).toBe(201)
+    const isolated = vi.fn<ModelCall>(async input => {
+      for (const restricted of [subject, sourceMessageId, progressMessageId, messageId]) expect(input.prompt).not.toContain(restricted)
+      return greetingResult('你说的是哪个方案？')
+    })
+    expect(await new ChatWorker(s.db, s.config, isolated).tick()).toBe(true)
+    expect(isolated).toHaveBeenCalledOnce()
+    expect((await s.request('chatTurn', null, { id: other.value.data.turn.id }, otherOwner)).value.data.status).toBe('succeeded')
+
+    const completed = await s.request('agentChatMessage', { text: subject + '这件事已经处理完了，不用再跟进。', continuous: true }, { id }, phone)
+    expect(completed.status, completed.raw).toBe(201)
+    vi.setSystemTime(new Date('2026-11-23T14:15:04Z'))
+    expect(await new ChatWorker(s.db, s.config, async () => greetingResult('好，这件事收尾了。')).tick()).toBe(true)
+    expect(await decisions(desktop)).toEqual([expect.objectContaining({ id: decision!.id, status: 'resolved' })])
+
+    vi.setSystemTime(new Date('2026-11-24T10:00:00Z'))
+    await s.login(desktop)
+    expect((await s.request('sendChatMessage', { text: subject + '有新结果：第三批实测 30 例，趋势仍同向。' }, { id })).status).toBe(201)
+    vi.setSystemTime(new Date('2026-11-24T14:15:00Z'))
+    expect(await worker.tick()).toBe(true)
+    expect(compose).toHaveBeenCalledOnce()
+    expect(deliveries()).toEqual([delivered])
   })
 
   it.each([
