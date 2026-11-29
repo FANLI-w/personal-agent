@@ -20,7 +20,7 @@ import { instant } from './ai.js'
 import type { Config } from './config.js'
 import { ApiError } from './errors.js'
 import { assistantPageEvidence, assistantPageSystem } from './assistant-page-context.js'
-import { chatModelSystem, chatInputTokenBound, chatReplyTokenReserve, dailyChatSystem } from './chat-model-input.js'
+import { chatModelSystem, chatInputTokenBound, chatReplyTokenReserve, dailyChatSystem, ownerAssistantChatSystem } from './chat-model-input.js'
 import { queueTopicCuration, topicIndexWanted } from './topic-curator-queue.js'
 import { fitTopicIndex, topicReference, topicIndexReceipt, topicReceipt, topicSystem } from './topic-context.js'
 import { fileChatSystem,fileReadMetadata,selectFileExcerpts } from './agent-files.js'
@@ -29,7 +29,7 @@ import { externalForChat } from './agent-connections.js'
 import { callExternalAgent, externalAgentSystem, type ExternalAgentCall } from './external-agent-client.js'
 import { currentTurnText,registerChatCall,saveChatDelta } from './continuous-chat.js'
 import { personalMemoryContext } from './personal-memories.js'
-import { personalAssistantSystem,PersonalAssistantOutput,assistantCandidates,assistantPeople,assistantTeamAgents,rankedAssistantCandidates,assistantComplexRequest,delegateWork,AssistantBudgetError,assistantProjectSystem,assistantProjectCompactSystem,assistantProjectDecisionSystem,assistantProjectEntrySources,minimalProjectEntrySources,admitProjectEntrySources } from './personal-assistant.js'
+import { personalAssistantSystem,PersonalAssistantOutput,assistantPeople,assistantTeamAgents,rankedAssistantCandidates,assistantComplexRequest,delegateWork,AssistantBudgetError,assistantProjectSystem,assistantProjectCompactSystem,assistantProjectDecisionSystem,assistantProjectEntrySources,minimalProjectEntrySources,admitProjectEntrySources } from './personal-assistant.js'
 import {createAssistantProject,resolveAssistantProjectDecision} from './assistant-projects.js'
 import {projectExecutionInput,projectExecutionSystem} from './assistant-project-actions.js'
 import {intakeRecoverySystem,queueIntakeOutputRecovery} from './intake-output-recovery.js'
@@ -216,7 +216,9 @@ export class ChatWorker {
       let shownProjectSpecialistIds:string[]=[],shownProjectHumanIds:string[]=[]
       let projectSources=allProjectSources?minimalProjectEntrySources(allProjectSources,input):undefined
       const projectDecisionSuffix=()=> (input.assistantMode==='coordinate'||input.fileSource)&&projectSources?.projects.some(p=>p.commitments.some(c=>['blocked','waiting'].includes(c.status)))?'\n'+assistantProjectDecisionSystem:''
-      let system:string,prompt:string,assistantStickers=false,detailedPersona:string|undefined
+      const ownerDialogue = relationshipTurn(s, group, turn.agentContactId, input)
+      const everydayOwnerDialogue = ownerDialogue && !input.pageContext
+      let system:string,prompt:string,assistantStickers=false,detailedPersona:string|undefined,expandedRoleProfile=false
       const external=input.externalAgent?externalForChat(s,turn.agentContactId):null
       if(input.externalAgent&&!external)throw new ApiError('FORBIDDEN')
       if(external){
@@ -324,7 +326,6 @@ export class ChatWorker {
         system += '\n' + (input.consultationVersion ? conversationDialoguePolicy.consultation : conversationDialoguePolicy.owner)
       }
       if(input.scheduledFollowupId)system+='\nThe latest service message is an explicitly owner-authorized scheduled instruction. Execute that instruction within the provided conversation text only, and return the result conversationally. It does not grant web browsing, tools, filesystem access, business mutations, contact creation, or further scheduling. State any missing inputs/access plainly; never claim to have performed actions outside this scope.'
-      if(input.assistantMode==='coordinate')system=personalAssistantSystem+'\n'+chatModelSystem({group:true,inviteContact:false,inviteTask:false,runTask:false}).split('\n').filter(line=>/^(Ref=|Group=|Item=|S=|s=string)/.test(line)).join('\n')
       if(input.assistantProjectEntry)system+='\n'+(input.fileSource?assistantProjectCompactSystem:assistantProjectSystem)
       const selectedSkill=input.skill?skillContext(s,input.skill,turn.agentContactId):undefined
       if(selectedSkill)system+=skillSystem
@@ -342,7 +343,8 @@ export class ChatWorker {
       const notes=input.dailyChat?olderDialogue(s,group.id,input.inputSequence,messages,currentTurnText(s,turn.id),input.fileSource?.messageId):undefined,tasks=input.dailyChat&&group.kind!=='group'&&!input.consultationVersion?dialogueTaskState(s,group,currentTurnText(s,turn.id)):[]
       let layers:DialogueLayers={messages:[],notes:{method:'source_quotes',scope:'current_conversation',summary:[],recalled:[]},tasks:[]}
       system+=rulesSuffix
-      const baseSystem=system,contextSystem=(selection:DialogueLayers)=>baseSystem+projectDecisionSuffix()+(selection.notes.summary.length||selection.notes.recalled.length||selection.tasks.length?'\n'+dialogueContextSystem:'')
+       let baseSystem = system
+       const contextSystem=(selection:DialogueLayers)=>baseSystem+projectDecisionSuffix()+(selection.notes.summary.length||selection.notes.recalled.length||selection.tasks.length?'\n'+dialogueContextSystem:'')
       system=contextSystem(layers)
       // Lossless rows: budget selection may omit an oldest DAILY message, never
       // trim a retained message/profile/memory. Collaboration keeps its window.
@@ -354,7 +356,7 @@ export class ChatWorker {
         // IDs locate the complete current batch; optional old rows need no
         // duplicate UUIDs. Source quotes carry their own durable provenance.
         const messageRows=selected.map(m=>messageColumns.map(key=>key==='id'?currentIds.includes(m.id)?m.id:null:key==='sender'?m.senderContactId===null?null:senderIds.indexOf(m.senderContactId):m[key as keyof typeof m]))
-        return JSON.stringify({...(page ? { pageContext: { label: page.label, evidence: pageExcerpts } } : {}),...(input.assistantProjectEntry?{projectEntrySources:projectSources}:{}),...(habits ? { senderWorkPreferences: habits } : {}),...(group.kind==='group'?{groupContext:groupPublicContext(s,group)}:{}),...(input.dailyChat?{currentRequest:{messageIds:currentIds}}:{}),...(selectedSkill?{selectedSkill}:{}),...(library?{researchLibrary:{retrieval:library.retrieval,limitation:library.limitation,excerpts:libraryExcerpts.map((e,i)=>({label:`R${i+1}`,...e}))}}:{}),...(!input.dailyChat||selectedSkill?{ownerId:s.c.actor.id,labId:s.c.actor.labId}:{}),requestedAgent,conversation,contactColumns,contacts:contacts.map(c=>contactColumns.map(key=>c[key as keyof typeof c])),senderIds,messageColumns,messages:messageRows,...(agentContext.memories.length?{memories:agentContext.memories}:{}),...(personal.records.length?{personalMemories:personal.records}:{}),...(personal.omitted?{personalMemoriesOmitted:true}:{}),...(input.assistantMode==='coordinate'?{currentRequest:s.projectedMessage(turn.inputMessageId).text,localSpecialists:assistantCandidates(s),collaboratingHumans:assistantPeople(s),collaboratingAgents:assistantTeamAgents(s)}:{}),...(context.length?{context}:{}),...(earlierMessagesOmitted?{earlierMessagesOmitted:true}:{}),...(read?{fileRead:read,fileExcerpts}:{}),...(selection.notes.summary.length||selection.notes.recalled.length?{dialogueContext:selection.notes}:{}),...(selection.tasks.length?{taskState:selection.tasks.map(t=>t.value)}:{})})
+        return JSON.stringify({...(page ? { pageContext: { label: page.label, evidence: pageExcerpts } } : {}),...(input.assistantProjectEntry?{projectEntrySources:projectSources}:{}),...(habits ? { senderWorkPreferences: habits } : {}),...(group.kind==='group'?{groupContext:groupPublicContext(s,group)}:{}),...(input.dailyChat?{currentRequest:{messageIds:currentIds}}:{}),...(selectedSkill?{selectedSkill}:{}),...(library?{researchLibrary:{retrieval:library.retrieval,limitation:library.limitation,excerpts:libraryExcerpts.map((e,i)=>({label:`R${i+1}`,...e}))}}:{}),...(!input.dailyChat||selectedSkill?{ownerId:s.c.actor.id,labId:s.c.actor.labId}:{}),requestedAgent,conversation,contactColumns,contacts:contacts.map(c=>contactColumns.map(key=>c[key as keyof typeof c])),senderIds,messageColumns,messages:messageRows,...(agentContext.memories.length?{memories:agentContext.memories}:{}),...(personal.records.length?{personalMemories:personal.records}:{}),...(personal.omitted?{personalMemoriesOmitted:true}:{}),...(context.length?{context}:{}),...(earlierMessagesOmitted?{earlierMessagesOmitted:true}:{}),...(read?{fileRead:read,fileExcerpts}:{}),...(selection.notes.summary.length||selection.notes.recalled.length?{dialogueContext:selection.notes}:{}),...(selection.tasks.length?{taskState:selection.tasks.map(t=>t.value)}:{})})
       }
       prompt=serialize(messages)
       if(input.dailyChat){
@@ -362,10 +364,30 @@ export class ChatWorker {
         if(!current){turn.status='failed';turn.failure='INPUT_CHANGED';turn.version++;turn.updatedAt=instant();s.saveTurn(turn);return null}
         const required=new Set(input.continuous?.messageIds??[current.id]);const currentBatch=messages.filter(m=>required.has(m.id))
         if(currentBatch.length!==required.size){turn.status='failed';turn.failure='INPUT_CHANGED';turn.version++;turn.updatedAt=instant();s.saveTurn(turn);return null}
-        const base=serialize(currentBatch,input.inputSequence>currentBatch.length)
+        let base=serialize(currentBatch,input.inputSequence>currentBatch.length)
         const minimumOutput=chatReplyTokenReserve(system,base,input.budget.maxTokens)
+        if (everydayOwnerDialogue) {
+          const companionSystem = system + '\n' + ownerAssistantChatSystem
+          if (input.budget.maxTokens - chatInputTokenBound(companionSystem, base) >= minimumOutput) {
+            baseSystem += '\n' + ownerAssistantChatSystem
+            system = companionSystem
+          }
+        }
+        // The companion card is part of the ordinary reply. Give its examples
+        // room before optional history and inventories, preserving reply space.
+        if (everydayOwnerDialogue && detailedPersona && minimumOutput === 4096) {
+          requestedAgent.profile.personality = detailedPersona
+          const expandedBase = serialize(currentBatch, input.inputSequence > currentBatch.length)
+          if (input.budget.maxTokens - chatInputTokenBound(system, expandedBase) >= minimumOutput) {
+            base = expandedBase
+            expandedRoleProfile = true
+            detailedPersona = undefined
+          } else {
+            requestedAgent.profile.personality = profile.personality
+          }
+        }
         let read=document?fileReadMetadata(document):undefined,excerpts:unknown[]=[],desiredOutput=minimumOutput
-        if(relationshipTurn(s,group,turn.agentContactId,input)){
+        if(ownerDialogue){
           const relationship=fitRelationshipContext(s,turn.agentContactId,currentTurnText(s,turn.id),system,base,input.budget.maxTokens,this.clock())
           if(relationship?.hasResearchDecision)desiredOutput+=chatInputTokenBound(relationship.system,relationship.prompt)-chatInputTokenBound(system,base)
         }
@@ -396,20 +418,31 @@ export class ChatWorker {
           input.librarySnapshot={...library.snapshot,citations:libraryExcerpts.map(e=>e.citation)}
           input.libraryRead=researchReadReceipt(library,libraryExcerpts);turn.libraryRead=input.libraryRead
         }
-        // Reference-bearing candidate/project inventory takes precedence over
-        // optional old dialogue; current input and file excerpts remain intact.
-        if(allProjectSources&&projectSources)admitProjectEntrySources(allProjectSources,projectSources,()=>input.budget.maxTokens-chatInputTokenBound(contextSystem(layers),serialize(currentBatch,input.inputSequence>currentBatch.length,read,excerpts,layers))>=desiredOutput)
-        layers=packDialogueLayers(messages,required,notes!,tasks,trial=>input.budget.maxTokens-chatInputTokenBound(contextSystem(trial),serialize(trial.messages,trial.messages.length<input.inputSequence,read,excerpts,trial))>=desiredOutput)
-        if(allProjectSources&&projectSources)admitProjectEntrySources(allProjectSources,projectSources,()=>input.budget.maxTokens-chatInputTokenBound(contextSystem(layers),serialize(layers.messages,layers.messages.length<input.inputSequence,read,excerpts,layers))>=desiredOutput)
+        const dialogueBudget = (selection: DialogueLayers) => input.budget.maxTokens - chatInputTokenBound(
+          contextSystem(selection), serialize(selection.messages, selection.messages.length < input.inputSequence, read, excerpts, selection),
+        )
+        let currentDialogue = {...layers, messages: currentBatch}
+        if (everydayOwnerDialogue) {
+          // Keep up to two recent exchanges before the optional project inventory.
+          // Limit the cost of this priority so relevant work references can fit.
+          const recent = messages.filter(m => !required.has(m.id)).slice(-4)
+          const remaining = Math.max(desiredOutput, dialogueBudget(currentDialogue) - 1200)
+          currentDialogue = packDialogueLayers([...currentBatch, ...recent], required, layers.notes, [], trial => dialogueBudget(trial) >= remaining)
+        }
+        // Candidate and project references take precedence over older dialogue.
+        if(allProjectSources&&projectSources)admitProjectEntrySources(allProjectSources,projectSources,()=>dialogueBudget(currentDialogue)>=desiredOutput)
+        const retained = new Set(currentDialogue.messages.map(m => m.id))
+        layers = packDialogueLayers(messages, retained, notes!, tasks, trial => dialogueBudget(trial) >= desiredOutput)
+        if(allProjectSources&&projectSources)admitProjectEntrySources(allProjectSources,projectSources,()=>dialogueBudget(layers)>=desiredOutput)
         system=contextSystem(layers)
         const omitted=layers.messages.length<input.inputSequence
         prompt=serialize(layers.messages,omitted,read,excerpts)
         saveDialogueSelection(s,turn.id,input,layers,omitted)
       }
       }
-      if(projectSources)input.projectEntryInventory={specialistIds:[...new Set([...shownProjectSpecialistIds,...(projectSources.localSpecialists??[]).map(c=>c.id)])],humanIds:[...new Set([...shownProjectHumanIds,...(projectSources.humans??[]).map(c=>c.id)])],messageIds:projectSources.messages.map(m=>m.id),fileMessageIds:projectSources.fileMessageIds,taskIds:projectSources.existingTasks.map(t=>t.id),projects:projectSources.projects.map(p=>({id:p.id,commitmentIds:p.commitments.map(c=>c.id)}))}
+      if(projectSources)input.projectEntryInventory={specialistIds:[...new Set([...shownProjectSpecialistIds,...(projectSources.localSpecialists??[]).map(c=>c.id)])],humanIds:[...new Set([...shownProjectHumanIds,...(projectSources.humans??[]).map(c=>c.id)])],messageIds:projectSources.messages.map(m=>m.id),fileMessageIds:projectSources.fileMessageIds,taskIds:projectSources.existingTasks.map(t=>t.id),projects:projectSources.projects.map(p=>({id:p.id,commitmentIds:p.commitments.map(c=>c.id)})),...(expandedRoleProfile?{expandedRoleProfile:true}:{})}
       if(projectSources)input.dialogueSources=dialogueSources(s,[...new Set([...(input.dialogueSources??[]).map(source=>source.id),...projectSources.messages.map(message=>message.id)])])
-      if(relationshipTurn(s,group,turn.agentContactId,input)){
+      if(ownerDialogue){
         const current=currentTurnText(s,turn.id)
         const fitted=fitRelationshipContext(s,turn.agentContactId,current,system,prompt,input.budget.maxTokens,this.clock())
         if(fitted){system=fitted.system;prompt=fitted.prompt;input.relationshipMemorySources=fitted.sources}

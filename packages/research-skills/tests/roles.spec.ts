@@ -72,20 +72,30 @@ describe('canonical role documents used by server and desktop', () => {
       expect(resolveRoleProfile(edited, fallback, agentRoles, legacyRoleProfiles)).toEqual(edited)
     }
   })
-  it('uses the same graduate researcher identity on a narrower budget and keeps authored edits', () => {
+  it('keeps the everyday voice and device boundary on a narrower budget', () => {
     const role = agentRoles.find(role => role.id === roleDefaults.coordinator)!
     const compact = role.compactProfile!
     expect(compact.personality).toContain('经验丰富的高年级女研究生')
-    expect(role.profile.personality).toContain('组会讲完了，老师让我补对照')
+    expect(compact.personality).toContain('聊生活也聊科研')
+    expect(compact.personality).toContain('只接已知近况，设备未知就直说')
+    expect(role.profile.personality).toContain('初识时自然说明 AI 搭档身份')
+    expect(role.profile.personality).toContain('聊到一半问身份，先判断是否在确认刚才的搭档')
+    expect(role.profile.personality).toContain('问名字就按配置如实答')
     expect(role.profile.personality.startsWith(compact.personality + '\n\n')).toBe(true)
     expect(Buffer.byteLength(JSON.stringify(compact))).toBeLessThanOrEqual(500)
-    const previous = legacyRoleProfiles.find(item => item.id === role.id && item.profile.personality.includes('温和坦诚'))!.profile
-    const compactRole = (profile: typeof previous) => resolveRoleProfile(profile, compact, agentRoles, legacyRoleProfiles, true)
-    expect(compactRole(previous)).toEqual(compact)
-    expect(compactRole(role.profile)).toEqual(compact)
+  })
+  it('upgrades the v6 default in both projections and preserves every authored field', () => {
+    const role = agentRoles.find(role => role.id === roleDefaults.coordinator)!
+    const previous = legacyRoleProfiles.find(item => item.id === role.id && item.profile.personality.includes('泡了杯桂花乌龙'))!.profile
+    const compact = role.compactProfile!
+    expect(role.version).toBe(7)
+    expect(resolveRoleProfile(previous, role.profile, agentRoles, legacyRoleProfiles)).toEqual(role.profile)
+    expect(resolveRoleProfile(previous, compact, agentRoles, legacyRoleProfiles, true)).toEqual(compact)
+    expect(resolveRoleProfile(role.profile, compact, agentRoles, legacyRoleProfiles, true)).toEqual(compact)
     for (const key of ['displayName', 'introduction', 'personality', 'capabilityDescription'] as const) {
       const edited = { ...previous, [key]: '本人改过的内容' }
-      expect(compactRole(edited)).toEqual(edited)
+      expect(resolveRoleProfile(edited, role.profile, agentRoles, legacyRoleProfiles)).toEqual(edited)
+      expect(resolveRoleProfile(edited, compact, agentRoles, legacyRoleProfiles, true)).toEqual(edited)
     }
   })
 })

@@ -136,6 +136,7 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
    const sent=await s.send(id,request)
    await s.tick(async(input)=>{
     expect(JSON.parse(input.prompt).requestedAgent.profile.personality).toBe(personality)
+    expect(input.system).toContain('Use the owner’s saved style')
     expect(input.system).toContain('Use plain text for serious discussion')
     return modelResult(output)
    })
@@ -339,6 +340,7 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
    expect(input.system).toContain(researchConversationPolicy)
    expect(input.system).toContain(conversationDialoguePolicy.consultation)
    expect(input.system).not.toContain(conversationDialoguePolicy.owner)
+   expect(input.system).not.toContain('Speak in the first person as requestedAgent')
    expect(input.system).not.toContain('dafeiyu_sticker')
    return modelResult('只能当前讨论。')
   })).toBe(true)
