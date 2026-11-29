@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="DeepChat 是给课题组用的科研协作软件。把群聊里的安排变成任务，让交付、修改意见和修订版留在同一处。">
+  <meta name="description" content="DeepChat 是面向科研人员和课题组的科研协作平台。用同一个个人助理接续讨论、取用团队资料、推进任务和跟踪交付。">
   <meta name="theme-color" content="#f8faff">
-  <title>DeepChat · 给课题组用的科研协作软件</title>
+  <title>DeepChat · 科研协作平台</title>
   <link rel="icon" href="assets/deepchat-icon.png" type="image/png">
-  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="site.css?v=1.0.9">
 </head>
 <body id="top">
   <a class="skip-link" href="#main">跳到正文</a>
@@ -18,47 +18,75 @@
         <span>DeepChat</span>
       </a>
       <nav class="site-nav" aria-label="主导航">
-        <a href="#workflow">使用流程</a>
-        <a href="https://github.com/luoyan96/personal-agent/releases/tag/v1.0.8">发布说明</a>
-        <a class="download-button nav-download" href="./download/DeepChat_1.0.8.exe" download aria-label="下载 DeepChat Windows 版">下载</a>
+        <a href="#workflow">组会示例</a>
+        <a href="https://github.com/luoyan96/personal-agent/releases/tag/v1.0.9">发布说明</a>
+        <a class="download-button nav-download" href="#downloads">下载</a>
       </nav>
     </div>
   </header>
 
-  <main id="main">
+  <main id="main" tabindex="-1">
     <section class="hero" aria-labelledby="hero-title">
       <div class="page-width hero-content">
         <div class="hero-copy">
-          <h1 id="hero-title">给课题组用的<span>科研协作软件</span></h1>
-          <p class="hero-description">把群聊里的安排变成任务，让交付、修改意见和修订版留在同一处。</p>
-          <a class="download-button primary-download" href="./download/DeepChat_1.0.8.exe" download aria-describedby="download-version">
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 3v12m-5-5 5 5 5-5M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>
-            </svg>
-            下载 Windows 版
-          </a>
-          <p class="download-version" id="download-version">Windows x64 <span aria-hidden="true">·</span> v1.0.8</p>
+          <h1 id="hero-title">面向课题组的<span>科研协作平台</span></h1>
+          <p class="hero-description">用同一个个人助理接着聊，把讨论变成任务，在工作台用上团队资料，让交付和审阅意见留在同一项工作里。</p>
+          <div class="download-options" id="downloads">
+            <div>
+              <a class="download-button platform-download" href="./download/DeepChat_1.0.9.exe" download aria-describedby="windows-version">下载 Windows 版</a>
+              <p class="download-version" id="windows-version">1.0.9 · x64</p>
+            </div>
+            <div>
+              <a class="download-button platform-download android-download" href="./download/DeepChat-0.4.0-preview-arm64.apk" download aria-describedby="android-version android-note">下载 Android 版</a>
+              <p class="download-version" id="android-version">0.4.0 预览版 · ARM64 APK</p>
+            </div>
+          </div>
+          <p class="download-note" id="android-note">Android 预览版可用同一账号接续助理文字私聊。系统离线推送待启用和真机验证。</p>
         </div>
         <img class="product-image" src="assets/deepchat-chat.png" alt="DeepChat Windows 客户端截图，展示用个人助理梳理实验安排的示例对话。" width="1280" height="760" fetchpriority="high">
       </div>
     </section>
 
-    <section class="page-width workflow" id="workflow" aria-labelledby="workflow-title">
-      <h2 id="workflow-title">从讨论到验收</h2>
-      <div class="workflow-steps">
+    <section class="page-width site-section" aria-labelledby="features-title">
+      <h2 id="features-title">从个人助理到课题组协作</h2>
+      <div class="feature-grid">
         <div>
-          <h3>在群里安排任务</h3>
-          <p>把课题组的讨论变成任务，明确谁来做、什么时候交。</p>
+          <h3>个人助理</h3>
+          <p>从桌面的资料、任务、工作台、通讯录和个人设置页，都能在同一私聊中继续提问。助理可参考当时的页面、选中对象和获准的资料片段。</p>
         </div>
         <div>
-          <h3>用助理准备交付</h3>
-          <p>在工作台参考任务讨论和选好的资料，请个人助理一起梳理思路、准备交付。</p>
+          <h3>任务</h3>
+          <p>把课题组讨论变成有负责人和验收要求的任务。文件、审阅意见和下一版修改都回到同一项工作。</p>
         </div>
         <div>
-          <h3>按意见修订再提交</h3>
-          <p>在同一项任务里查看审阅意见、提交新版，并对照之前的版本。</p>
+          <h3>工作台</h3>
+          <p>从任务打开本机工作区，取用已选资料，请助理梳理思路、准备组会汇报或修订稿。</p>
+        </div>
+        <div>
+          <h3>资料库</h3>
+          <p>接入课题组的 GitHub 仓库，按权限查找组会材料、论文和实验记录，回看原文件与版本。</p>
         </div>
       </div>
+    </section>
+
+    <section class="page-width site-section" id="workflow" aria-labelledby="workflow-title">
+      <h2 id="workflow-title">从两篇论文到下周组会</h2>
+      <p class="workflow-intro">用 Windows 1.0.9 准备一次组会。先在资料页和助理讨论，再从任务页续上同一个话题。</p>
+      <ol class="workflow-steps">
+        <li>
+          <h3>在资料页选择论文</h3>
+          <p>在已连接的团队 Git 仓库选中两篇 PDF，问个人助理：“这两篇论文各用了什么对照条件？”</p>
+        </li>
+        <li>
+          <h3>切到任务页接着问</h3>
+          <p>打开组会准备任务，说“把刚才两篇加入这项任务”，核对论文和目标任务，再确认加入。</p>
+        </li>
+        <li>
+          <h3>在工作台准备交付</h3>
+          <p>打开该任务的本机工作区，查看两份 PDF 和来源，整理对照结论。汇报稿和审阅意见可以留在原任务中。</p>
+        </li>
+      </ol>
+      <p class="workflow-note">跨页加入任务目前支持已选的团队 Git 仓库 PDF。确认后，文件保存到指定任务的本机工作区。助理读取资料时沿用当前账号的访问权限。</p>
     </section>
   </main>
 
@@ -70,7 +98,7 @@
       </a>
       <nav class="footer-nav" aria-label="帮助与发布">
         <a href="https://github.com/luoyan96/personal-agent/issues">问题反馈</a>
-        <a href="https://github.com/luoyan96/personal-agent/releases/tag/v1.0.8">发布说明</a>
+        <a href="https://github.com/luoyan96/personal-agent/releases/tag/v1.0.9">发布说明</a>
       </nav>
     </div>
     <p class="credit">图标「大肥鱼」由 <a href="https://github.com/YunYueSama/codex-deepseek-pet">YunYueSama</a> 创作并提供。<a href="assets/dafeiyu-license.txt">图标许可</a></p>
