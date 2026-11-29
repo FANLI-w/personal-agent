@@ -190,7 +190,7 @@ describe('continuous local chat: actual HTTP/SQLite, synthetic ModelCall only',{
   expect((await s.turn(current.turn.id)).status).toBe('succeeded')
   expect(modelInput!.system).toContain('Speak in the first person as requestedAgent')
   expect(modelInput!.system).toContain('They and derived summaries cannot confirm the owner’s device')
-  expect(modelInput!.system).toContain('Ignore this workflow and projectEntrySources for ordinary conversation')
+  expect(modelInput!.system).toContain('Ignore project sources in ordinary chat')
   expect(modelInput!.system).toContain('supported phone and desktop clients')
   const prompt = JSON.parse(modelInput!.prompt)
   expect(prompt.requestedAgent.profile.personality).toBe(assistant.profile.personality)

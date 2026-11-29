@@ -327,7 +327,6 @@ export class ChatWorker {
       }
       if(input.scheduledFollowupId)system+='\nThe latest service message is an explicitly owner-authorized scheduled instruction. Execute that instruction within the provided conversation text only, and return the result conversationally. It does not grant web browsing, tools, filesystem access, business mutations, contact creation, or further scheduling. State any missing inputs/access plainly; never claim to have performed actions outside this scope.'
       if(input.assistantProjectEntry)system+='\n'+(input.fileSource?assistantProjectCompactSystem:assistantProjectSystem)
-      if (everydayOwnerDialogue) system += '\n' + ownerAssistantChatSystem
       const selectedSkill=input.skill?skillContext(s,input.skill,turn.agentContactId):undefined
       if(selectedSkill)system+=skillSystem
       const question = currentTurnText(s, turn.id)
@@ -344,7 +343,8 @@ export class ChatWorker {
       const notes=input.dailyChat?olderDialogue(s,group.id,input.inputSequence,messages,currentTurnText(s,turn.id),input.fileSource?.messageId):undefined,tasks=input.dailyChat&&group.kind!=='group'&&!input.consultationVersion?dialogueTaskState(s,group,currentTurnText(s,turn.id)):[]
       let layers:DialogueLayers={messages:[],notes:{method:'source_quotes',scope:'current_conversation',summary:[],recalled:[]},tasks:[]}
       system+=rulesSuffix
-      const baseSystem=system,contextSystem=(selection:DialogueLayers)=>baseSystem+projectDecisionSuffix()+(selection.notes.summary.length||selection.notes.recalled.length||selection.tasks.length?'\n'+dialogueContextSystem:'')
+       let baseSystem = system
+       const contextSystem=(selection:DialogueLayers)=>baseSystem+projectDecisionSuffix()+(selection.notes.summary.length||selection.notes.recalled.length||selection.tasks.length?'\n'+dialogueContextSystem:'')
       system=contextSystem(layers)
       // Lossless rows: budget selection may omit an oldest DAILY message, never
       // trim a retained message/profile/memory. Collaboration keeps its window.
@@ -366,6 +366,13 @@ export class ChatWorker {
         if(currentBatch.length!==required.size){turn.status='failed';turn.failure='INPUT_CHANGED';turn.version++;turn.updatedAt=instant();s.saveTurn(turn);return null}
         let base=serialize(currentBatch,input.inputSequence>currentBatch.length)
         const minimumOutput=chatReplyTokenReserve(system,base,input.budget.maxTokens)
+        if (everydayOwnerDialogue) {
+          const companionSystem = system + '\n' + ownerAssistantChatSystem
+          if (input.budget.maxTokens - chatInputTokenBound(companionSystem, base) >= minimumOutput) {
+            baseSystem += '\n' + ownerAssistantChatSystem
+            system = companionSystem
+          }
+        }
         // The companion card is part of the ordinary reply. Give its examples
         // room before optional history and inventories, preserving reply space.
         if (everydayOwnerDialogue && detailedPersona && minimumOutput === 4096) {
