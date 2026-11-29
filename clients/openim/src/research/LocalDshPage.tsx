@@ -27,7 +27,7 @@ import {
   workbenchInstructionKey,
 } from "./local-dsh-context";
 import type { LocalDshSnapshot } from "@/types/localDsh";
-import { workbenchPanelLabels, type WorkbenchPanelSnapshot } from "../../electron/utils/dshWorkbenchPanel";
+import { workbenchPanelLabels, type WorkbenchPanelSnapshot } from "../../../../integrations/deepseek-harness/desktop/workbench-panel";
 import type {
   DshTaskState,
   TaskTarget,

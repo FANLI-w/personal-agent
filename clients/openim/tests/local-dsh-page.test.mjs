@@ -35,7 +35,7 @@ function loadHelper(name, dependencies = {}) {
 const helper = loadHelper("local-dsh-context.ts");
 const { taskEventRows } = loadHelper("task-dsh-events.ts");
 const panelModule = { exports: {} };
-vm.runInNewContext(compile(fs.readFileSync(new URL("../electron/utils/dshWorkbenchPanel.ts", import.meta.url), "utf8")), {
+vm.runInNewContext(compile(fs.readFileSync(new URL("../../../integrations/deepseek-harness/desktop/workbench-panel.ts", import.meta.url), "utf8")), {
   module: panelModule, exports: panelModule.exports,
 });
 
@@ -250,7 +250,7 @@ function host({
       useReportAssistantPageContext(context) { report = context; },
       assistantPageList: (label, entries) => [{ label, text: entries.join("\n") }],
     },
-    "../../electron/utils/dshWorkbenchPanel": panelModule.exports,
+    "../../../../integrations/deepseek-harness/desktop/workbench-panel": panelModule.exports,
     "./team-material-selection": selection,
     "./local-dsh-context": helper,
     "./task-status-read": loadHelper("task-status-read.ts"),

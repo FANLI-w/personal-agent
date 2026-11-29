@@ -91,6 +91,7 @@ test('the DSH main frame exclusively reads account data and revocation closes it
       dialog:{showOpenDialog:async()=>{picks++;afterPick();return selection;}},shell:{},
     }:id==='./localDshRuntime'?{
       prepareAccountProfile:async()=>'',dshBrowserCompatibility:'',
+      allowedWorkbenchPanel:runtime.exports.allowedWorkbenchPanel,
       LiteratureRecommendationFeed:runtime.exports.LiteratureRecommendationFeed,
       LocalDshRuntime:class {state={phase:'stopped'};async start(){this.state.phase='running';return 'http://127.0.0.1:1234/';}async stop(){this.state.phase='stopped';}},
     }:require(id),
@@ -151,7 +152,8 @@ test('the DSH main frame exclusively reads account data and revocation closes it
   const late=list(event());
   await flush();
   const previousView=view;
-  await report(event(),'research-competitions');
+  await report(event(),'research-contests');
+  assert.equal(state().panelId,'research-contests');
   valid=false;accountChanged();
   await flush();
   assert.equal(previousView.webContents.isDestroyed(),true);
@@ -162,9 +164,9 @@ test('the DSH main frame exclusively reads account data and revocation closes it
   await handlers.get('local-dsh-connect')({sender:contents});
   assert.notEqual(view,previousView);
   assert.equal(state().panelId,undefined);
-  await report(event(),'research-papers');
+  await report(event(),'research-documents');
   assert.equal(state().accountId,'member_B');
-  assert.equal(state().panelId,'research-papers');
+  assert.equal(state().panelId,'research-documents');
   const team=list(event());
   await flush();
   respond(requests[1].request,{source:'personal',directions:['Private direction'],items:[paper]});

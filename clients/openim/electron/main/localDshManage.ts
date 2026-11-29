@@ -7,10 +7,10 @@ import { registerDshWorkbenchMaterialBridge } from "./dshWorkbenchMaterials";
 import { registerDshWorkbenchLiteratureBridge } from "./dshWorkbenchLiterature";
 import { registerTaskDshBridge } from './taskDshManage';
 import type { DshBounds } from "../../src/types/localDsh";
-import { allowedWorkbenchPanel, type WorkbenchPanelId, type WorkbenchPanelSnapshot } from "../utils/dshWorkbenchPanel";
+import type { WorkbenchPanelId, WorkbenchPanelSnapshot } from "../../../../integrations/deepseek-harness/desktop/workbench-panel";
 import { ensureResearchPlugin, ensureTaskContextPlugin, researchPlugin } from "../utils/dshPlugin";
 // Built independently by vite.config.ts; the packaged module has no repository-relative imports.
-const { LocalDshRuntime, prepareAccountProfile, dshBrowserCompatibility } = require("./localDshRuntime") as typeof import("../../../../integrations/deepseek-harness/desktop/local-runtime");
+const { LocalDshRuntime, prepareAccountProfile, dshBrowserCompatibility, allowedWorkbenchPanel } = require("./localDshRuntime") as typeof import("../../../../integrations/deepseek-harness/desktop/local-runtime");
 
 export function registerLocalDshBridge() {
   let view: BrowserView | undefined, owner: BrowserWindow | undefined;

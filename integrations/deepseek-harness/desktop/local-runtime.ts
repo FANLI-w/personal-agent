@@ -204,3 +204,4 @@ export { TeamExecution } from './team-execution';
 export { verifiedTaskDiscussion, nativePreferenceInput } from './native-task-context';
 export { effectivePersonalPreferences } from '../../../packages/research-core/src/personal-preferences';
 export { nativeTaskContextPlugin } from './native-task-context-plugin';
+export { allowedWorkbenchPanel } from './workbench-panel';

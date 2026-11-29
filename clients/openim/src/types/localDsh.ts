@@ -1,5 +1,5 @@
 import type { TaskDocument, TaskTarget } from "../../../../integrations/deepseek-harness/desktop/task-workspace";
-import type { WorkbenchPanelSnapshot } from "../../electron/utils/dshWorkbenchPanel";
+import type { WorkbenchPanelSnapshot } from "../../../../integrations/deepseek-harness/desktop/workbench-panel";
 
 export type LocalDshSnapshot = {
   phase: "stopped" | "starting" | "running" | "stopping" | "error";
