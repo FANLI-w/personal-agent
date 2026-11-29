@@ -54,6 +54,7 @@ import { OpenImClient } from './openim-client.js'
 import { OpenImCallbacks } from './openim-callback.js'
 import { readCommunityCatalog, readCommunityEntry } from './community-catalog.js'
 import { assistantLiteratureCommands, runAssistantLiterature, type AssistantLiteratureCommand } from './assistant-literature.js'
+import { registerAndroidPushDevice, unregisterAndroidPushDevice } from './android-push-devices.js'
 
 export function createServer(config: Config, options:{imClient?:OpenImClient;externalCall?:ExternalAgentCall;feishuTransport?:FeishuTransport;dshTransport?:DshTransport}={}) {
   if(options.dshTransport&&config.mode!=='test')throw new Error('Injected DSH transport is test-only')
@@ -252,6 +253,14 @@ export function createServer(config: Config, options:{imClient?:OpenImClient;ext
         if (name === 'logout') {
           connection.prepare('UPDATE sessions SET revoked_at=? WHERE token_hash=?').run(new Date().toISOString(), hash(token))
           reply.header('Set-Cookie', cookie('', 0)); return { data: { loggedOut: true } }
+        }
+        if (name === 'bindAndroidPushDevice') {
+          const { body } = parsed.data as RequestFor<'bindAndroidPushDevice'>
+          return routes.bindAndroidPushDevice.response.parse(registerAndroidPushDevice(connection, actor.id, hash(token), body))
+        }
+        if (name === 'unbindAndroidPushDevice') {
+          const { body } = parsed.data as RequestFor<'unbindAndroidPushDevice'>
+          return routes.unbindAndroidPushDevice.response.parse(unregisterAndroidPushDevice(connection, actor.id, body))
         }
         if (name === 'managerInvites') return routes.managerInvites.response.parse(managerInvites(connection,actor,parsed.data as RequestFor<'managerInvites'>))
         if (name === 'createManagerInvite') return routes.createManagerInvite.response.parse(createManagerInvite(connection,actor,parsed.data as RequestFor<'createManagerInvite'>))

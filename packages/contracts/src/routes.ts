@@ -26,6 +26,7 @@ import { agentIntegrationRoutes } from './agent-connections.js'
 
 const empty = z.strictObject({})
 const id = z.strictObject({ id: m.Id })
+const androidPushInstallation = z.strictObject({ installationId: z.uuidv4(), generation: z.int().positive() })
 const inviteId = z.strictObject({ id: m.Id, inviteId: m.Id })
 const version = z.strictObject({ expectedVersion: m.Version })
 const reason = version.extend({ reason: m.Text })
@@ -49,6 +50,13 @@ const foundationRoutes = {
   register: route('POST', '/auth/register', 'B5b', empty, empty, z.strictObject({ inviteCode:RegistrationCode.optional(), username:AccountUsername, displayName:z.string().trim().min(1).max(200), password:AccountPassword }), m.data(z.strictObject({registered:z.literal(true),username:AccountUsername})), 201, 'Same-origin public account creation without a code creates an isolated personal space, never joins a laboratory or grants manager authority. A supplied invitation retains the existing laboratory flow. Trim surrounding username/invite-code whitespace only. Password at least 8 characters, preserved exactly, no complexity or field-length cap; HTTP body limit applies. No client lab/role/member ID; supplied invitation must be valid. Account, membership, use count and retry receipt are atomic. No session or raw code/password persisted.', 'public'),
   session: route('GET', '/auth/session', 'B1', empty, empty, z.null(), m.data(z.strictObject({ member: m.Member, csrfToken: m.Id, expiresAt: m.Instant, isLabManager: z.boolean(), spaceKind:z.enum(['personal','laboratory']).default('laboratory') })), 200, 'Session DB lookup; expiry and revocation checked; manager flag is server-authoritative.'),
   logout: route('POST', '/auth/logout', 'B1', empty, empty, empty, m.data(z.strictObject({ loggedOut: z.literal(true) })), 200, 'Revoke current session and clear cookie; Origin and CSRF required.', 'session', false),
+  bindAndroidPushDevice: route('POST', '/notifications/android/bind', 'B1', empty, empty,
+    androidPushInstallation.extend({ provider: z.enum(['fcm', 'jpush']).optional(), registrationToken: z.string().min(1).max(4096).regex(/^[\x21-\x7e]+$/) }),
+    m.data(z.strictObject({ bindingId: z.uuidv4() })), 200,
+    'Bind an Android provider registration token to the signed-in account. Provider defaults to fcm. Keep the installation UUID secret. Advance the per-installation generation for each change, and reuse it for exact transport retries. A stale generation or a provider token owned by a different installation returns VERSION_CONFLICT. Origin and CSRF required.', 'session', false),
+  unbindAndroidPushDevice: route('POST', '/notifications/android/unbind', 'B1', empty, empty,
+    androidPushInstallation, m.data(z.strictObject({ unbound: z.literal(true) })), 200,
+    'Remove the current account binding. Advance the same per-installation generation. Retain the generation to fence delayed binds. Origin and CSRF required.', 'session', false),
   managerInvites: route('GET', '/labs/{id}/registration-invites', 'B5b', id, empty, z.null(), m.data(z.strictObject({ invites:z.array(m.RegistrationInvite).max(50), truncated:z.boolean() })), 200, 'Current lab manager only; metadata for 50 latest invites, never raw codes or hashes.'),
   createManagerInvite: route('POST', '/labs/{id}/registration-invites', 'B5b', id, empty, z.strictObject({ expiresAt:m.Instant, maxUses:z.number().int().min(1).max(50) }), m.data(z.strictObject({ invite:m.RegistrationInvite, code:z.string().min(20).max(128) })), 201, 'Current lab manager only; code returned on creation or exact idempotent retry, never stored raw. CSRF and same-Origin required.'),
   revokeManagerInvite: route('POST', '/labs/{id}/registration-invites/{inviteId}/revoke', 'B5b', inviteId, empty, empty, m.data(m.RegistrationInvite), 200, 'Current lab manager only; revoke same-lab invite idempotently. CSRF and same-Origin required.'),

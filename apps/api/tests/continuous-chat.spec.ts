@@ -33,11 +33,27 @@ async function setup(){
  mkdirSync(config.blobRoot);const db=openDatabase(config.databasePath,true);migrate(db);clean.push(()=>db.close())
  let app=createServer(config),url=await app.listen({host:'127.0.0.1',port:0});clean.push(()=>app.close())
  const actors:{cookie:string;csrf:string;id:string;username:string}[]=[]
- const call=async(name:RouteName,body:unknown=null,id?:string,actor=0,key:string=randomUUID())=>{
-  const route=routes[name],response=await fetch(url+route.path.replace('{id}',id??''),{method:route.method,headers:{origin:config.origin,'content-type':'application/json','idempotency-key':key,...(actors[actor]?{cookie:actors[actor]!.cookie,'x-csrf-token':actors[actor]!.csrf}:{})},...(route.method==='GET'?{}:{body:JSON.stringify(body)})})
+ const call=async(name:RouteName,body:unknown=null,id?:string,actor=0,key:string=randomUUID(),query?:URLSearchParams)=>{
+  const route=routes[name],response=await fetch(url+route.path.replace('{id}',id??'')+(query?`?${query}`:''),{method:route.method,headers:{origin:config.origin,'content-type':'application/json','idempotency-key':key,...(actors[actor]?{cookie:actors[actor]!.cookie,'x-csrf-token':actors[actor]!.csrf}:{})},...(route.method==='GET'?{}:{body:JSON.stringify(body)})})
   return {status:response.status,value:await response.json() as any,cookie:response.headers.get('set-cookie')?.split(';')[0]??''}
  }
- for(const actor of [0,1]){const username=`continuous_${randomUUID().slice(0,8)}`,password='12345678';expect((await call('register',{username,password,displayName:`连续聊天者${actor}`},undefined,actor)).status).toBe(201);const login=await call('login',{username,password},undefined,actor);actors[actor]={cookie:login.cookie,csrf:'',id:login.value.data.id,username};actors[actor]!.csrf=(await call('session',null,undefined,actor)).value.data.csrfToken;const model=await call('createPersonalModel',{name:'合成模型',provider:'deepseek',model:'deepseek-flash',apiKey:'synthetic-no-live-key',enabled:true},undefined,actor);expect(model.status,JSON.stringify(model.value)).toBe(201)}
+ const password='12345678'
+ const login=async(username:string)=>{
+  const actor=actors.length,response=await call('login',{username,password},undefined,actor)
+  expect(response.status).toBe(200)
+  actors.push({cookie:response.cookie,csrf:'',id:response.value.data.id,username})
+  const session=await call('session',null,undefined,actor)
+  expect(session.status).toBe(200)
+  actors[actor]!.csrf=session.value.data.csrfToken
+  return actor
+ }
+ for(const actor of [0,1]){
+  const username=`continuous_${randomUUID().slice(0,8)}`
+  expect((await call('register',{username,password,displayName:`连续聊天者${actor}`},undefined,actor)).status).toBe(201)
+  await login(username)
+  const model=await call('createPersonalModel',{name:'合成模型',provider:'deepseek',model:'deepseek-flash',apiKey:'synthetic-no-live-key',enabled:true},undefined,actor)
+  expect(model.status,JSON.stringify(model.value)).toBe(201)
+ }
  const own=(await call('personalConversation',{})).value.data
  const send=async(text:string,key:string=randomUUID(),continuous=true)=>{const r=await call('agentChatMessage',{text,continuous},own.conversation.id,0,key);expect(r.status,JSON.stringify(r.value)).toBe(201);return r.value.data}
  const turn=async(id:string)=>(await call('chatTurn',null,id)).value.data
@@ -45,7 +61,7 @@ async function setup(){
  const tick=(model:ModelCall,ready=true,paperSearch?:ArxivSearch)=>new ChatWorker(db,config,model,undefined,ready?()=>Date.now()+10000:Date.now,paperSearch).tick()
  const count=(table:string)=>Number(db.prepare(`SELECT count(*) n FROM ${table}`).get()!.n)
  const restart=async()=>{await app.close();app=createServer(config);url=await app.listen({host:'127.0.0.1',port:0})}
- return {db,config,call,own,send,turn,progress,tick,count,actors,restart}
+ return {db,config,call,own,send,turn,progress,tick,count,actors,login,restart}
 }
 
 describe('assistant paper recommendations',{timeout:20000},()=>{
@@ -147,6 +163,62 @@ describe('assistant paper recommendations',{timeout:20000},()=>{
 })
 
 describe('continuous local chat: actual HTTP/SQLite, synthetic ModelCall only',{timeout:20000},()=>{
+ it('continues desktop personal chat through an independent Android session and isolates a second account',async()=>{
+  const s=await setup(),conversationId=s.own.conversation.id
+  const desktopText='我的组会展板准备采用靛蓝底色，横轴按样本编号排列。'
+  const desktopReply='好，先把样本编号标在横轴上。'
+  const desktop=await s.send(desktopText)
+  expect(await s.tick(async()=>result(desktopReply))).toBe(true)
+  const desktopTurn=await s.turn(desktop.turn.id)
+  expect(desktopTurn).toMatchObject({status:'succeeded',outputMessageId:expect.any(String)})
+
+  const android=await s.login(s.actors[0]!.username)
+  expect(s.actors[android]!.id).toBe(s.actors[0]!.id)
+  expect(s.actors[android]!.cookie).not.toBe(s.actors[0]!.cookie)
+  const opened=await s.call('personalConversation',{},undefined,android)
+  expect(opened.status).toBe(200)
+  expect(opened.value.data).toMatchObject({conversation:{id:conversationId,kind:'personal'},agent:{id:s.own.agent.id}})
+
+  const readHistory=async(id:string,actor:number,afterSequence=0)=>s.call('chatMessages',null,id,actor,undefined,new URLSearchParams({afterSequence:String(afterSequence),limit:'100'}))
+  const history=await readHistory(conversationId,android)
+  expect(history.status).toBe(200)
+  expect(history.value.data).toEqual(expect.arrayContaining([
+   expect.objectContaining({id:desktop.message.id,origin:'human',text:desktopText}),
+   expect.objectContaining({id:desktopTurn.outputMessageId,origin:'model',text:desktopReply}),
+  ]))
+  const lastSequence=history.value.data.at(-1).sequence
+  const question='那下一步呢？',mobileReply='给靛蓝底色的展板补齐横轴标签。'
+  const mobile=await s.call('agentChatMessage',{text:question,continuous:true},conversationId,android)
+  expect(mobile.status).toBe(201)
+  const mobileMessage=mobile.value.data.message, mobileTurnId=mobile.value.data.turn.id
+  let modelInput=''
+  expect(await s.tick(async input=>{modelInput=input.prompt;return result(mobileReply)})).toBe(true)
+  const {messageColumns,messages,currentRequest}=JSON.parse(modelInput)
+  const text=messageColumns.indexOf('text')
+  expect(messages.map((row:unknown[])=>row[text])).toEqual(expect.arrayContaining([desktopText,desktopReply,question]))
+  expect(currentRequest).toEqual({messageIds:[mobileMessage.id]})
+  const desktopRead=await readHistory(conversationId,0,lastSequence)
+  expect(desktopRead.status).toBe(200)
+  expect(desktopRead.value.data).toEqual([
+   expect.objectContaining({id:mobileMessage.id,origin:'human',text:question}),
+   expect.objectContaining({turnId:mobileTurnId,origin:'model',text:mobileReply}),
+  ])
+
+  const other=await s.call('personalConversation',{},undefined,1)
+  expect(other.status).toBe(200)
+  const otherId=other.value.data.conversation.id
+  expect(otherId).not.toBe(conversationId)
+  expect((await readHistory(conversationId,1)).status).toBe(404)
+  expect((await s.call('chatTurn',null,mobileTurnId,1)).status).toBe(404)
+  expect((await s.call('chatTranscriptSync',null,conversationId,1,undefined,new URLSearchParams({known:JSON.stringify([{messageId:mobileMessage.id,revision:null}])}))).status).toBe(404)
+  const otherSent=await s.call('agentChatMessage',{text:question,continuous:true},otherId,1)
+  expect(otherSent.status).toBe(201)
+  let otherInput=''
+  expect(await s.tick(async input=>{otherInput=input.prompt;return result('你想接着聊哪件事？')})).toBe(true)
+  expect(otherInput).toContain(question)
+  for(const privateText of [desktopText,desktopReply,mobileReply])expect(otherInput).not.toContain(privateText)
+ })
+
  it('continues a resumed topic through chat and keeps original messages and habits',async()=>{
   const s=await setup(),habit='比较方案时先给结论，再列证据。'
   expect((await s.call('createPersonalMemory',{topic:'回答方式',content:habit,scope:'general'})).status).toBe(201)

@@ -67,8 +67,16 @@ export async function login(db: DatabaseSync, username: string, password: string
     if (!current || current.password_hash !== row.password_hash) fail('UNAUTHENTICATED')
     const token = randomBytes(32).toString('hex')
     const expiresAt = new Date(Date.now() + 12 * 3600000).toISOString()
-    if (previousToken) db.prepare('UPDATE sessions SET revoked_at=? WHERE token_hash=?').run(new Date().toISOString(), hash(previousToken))
-    db.prepare('INSERT INTO sessions VALUES (?,?,?,?,?,NULL)').run(hash(token), row.member_id!, hash(csrfFor(db, token)), new Date().toISOString(), expiresAt)
+    const tokenHash = hash(token)
+    const createdAt = new Date().toISOString()
+    db.prepare('INSERT INTO sessions VALUES (?,?,?,?,?,NULL)').run(tokenHash, row.member_id!, hash(csrfFor(db, token)), createdAt, expiresAt)
+    if (previousToken) {
+      const previousHash = hash(previousToken)
+      // Move bindings only on same-account rotation. Session revocation clears anything left behind.
+      db.prepare(`UPDATE android_push_devices SET session_hash=?, updated_at=?
+        WHERE session_hash=? AND member_id=?`).run(tokenHash, createdAt, previousHash, row.member_id!)
+      db.prepare('UPDATE sessions SET revoked_at=? WHERE token_hash=?').run(createdAt, previousHash)
+    }
     return { token, memberId: String(row.member_id) }
   })
 }

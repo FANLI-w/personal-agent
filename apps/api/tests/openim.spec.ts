@@ -14,6 +14,8 @@ import type { ImCall } from '../src/openim-client.js'
 import { OpenImBridge } from '../src/openim-bridge.js'
 import { OpenImWorker } from '../src/openim-worker.js'
 import { AssistantGreetingWorker } from '../src/assistant-greetings.js'
+import { AndroidPushWorker } from '../src/android-push-worker.js'
+import type { AndroidPushSend } from '../src/android-push-provider.js'
 import { ChatWorker } from '../src/chat-worker.js'
 import type { ModelCall } from '../src/execution-worker.js'
 import { TopicCuratorWorker } from '../src/topic-curator-worker.js'
@@ -28,12 +30,18 @@ const anotherGreeting = '早呀，今天可以从一首歌开始，放一首听�
 const greetingResult = (text: string) => ({ text, failure: null, inputTokens: 1, outputTokens: 1, elapsedMs: 1 })
 const composeGreeting = (text = greetingText) => vi.fn<ModelCall>(async () => greetingResult(text))
 const syntheticModel = { name: '合成早安模型', provider: 'deepseek', model: 'deepseek-flash', enabled: true, apiKey: 'synthetic-greeting-model-key' }
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
+}
 
-async function setup(configured=true){
+async function setup(configured=true, androidPush=false){
   const dir=mkdtempSync(join(tmpdir(),'rap-im-'));cleanup.push(()=>rmSync(dir,{recursive:true,force:true}))
   const secret=join(dir,'synthetic-im.secret'),key=join(dir,'synthetic-callback.key'),credential=join(dir,'synthetic-model.key'),callbackKey=randomBytes(32).toString('hex')
   writeFileSync(secret,'synthetic-management-secret-not-real',{mode:0o600});writeFileSync(key,callbackKey,{mode:0o600});writeFileSync(credential,randomBytes(32).toString('hex'),{mode:0o600})
   const config=readConfig({NODE_ENV:'test',DATABASE_PATH:join(dir,'im.sqlite'),BLOB_ROOT:join(dir,'blobs'),APP_ORIGIN:'http://127.0.0.1:4317',B3_AI_ENABLED:'1',LAB_CREDENTIAL_KEY_FILE:credential,
+    ...(androidPush ? { ANDROID_FCM_CREDENTIALS_FILE: join(dir, 'fake-fcm.json'), ANDROID_JPUSH_CREDENTIALS_FILE: join(dir, 'fake-jpush.json') } : {}),
     ...(configured?{OPENIM_API_URL:'http://127.0.0.1:15002',OPENIM_PUBLIC_API_URL:'http://127.0.0.1:15002',OPENIM_PUBLIC_WS_URL:'ws://127.0.0.1:15001',OPENIM_SECRET_FILE:secret,OPENIM_CALLBACK_KEY_FILE:key,OPENIM_POLICY_ENFORCED:'1'}:{})})
   mkdirSync(config.blobRoot);const db=openDatabase(config.databasePath,true);cleanup.push(()=>db.close());migrate(db);seed(db,'test')
   const accounts=['A','B','C'].map(letter=>({memberId:`member_${letter}`,username:`im_${letter}`,password:randomBytes(12).toString('hex')}))
@@ -85,7 +93,7 @@ async function setup(configured=true){
   async function login(index:number){
     const account=accounts[index]!
     const response=await app.inject({method:'POST',url:'/api/v1/auth/login',headers:{origin:config.origin},payload:{username:account.username,password:account.password}})
-    expect(response.statusCode).toBe(200)
+    expect(response.statusCode, response.body).toBe(200)
     const cookie=String(response.headers['set-cookie']).split(';')[0]!,session=await app.inject({url:'/api/v1/auth/session',headers:{cookie}})
     clients[index]={cookie,csrf:session.json().data.csrfToken,token:cookie.slice('rap_session='.length)}
   }
@@ -101,6 +109,148 @@ async function setup(configured=true){
   async function connect(id:string,index=0){const relation=(await request('requestContact',{}, {id},index)).value.data.relationship;if(relation.status==='pending_outbound'){const contact=contacts.find(c=>c.id===id)!,owner=contact.identity.kind==='human'?contact.identity.memberId:contact.identity.ownerMemberId;expect((await request('decideContactRequest',{expectedVersion:relation.version,decision:'accept'},{id:relation.requestId},['member_A','member_B','member_C'].indexOf(owner))).status).toBe(200)}}
   return {dir,db,config,app,clients,accounts,login,request,callback,bridge,client,calls,groups,friends,sent,contacts,human,agent,publicAgent,actor,identity,connect,setFailSend:(v:boolean)=>{failSend=v},setFailManagement:(v:boolean)=>{failManagement=v},setSkipProfileHook:(v:boolean)=>{skipProfileHook=v},setAfterSend:(v:boolean)=>{afterSend=v},setOnToken:(v:(()=>Promise<void>)|null)=>{onToken=v},setOnFriendList:(v:(()=>Promise<void>)|null)=>{onFriendList=v},setFriendListResult:(v:Record<string,unknown>|null)=>{friendListResult=v}}
 }
+
+describe('Android assistant push with synthetic providers', () => {
+  const beforeMorning = '2026-11-11T20:00:00Z'
+  const morning = '2026-11-12T09:00:00Z'
+  const accepted: AndroidPushSend = async () => ({ outcome: 'accepted' })
+
+  async function prepareMorning() {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    cleanup.push(() => vi.useRealTimers())
+    vi.setSystemTime(new Date(beforeMorning))
+    const s = await setup(false, true)
+    const session = await s.request('imSession', { platformID: 5 }, {}, 0, undefined, { 'x-acceptcat-time-zone': 'UTC' })
+    const id = session.value.data.coordinator.researchConversationId
+    expect((await s.request('createPersonalModel', syntheticModel)).status).toBe(201)
+    return { ...s, id }
+  }
+
+  async function bind(s: Awaited<ReturnType<typeof prepareMorning>>, provider: 'fcm' | 'jpush', actor = 0,
+    installationId = randomUUID(), generation = 1) {
+    const registrationToken = provider === 'jpush' ? randomBytes(10).toString('hex') : `synthetic:${randomUUID()}`
+    const response = await s.request('bindAndroidPushDevice', { installationId, generation, registrationToken, provider }, {}, actor)
+    expect(response.status, response.raw).toBe(200)
+    return { installationId, registrationToken, bindingId: String(response.value.data.bindingId) }
+  }
+
+  async function morningMessage(s: Awaited<ReturnType<typeof prepareMorning>>) {
+    vi.setSystemTime(new Date(morning))
+    expect(await new AssistantGreetingWorker(s.db, s.config, composeGreeting()).tick()).toBe(true)
+    return String(s.db.prepare('SELECT message_id FROM assistant_proactive_deliveries WHERE member_id=?').get('member_A')!.message_id)
+  }
+
+  it('fans out the canonical unread message to same-account FCM and JPush registrations after session expiry', async () => {
+    const s = await prepareMorning()
+    const fcm = await bind(s, 'fcm'), jpush = await bind(s, 'jpush')
+    await bind(s, 'fcm', 1)
+    expect(s.db.prepare('SELECT count(*) n FROM android_assistant_push_jobs').get()?.n).toBe(0)
+    const id = await morningMessage(s)
+    expect(s.db.prepare('SELECT provider,message_id,binding_id FROM android_assistant_push_jobs ORDER BY provider').all()).toEqual([
+      { provider: 'fcm', message_id: id, binding_id: fcm.bindingId },
+      { provider: 'jpush', message_id: id, binding_id: jpush.bindingId },
+    ])
+    expect(s.db.prepare("SELECT count(*) n FROM sessions WHERE member_id='member_A' AND expires_at<=?").get(new Date().toISOString())?.n).toBe(1)
+    const sendFcm = vi.fn(accepted), sendJPush = vi.fn(accepted)
+    const worker = new AndroidPushWorker(s.db, s.config, { fcm: { authorize: async () => sendFcm }, jpush: { authorize: async () => sendJPush } })
+    expect(await worker.tick()).toBe(true)
+    expect(await worker.tick()).toBe(true)
+    expect(await worker.tick()).toBe(false)
+    const pointer = { type: 'deepchat.assistant.push.v1', conversationId: s.id, messageId: id }
+    expect(sendFcm.mock.calls).toEqual([[fcm.registrationToken, { ...pointer, bindingId: fcm.bindingId }, 7200]])
+    expect(sendJPush.mock.calls).toEqual([[jpush.registrationToken, { ...pointer, bindingId: jpush.bindingId }, 7200]])
+    expect(s.db.prepare("SELECT count(*) n FROM android_assistant_push_jobs WHERE status='accepted'").get()?.n).toBe(2)
+    await s.login(0)
+    await s.login(1)
+    expect((await s.request('chatMessageDetails', null, { id: s.id, messageId: id })).value.data.message.text).toBe(greetingText)
+    expect((await s.request('chatMessageDetails', null, { id: s.id, messageId: id }, 1)).status).toBe(404)
+  })
+
+  it('reclaims an expired worker lease, fences its original sender, and respects retry time', async () => {
+    const s = await prepareMorning()
+    await bind(s, 'fcm')
+    await morningMessage(s)
+    const reopened = openDatabase(s.config.databasePath)
+    cleanup.push(() => reopened.close())
+    const gate = deferred<AndroidPushSend>()
+    const stale = new AndroidPushWorker(s.db, s.config, { fcm: { authorize: () => gate.promise } })
+    const send = vi.fn<AndroidPushSend>()
+      .mockResolvedValueOnce({ outcome: 'retry', retryAfterMs: 150_000 })
+      .mockResolvedValueOnce({ outcome: 'accepted' })
+    const worker = new AndroidPushWorker(reopened, s.config, { fcm: { authorize: async () => send } }, Date.now, () => 0)
+    const oldFlight = stale.tick()
+    expect(await worker.tick()).toBe(false)
+    vi.setSystemTime(Date.parse(morning) + 30_000)
+    expect(await worker.tick()).toBe(true)
+    const staleSend = vi.fn(accepted)
+    gate.resolve(staleSend)
+    expect(await oldFlight).toBe(true)
+    expect(staleSend).not.toHaveBeenCalled()
+    vi.setSystemTime(Date.parse(morning) + 179_999)
+    expect(await worker.tick()).toBe(false)
+    vi.setSystemTime(Date.parse(morning) + 180_000)
+    expect(await worker.tick()).toBe(true)
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls[0]?.slice(0, 2)).toEqual(send.mock.calls[1]?.slice(0, 2))
+    expect(s.db.prepare('SELECT status,attempts FROM android_assistant_push_jobs').get()).toEqual({ status: 'accepted', attempts: 3 })
+  })
+
+  it.each(['read', 'disabled', 'mode off', 'logout', 'binding switched'] as const)('discards push when %s before provider submit', async condition => {
+    const s = await prepareMorning()
+    const device = await bind(s, 'fcm')
+    const messageId = await morningMessage(s)
+    await s.login(0)
+    await s.login(1)
+    const gate = deferred<AndroidPushSend>()
+    const authorize = vi.fn(() => gate.promise)
+    const worker = new AndroidPushWorker(s.db, s.config, { fcm: { authorize } })
+    const flight = worker.tick()
+    expect(authorize).toHaveBeenCalledOnce()
+    if (condition === 'read') {
+      const { sequence } = s.db.prepare('SELECT sequence FROM chat_messages WHERE id=?').get(messageId)!
+      expect((await s.request('markChatRead', { throughSequence: sequence }, { id: s.id })).status).toBe(200)
+    } else if (condition === 'disabled') {
+      s.db.prepare("UPDATE auth_accounts SET disabled=1 WHERE member_id='member_A'").run()
+    } else if (condition === 'mode off') {
+      expect((await s.request('updateAssistantProactiveSettings', { mode: 'off', expectedVersion: 1 })).status).toBe(200)
+    } else if (condition === 'logout') {
+      // The queued registration belongs to the previous (naturally expired) session.
+      s.db.prepare("UPDATE sessions SET revoked_at=? WHERE member_id='member_A' AND expires_at<=?")
+        .run(new Date().toISOString(), new Date().toISOString())
+    } else {
+      await bind(s, 'jpush', 1, device.installationId, 2)
+    }
+    const send = vi.fn(accepted)
+    gate.resolve(send)
+    expect(await flight).toBe(true)
+    expect(send).not.toHaveBeenCalled()
+    expect(s.db.prepare('SELECT status FROM android_assistant_push_jobs').get()?.status).toBe('discarded')
+  })
+
+  it('invalidates rejected registrations only when the notification binding is still current', async () => {
+    const s = await prepareMorning()
+    const device = await bind(s, 'fcm')
+    const unchanged = await bind(s, 'fcm')
+    await morningMessage(s)
+    await s.login(1)
+    const entered = deferred<void>(), release = deferred<void>()
+    const send = vi.fn<AndroidPushSend>(async () => {
+      entered.resolve()
+      await release.promise
+      return { outcome: 'unregistered' }
+    })
+    const worker = new AndroidPushWorker(s.db, s.config, { fcm: { authorize: async () => send } })
+    const flight = worker.tick()
+    await entered.promise
+    const replacement = await bind(s, 'jpush', 1, device.installationId, 2)
+    release.resolve()
+    expect(await flight).toBe(true)
+    expect(await worker.tick()).toBe(true)
+    expect(s.db.prepare('SELECT binding_id FROM android_push_devices WHERE generation=2').get()?.binding_id).toBe(replacement.bindingId)
+    expect(s.db.prepare('SELECT binding_id FROM android_push_devices WHERE generation=1').get()?.binding_id).toBeNull()
+    expect(send.mock.calls.map(call => call[0])).toEqual([device.registrationToken, unchanged.registrationToken])
+  })
+})
 
 describe('OpenIM bridge with explicit synthetic management adapter, not live server verification',{timeout:20000},()=>{
   it('provisions a visitor-only consultation mapping and sends canonical pointers without importing a friend', async () => {
@@ -338,7 +488,7 @@ describe('OpenIM bridge with explicit synthetic management adapter, not live ser
     vi.useFakeTimers({ toFake: ['Date'] })
     cleanup.push(() => vi.useRealTimers())
     vi.setSystemTime(new Date('2026-11-11T16:00:00Z'))
-    const s = await setup()
+    const s = await setup(true, true)
     const session = await s.request('imSession', { platformID: 5 }, {}, 0, undefined, { 'x-acceptcat-time-zone': 'UTC' })
     const id = session.value.data.coordinator.researchConversationId
     const compose = composeGreeting()
@@ -353,6 +503,9 @@ describe('OpenIM bridge with explicit synthetic management adapter, not live ser
     vi.setSystemTime(new Date(sourceAt))
     await s.login(0)
     await s.login(1)
+    const registrationToken = `synthetic:${randomUUID()}`
+    const binding = await s.request('bindAndroidPushDevice', { installationId: randomUUID(), generation: 1, registrationToken })
+    expect(binding.status, binding.raw).toBe(200)
     expect((await s.request('createPersonalModel', {
       name: '合成模型', provider: 'deepseek', model: 'deepseek-flash', enabled: true, apiKey: 'synthetic-outreach-model-key',
     })).status).toBe(201)
@@ -379,6 +532,11 @@ describe('OpenIM bridge with explicit synthetic management adapter, not live ser
       expect(s.db.prepare('SELECT next_daily_at FROM assistant_greetings WHERE member_id=?').get('member_A')!.next_daily_at).toBe('2026-11-12T14:15:00.000Z')
     }
     vi.setSystemTime(new Date(deliveryAt))
+    s.db.exec("CREATE TEMP TRIGGER fail_push_queue BEFORE INSERT ON android_assistant_push_jobs BEGIN SELECT RAISE(ABORT,'synthetic push queue fault'); END")
+    await expect(worker.tick()).rejects.toThrow('synthetic push queue fault')
+    s.db.exec('DROP TRIGGER fail_push_queue')
+    expect(s.db.prepare('SELECT count(*) n FROM assistant_proactive_deliveries').get()?.n).toBe(0)
+    expect(s.db.prepare("SELECT count(*) n FROM chat_messages WHERE json_extract(document,'$.text')=?").get(suggestion)?.n).toBe(0)
     const reopened = openDatabase(s.config.databasePath)
     cleanup.push(() => reopened.close())
     expect(await Promise.all([worker.tick(), new AssistantGreetingWorker(reopened, s.config).tick()])).toEqual([true, false])
@@ -394,6 +552,12 @@ describe('OpenIM bridge with explicit synthetic management adapter, not live ser
     })
     expect((await s.request('chatMessageDetails', null, { id, messageId }, 1)).status).toBe(404)
     expect(s.db.prepare('SELECT count(*) n FROM chat_turns').get()!.n).toBe(1)
+    const notify = vi.fn<AndroidPushSend>().mockResolvedValue({ outcome: 'accepted' })
+    const push = new AndroidPushWorker(s.db, s.config, { fcm: { authorize: async () => notify } })
+    expect(await push.tick()).toBe(true)
+    expect(notify.mock.calls).toEqual([[registrationToken, {
+      type: 'deepchat.assistant.push.v1', conversationId: id, messageId, bindingId: binding.value.data.bindingId,
+    }, 7200]])
     const imWorker = new OpenImWorker(s.db, s.config, s.client)
     expect(() => imWorker.snapshot(messageId)).not.toThrow()
     const status = () => s.db.prepare('SELECT status FROM im_message_outbox WHERE message_id=?').get(messageId)?.status
@@ -875,7 +1039,7 @@ describe('OpenIM bridge with explicit synthetic management adapter, not live ser
     const names=['001-foundation.sql','002-collaboration.sql','003-invitation-decisions.sql','004-discovery.sql','005-coordination.sql','006-execution.sql','007-authorized-reuse.sql','008-pilot-operations.sql','009-invite-registration.sql','010-lab-invite-management.sql','011-lab-ai-settings.sql','012-research-chat.sql','013-chat-viewer-state.sql','014-agent-contacts.sql']
     for(const [index,name] of names.entries()){const sql=readFileSync(new URL(`../migrations/${name}`,import.meta.url),'utf8');db.exec(sql);db.prepare('INSERT INTO schema_migrations VALUES (?,?,?)').run(index+1,createHash('sha256').update(sql).digest('hex'),'2026-01-01T00:00:00Z')}
     seed(db,'test');db.prepare("INSERT INTO chat_conversations VALUES ('old','lab_synthetic','member_A','personal','old_scope','{}')").run();db.prepare("INSERT INTO chat_messages VALUES ('old_message','old',1,'{}')").run()
-    migrate(db);migrate(db);checkDatabase(db);expect(db.prepare('SELECT count(*) n FROM schema_migrations').get()!.n).toBe(49)
+    migrate(db);migrate(db);checkDatabase(db);expect(db.prepare('SELECT count(*) n FROM schema_migrations').get()!.n).toBe(51)
     expect(db.prepare('SELECT count(*) n FROM chat_messages').get()!.n).toBe(1);expect(db.prepare('SELECT count(*) n FROM im_message_outbox').get()!.n).toBe(0)
   })
 })
