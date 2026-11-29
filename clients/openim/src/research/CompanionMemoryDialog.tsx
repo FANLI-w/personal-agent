@@ -9,6 +9,7 @@ import {
   Space,
   Spin,
   Switch,
+  Typography,
 } from "antd";
 import { useRef, useState, useSyncExternalStore } from "react";
 import type { ResponseFor } from "@research-agent-platform/contracts";
@@ -160,6 +161,13 @@ export function CompanionMemoryDialog({ onClose }: { onClose: () => void }) {
             }}
           />
         </label>
+        {personalFacts && policy && policy.mode !== "off" && (
+          <Typography.Text type="secondary">
+            {policy.mode === "greeting"
+              ? "当地时间上午九点左右，助理用你配置的默认模型，根据角色语气和星期写一句早安。"
+              : "当地时间上午九点左右，助理优先接着聊相关近况。单纯的早安由你配置的默认模型根据角色语气和星期撰写。"}
+          </Typography.Text>
+        )}
         {(failure || memories.error || settings.error) && (
           <Alert
             type="error"

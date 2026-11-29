@@ -1,13 +1,17 @@
-import { AssistantProactiveSettings, QuietHours, Timezone, type ChatMessage, type RequestFor } from '@research-agent-platform/contracts'
+import { AssistantProactiveSettings, QuietHours, Timezone, type ChatMessage, type Contact, type Conversation, type RequestFor } from '@research-agent-platform/contracts'
 import type { DatabaseSync } from 'node:sqlite'
+import { modelAgentProfile } from './agent-roles.js'
 import { currentOutreach } from './assistant-outreach.js'
+import { safeRelationshipText } from './assistant-relationship-memory.js'
 import { ChatService } from './chat.js'
 import { linkMessageReply } from './chat-message-actions.js'
 import type { Config } from './config.js'
 import { transaction } from './database.js'
 import { ApiError, fail } from './errors.js'
-import { serviceFor } from './execution-worker.js'
+import { callHarness, serviceFor, type ModelCall, type ModelInput } from './execution-worker.js'
+import { personalModelKey, personalModelRuntime } from './personal-models.js'
 import { localInstant, parts } from './personal-time.js'
+import { waitForWorkerDatabase } from './worker-database.js'
 
 const defaultTimeZone = 'Asia/Shanghai'
 const hour = 3_600_000
@@ -15,11 +19,17 @@ const minute = 60_000
 const morning = { start: 9 * 60, end: 12 * 60 }
 const afternoon = { start: 14 * 60, end: 17 * 60 }
 const welcome = '你好呀，以后咱们一起做研究。'
-const morningGreetings = [
-  '早上好呀。',
-  '早上好，祝你今天顺利。',
-  '早上好。',
-]
+const morningSystem = [
+  '按 roleStyle 的语气，像熟悉的同伴在早上顺手发一条私聊。只输出一两句自然短句，总共不超过 110 个字符。普通话，除非角色明确要求其他语言。',
+  '从 dayOfWeek 或一个轻松、日常的晨间小话头自然开口。可以轻松一点，避免单独说早上好、套用祝福、布置任务、督促进度或要求回复。',
+  '没有当前会话、日程、位置或外部信息。不要假定对方在做什么、已经醒来、当地天气或节假日，也不要声称查过、看见或完成了任何事。角色资料只影响措辞。',
+  '只输出聊天正文，不写标题、署名、引号、Markdown 或链接。没有合适的话可以留空。',
+].join('\n')
+const greetingKey = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}\s]/gu, '')
+const morningSalutation = /^(?:(?:早上好|早安|早)(?:呀|啊|哦|哇|哈|啦)?|goodmorning)+/u
+const genericWish = /^(?:祝你|愿你|希望你)?(?:今天|今早|新的一天)?(?:(?:科研|研究|工作|学习|一切)?顺利|开心|愉快|有个好心情|过得愉快|开开心心)(?:呀|啊|哦|哈|呢|啦|的)?$/u
+const genericInvitation = /(?:(?:手头)?有(?:什么|任何)(?:想法|问题|需要)(?:的话)?(?:随时)?(?:和我聊聊|找我|跟我说|告诉我)|letmeknowifyouneedanything)$/u
+const genericEnglishWish = /^(?:hopeyouhave|wishingyou|have)(?:anice|agreat|awonderful|alovely)day$/u
 
 type LocalTime = ReturnType<typeof parts>
 type Quiet = ReturnType<typeof QuietHours.parse>
@@ -30,7 +40,22 @@ type GreetingState = {
   device_time_zone: string | null
   last_greeting_date: string
   last_daily_at: string | null
+  last_morning_attempt_at: string | null
 }
+type MorningRequest = {
+  memberId: string
+  claimedAt: string
+  policyVersion: number
+  timeZone: string
+  assistantId: string
+  profileVersion: number
+  modelFingerprint: string
+  input: ModelInput
+  apiKey: string
+}
+type GreetingTarget = { chat: ChatService; conversation: Conversation; assistant: Contact }
+type Dispatch = { delivered?: boolean; retryAt?: number; request?: MorningRequest }
+const weekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'long', timeZone: 'UTC' })
 
 const localMinute = (local: LocalTime) => local.hour * 60 + local.minute
 const localDate = (local: LocalTime) => new Date(Date.UTC(local.year, local.month - 1, local.day)).toISOString().slice(0, 10)
@@ -213,9 +238,10 @@ function hasMatchingReminder(db: DatabaseSync, memberId: string, subject: string
 }
 
 export class AssistantGreetingWorker {
-  constructor(readonly db: DatabaseSync, readonly config: Config) {}
+  constructor(readonly db: DatabaseSync, readonly config: Config, readonly call: ModelCall = callHarness,
+    readonly clock: () => number = Date.now, readonly modelTimeoutMs = 12_000) {}
 
-  async tick(at = Date.now()) {
+  async tick(at = this.clock()) {
     const due = this.db.prepare(`SELECT g.* FROM assistant_greetings g
       JOIN auth_accounts a ON a.member_id=g.member_id AND a.disabled=0
       LEFT JOIN assistant_proactive_settings p ON p.member_id=g.member_id
@@ -224,41 +250,52 @@ export class AssistantGreetingWorker {
     const now = iso(at)
     if (!due.get(now)) return false
 
-    return transaction(this.db, () => {
+    const result = transaction(this.db, () => {
       const row = due.get(now) as GreetingState | undefined
       if (!row) return false
       const policy = policyFor(this.db, row.member_id, row.device_time_zone)
       const local = parts(at, policy.timeZone)
       const { at: checkAt, window } = nextCheck(at, policy, row)
       let nextAt = checkAt
+      let request: MorningRequest | undefined
       if (checkAt === at && window) {
-        const result = this.dispatch(row, policy, at, window === morning)
-        if (result.delivered && window === morning) {
+        const target = this.target(row)
+        const dispatched = target ? this.dispatch(target, row, policy, at, window === morning) : {}
+        request = dispatched.request
+        if (dispatched.delivered && window === morning) {
           row.last_greeting_date = localDate(local)
           row.last_daily_at = now
         }
         const end = wallTime(local, 0, window.end, policy.timeZone) ?? at + (window.end - localMinute(local)) * minute
-        nextAt = nextCheck(result.retryAt ?? end, policy, row).at
+        nextAt = nextCheck(dispatched.retryAt ?? end, policy, row).at
       }
-      this.db.prepare('UPDATE assistant_greetings SET last_greeting_date=?,last_daily_at=?,next_daily_at=? WHERE member_id=?')
-        .run(row.last_greeting_date, row.last_daily_at, iso(nextAt), row.member_id)
-      return true
+      this.db.prepare('UPDATE assistant_greetings SET last_greeting_date=?,last_daily_at=?,next_daily_at=?,last_morning_attempt_at=? WHERE member_id=?')
+        .run(row.last_greeting_date, row.last_daily_at, iso(nextAt), request?.claimedAt ?? row.last_morning_attempt_at, row.member_id)
+      return request ?? true
     })
+    if (typeof result === 'boolean') return result
+    const text = await this.composeMorning(result)
+    if (text) await waitForWorkerDatabase(() => transaction(this.db, () => this.finishMorning(result, text, Math.max(at, this.clock()))))
+    return true
   }
 
-  private dispatch(row: GreetingState, policy: Policy, at: number, isMorning: boolean): { delivered?: boolean; retryAt?: number } {
+  private target(row: GreetingState): GreetingTarget | undefined {
     const target = this.db.prepare("SELECT conversation_id,json_extract(document,'$.senderContactId') assistant_id FROM chat_messages WHERE id=?")
       .get(row.welcome_message_id)
-    if (!target) return {}
+    if (!target) return
     const assistantId = String(target.assistant_id)
     const chat = new ChatService(serviceFor(this.db, row.member_id, this.config).c, this.config)
-    let conversation
     try {
-      conversation = privateConversation(chat, String(target.conversation_id), assistantId)
+      const conversation = privateConversation(chat, String(target.conversation_id), assistantId)
+      const assistant = chat.contact(assistantId)
+      if (assistant.identity.kind === 'personal_agent' && assistant.identity.ownerMemberId === row.member_id) return { chat, conversation, assistant }
     } catch (error) {
       if (!(error instanceof ApiError)) throw error
-      return {}
     }
+  }
+
+  private dispatch({ chat, conversation, assistant }: GreetingTarget, row: GreetingState, policy: Policy, at: number, isMorning: boolean, text?: string): Dispatch {
+    const assistantId = assistant.id
 
     const local = parts(at, policy.timeZone)
     const date = localDate(local)
@@ -283,9 +320,72 @@ export class AssistantGreetingWorker {
       }
       if (!isMorning) return { retryAt: at + hour }
     }
-    const day = Date.parse(date) / (24 * hour)
-    const message = sendGreeting(chat, conversation.id, assistantId, morningGreetings[day % morningGreetings.length]!)
-    record.run(row.member_id, null, date, iso(at), null, message.id)
-    return { delivered: true }
+    if (text) {
+      const recent = this.db.prepare(`SELECT json_extract(m.document,'$.text') text FROM assistant_proactive_deliveries d
+        JOIN chat_messages m ON m.id=d.message_id WHERE d.member_id=? AND d.context_key IS NULL
+        ORDER BY d.recorded_at DESC LIMIT 7`).all(row.member_id)
+      if (recent.some(message => typeof message.text === 'string' && greetingKey(message.text) === greetingKey(text))) return {}
+      const message = sendGreeting(chat, conversation.id, assistantId, text)
+      record.run(row.member_id, null, date, iso(at), null, message.id)
+      return { delivered: true }
+    }
+    const lastAttemptAt = row.last_morning_attempt_at && Date.parse(row.last_morning_attempt_at)
+    // Account settings may reschedule this window while the model is still running.
+    if (lastAttemptAt && (at - lastAttemptAt < 20 * hour || localDate(parts(lastAttemptAt, policy.timeZone)) === date)) return {}
+    const runtime = personalModelRuntime(this.db, chat.c.actor, this.config)
+    if (!runtime.enabled || runtime.source !== 'personal') return {}
+    let apiKey: string
+    try {
+      apiKey = personalModelKey(this.db, chat.c.actor, this.config)
+    } catch (error) {
+      if (error instanceof ApiError) return {}
+      throw error
+    }
+    return { request: {
+      memberId: row.member_id, claimedAt: iso(at), policyVersion: policy.settings.version, timeZone: policy.timeZone,
+      assistantId, profileVersion: assistant.profile.version, modelFingerprint: runtime.fingerprint, apiKey,
+      input: { provider: runtime.provider, model: runtime.model, maxTokens: 140, timeoutMs: this.modelTimeoutMs,
+        ...(runtime.provider === 'deepseek' ? { reasoningEffort: 'off' as const } : {}), system: morningSystem,
+        prompt: JSON.stringify({ roleStyle: modelAgentProfile(assistant).personality, dayOfWeek: weekday.format(Date.parse(date)) }),
+      },
+    } }
+  }
+
+  private async composeMorning(request: MorningRequest) {
+    const controller = new AbortController()
+    const signal = controller.signal
+    const timer = setTimeout(() => controller.abort(), this.modelTimeoutMs)
+    try {
+      const deadline = new Promise<undefined>(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }))
+      const result = await Promise.race([this.call(request.input, signal, { apiKey: request.apiKey }), deadline])
+      const text = result?.text.trim()
+      if (result?.failure || !text || Array.from(text).length > 110 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text) || !safeRelationshipText(text)) return
+      const content = greetingKey(text).replace(morningSalutation, '').replace(genericInvitation, '')
+      if (content.length < 5 || genericWish.test(content) || genericEnglishWish.test(content) || /^(?:新的一天|美好的一天)开始(?:了|啦)$/u.test(content)) return
+      return text
+    } catch { /* The next scheduled morning gets a fresh attempt. */ }
+    finally { clearTimeout(timer); controller.abort() }
+  }
+
+  private finishMorning(request: MorningRequest, text: string, at: number) {
+    const row = this.db.prepare(`SELECT g.* FROM assistant_greetings g JOIN auth_accounts a ON a.member_id=g.member_id AND a.disabled=0
+      WHERE g.member_id=? AND g.last_morning_attempt_at=?`).get(request.memberId, request.claimedAt) as GreetingState | undefined
+    if (!row) return
+    const policy = policyFor(this.db, row.member_id, row.device_time_zone)
+    const check = nextCheck(at, policy, row)
+    if (policy.settings.mode === 'off' || policy.settings.version !== request.policyVersion || policy.timeZone !== request.timeZone ||
+        check.at !== at || check.window !== morning) return
+    const target = this.target(row)
+    if (!target || target.assistant.id !== request.assistantId || target.assistant.profile.version !== request.profileVersion) return
+    const runtime = personalModelRuntime(this.db, target.chat.c.actor, this.config)
+    if (!runtime.enabled || runtime.source !== 'personal' || runtime.fingerprint !== request.modelFingerprint) return
+    const date = localDate(parts(at, policy.timeZone))
+    if (date !== localDate(parts(Date.parse(request.claimedAt), policy.timeZone))) return
+    if (!this.dispatch(target, row, policy, at, true, text).delivered) return
+    row.last_greeting_date = date
+    row.last_daily_at = iso(at)
+    const nextAt = nextCheck(at, policy, row).at
+    this.db.prepare('UPDATE assistant_greetings SET last_greeting_date=?,last_daily_at=?,next_daily_at=? WHERE member_id=?')
+      .run(date, row.last_daily_at, iso(nextAt), row.member_id)
   }
 }

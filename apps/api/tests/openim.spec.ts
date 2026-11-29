@@ -15,6 +15,7 @@ import { OpenImBridge } from '../src/openim-bridge.js'
 import { OpenImWorker } from '../src/openim-worker.js'
 import { AssistantGreetingWorker } from '../src/assistant-greetings.js'
 import { ChatWorker } from '../src/chat-worker.js'
+import type { ModelCall } from '../src/execution-worker.js'
 import { TopicCuratorWorker } from '../src/topic-curator-worker.js'
 import { PersonalFollowupWorker } from '../src/personal-followups.js'
 import { backup,restore } from '../src/recovery.js'
@@ -22,6 +23,11 @@ import { backup,restore } from '../src/recovery.js'
 const cleanup:(()=>unknown|Promise<unknown>)[]=[]
 afterEach(async()=>{for(const fn of cleanup.splice(0).reverse())await fn()})
 const context={selectedText:null,artifactRefs:[]}
+const greetingText = '早呀，给第一口热茶留点时间，别急着从第一件事开始。'
+const anotherGreeting = '早呀，今天可以从一首歌开始，放一首听了会想跟着哼的。'
+const greetingResult = (text: string) => ({ text, failure: null, inputTokens: 1, outputTokens: 1, elapsedMs: 1 })
+const composeGreeting = (text = greetingText) => vi.fn<ModelCall>(async () => greetingResult(text))
+const syntheticModel = { name: '合成早安模型', provider: 'deepseek', model: 'deepseek-flash', enabled: true, apiKey: 'synthetic-greeting-model-key' }
 
 async function setup(configured=true){
   const dir=mkdtempSync(join(tmpdir(),'rap-im-'));cleanup.push(()=>rmSync(dir,{recursive:true,force:true}))
@@ -176,8 +182,10 @@ describe('OpenIM bridge with explicit synthetic management adapter, not live ser
     const session=(await s.request('imSession',{platformID:5},{},0,undefined,{'x-acceptcat-time-zone':'America/Los_Angeles'})).value.data
     expect(session.status).toBe('available')
     const id=session.coordinator.researchConversationId
+    expect((await s.request('createPersonalModel', syntheticModel)).status).toBe(201)
     const imWorker=new OpenImWorker(s.db,s.config,s.client)
-    const offline=new AssistantGreetingWorker(s.db,s.config)
+    const compose = composeGreeting()
+    const offline=new AssistantGreetingWorker(s.db,s.config,compose)
     expect(await imWorker.tick()).toBe(true)
     expect((await s.request('logout',{})).status).toBe(200)
     expect(await imWorker.tick()).toBe(true)
@@ -189,14 +197,20 @@ describe('OpenIM bridge with explicit synthetic management adapter, not live ser
     s.db.exec("CREATE TEMP TRIGGER fail_greeting_schedule BEFORE UPDATE ON assistant_greetings BEGIN SELECT RAISE(ABORT,'synthetic schedule write fault'); END")
     await expect(offline.tick()).rejects.toThrow('synthetic schedule write fault')
     expect(received()).toHaveLength(1)
+    expect(compose).not.toHaveBeenCalled()
     expect(s.db.prepare('SELECT count(*) n FROM im_message_outbox').get()!.n).toBe(1)
     s.db.exec('DROP TRIGGER fail_greeting_schedule')
     const reopened=openDatabase(s.config.databasePath)
     cleanup.push(()=>reopened.close())
-    expect(await Promise.all([offline.tick(),new AssistantGreetingWorker(reopened,s.config).tick()])).toEqual([true,false])
+    expect(await Promise.all([offline.tick(),new AssistantGreetingWorker(reopened,s.config,compose).tick()])).toEqual([true,false])
+    expect(compose).toHaveBeenCalledTimes(1)
+    const [input, , credential] = compose.mock.calls[0]!
+    expect(input).toMatchObject({ provider: 'deepseek', model: 'deepseek-flash', maxTokens: 140 })
+    expect(JSON.parse(input.prompt)).toEqual({ dayOfWeek: '星期日', roleStyle: expect.stringContaining('高年级女研究生') })
+    expect(credential.apiKey).toBe(syntheticModel.apiKey)
     expect(received()).toHaveLength(2)
     const greeting=JSON.parse(String(received()[1]!.document))
-    expect(greeting).toMatchObject({origin:'service',senderContactId:s.agent('member_A').id,text:expect.stringMatching(/^早上好/),turnId:null,sequence:2})
+    expect(greeting).toMatchObject({origin:'service',senderContactId:s.agent('member_A').id,text:greetingText,turnId:null,sequence:2})
     expect(await imWorker.tick()).toBe(true)
     expect(s.sent).toHaveLength(2)
     expect(s.sent[1]).toMatchObject({sendID:session.coordinator.peerUserID,recvID:session.user.userID,isOnlineOnly:false,sessionType:1})
@@ -214,11 +228,13 @@ describe('OpenIM bridge with explicit synthetic management adapter, not live ser
     cleanup.push(() => vi.useRealTimers())
     vi.setSystemTime(new Date('2026-11-11T16:00:00Z'))
     const s = await setup()
+    expect((await s.request('createPersonalModel', syntheticModel)).status).toBe(201)
     const session = await s.request('imSession', { platformID: 5 }, {}, 0, undefined, { 'x-acceptcat-time-zone': 'Europe/Paris' })
     const id = session.value.data.coordinator.researchConversationId
     const messageCount = () => s.db.prepare('SELECT count(*) n FROM chat_messages WHERE conversation_id=?').get(id)!.n
     const next = () => s.db.prepare('SELECT next_daily_at FROM assistant_greetings WHERE member_id=?').get('member_A')!.next_daily_at
-    const worker = new AssistantGreetingWorker(s.db, s.config)
+    const compose = composeGreeting(anotherGreeting).mockResolvedValueOnce(greetingResult(greetingText))
+    const worker = new AssistantGreetingWorker(s.db, s.config, compose)
     expect((await s.request('assistantProactiveSettings')).value).toEqual({ data: { mode: 'contextual', learnFromChat: true, version: 1 } })
     expect((await s.request('updatePersonalMemorySettings', {
       expectedVersion: 1, timeZone: 'UTC', quietHours: { start: '22:00', end: '10:15' }, candidateLearning: false,
@@ -253,6 +269,66 @@ describe('OpenIM bridge with explicit synthetic management adapter, not live ser
     expect(s.db.prepare('SELECT status FROM im_message_outbox WHERE message_id=?').get(pendingGreeting)?.status).toBe('denied')
     expect(await worker.tick()).toBe(true)
     expect(messageCount()).toBe(3)
+    expect(compose).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps morning-only input private and skips boilerplate, repeated greetings and provider errors', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    cleanup.push(() => vi.useRealTimers())
+    vi.setSystemTime(new Date('2026-11-11T16:00:00Z'))
+    const s = await setup()
+    const session = await s.request('imSession', { platformID: 5 }, {}, 0, undefined, { 'x-acceptcat-time-zone': 'UTC' })
+    const id = session.value.data.coordinator.researchConversationId
+    expect((await s.request('createPersonalModel', syntheticModel)).status).toBe(201)
+    expect((await s.request('updateAssistantProactiveSettings', { mode: 'greeting', expectedVersion: 1 })).status).toBe(200)
+    expect((await s.request('sendChatMessage', { text: '私下聊的合成实验名称，供隔离测试。' }, { id })).status).toBe(201)
+    const accountWithoutModel = await s.request('imSession', { platformID: 5 }, {}, 1, undefined, { 'x-acceptcat-time-zone': 'UTC' })
+    expect(accountWithoutModel.status).toBe(200)
+    const compose = composeGreeting(anotherGreeting)
+      .mockResolvedValueOnce(greetingResult('早上好。'))
+      .mockResolvedValueOnce(greetingResult('早上好！祝你今天研究顺利。手头有什么想法，随时和我聊聊。'))
+      .mockResolvedValueOnce(greetingResult(greetingText))
+      .mockResolvedValueOnce(greetingResult(greetingText.replace('。', '！')))
+      .mockResolvedValueOnce({ ...greetingResult(anotherGreeting), failure: 'MODEL_UNAVAILABLE' })
+    const worker = new AssistantGreetingWorker(s.db, s.config, compose)
+    const deliveries = () => s.db.prepare(`SELECT d.member_id,json_extract(m.document,'$.text') text FROM assistant_proactive_deliveries d
+      JOIN chat_messages m ON m.id=d.message_id ORDER BY m.sequence`).all()
+    for (let day = 12; day <= 17; day++) {
+      vi.setSystemTime(new Date(`2026-11-${day}T09:00:00Z`))
+      expect(await worker.tick()).toBe(true)
+      expect(await worker.tick()).toBe(true) // No personal model for the other account.
+      expect(await worker.tick()).toBe(false)
+      expect(compose).toHaveBeenCalledTimes(day - 11)
+      const [input, , credential] = compose.mock.calls[day - 12]!
+      expect(Object.keys(JSON.parse(input.prompt)).sort()).toEqual(['dayOfWeek', 'roleStyle'])
+      expect(credential.apiKey).toBe(syntheticModel.apiKey)
+    }
+    expect(deliveries()).toEqual([{ member_id: 'member_A', text: greetingText }, { member_id: 'member_A', text: anotherGreeting }])
+  })
+
+  it('does not send an in-flight morning draft after policy changes or buy a second draft on the same day', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    cleanup.push(() => vi.useRealTimers())
+    vi.setSystemTime(new Date('2026-11-11T16:00:00Z'))
+    const s = await setup()
+    const session = await s.request('imSession', { platformID: 5 }, {}, 0, undefined, { 'x-acceptcat-time-zone': 'UTC' })
+    expect(session.status).toBe(200)
+    expect((await s.request('createPersonalModel', syntheticModel)).status).toBe(201)
+    vi.setSystemTime(new Date('2026-11-12T09:00:00Z'))
+    await s.login(0)
+    let finish!: (result: ReturnType<typeof greetingResult>) => void
+    const compose = vi.fn<ModelCall>(() => new Promise(resolve => { finish = resolve }))
+    const flight = new AssistantGreetingWorker(s.db, s.config, compose).tick()
+    expect(compose).toHaveBeenCalledTimes(1)
+    expect((await s.request('updateAssistantProactiveSettings', { mode: 'off', expectedVersion: 1 })).status).toBe(200)
+    expect((await s.request('updateAssistantProactiveSettings', { mode: 'greeting', expectedVersion: 2 })).status).toBe(200)
+    const reopened = openDatabase(s.config.databasePath)
+    cleanup.push(() => reopened.close())
+    expect(await new AssistantGreetingWorker(reopened, s.config, compose).tick()).toBe(true)
+    expect(compose).toHaveBeenCalledTimes(1)
+    finish(greetingResult(greetingText))
+    expect(await flight).toBe(true)
+    expect(s.db.prepare('SELECT * FROM assistant_proactive_deliveries').all()).toEqual([])
   })
 
   it.each([
@@ -265,7 +341,8 @@ describe('OpenIM bridge with explicit synthetic management adapter, not live ser
     const s = await setup()
     const session = await s.request('imSession', { platformID: 5 }, {}, 0, undefined, { 'x-acceptcat-time-zone': 'UTC' })
     const id = session.value.data.coordinator.researchConversationId
-    const worker = new AssistantGreetingWorker(s.db, s.config)
+    const compose = composeGreeting()
+    const worker = new AssistantGreetingWorker(s.db, s.config, compose)
     if (window === 'same afternoon') {
       vi.setSystemTime(new Date('2026-11-12T09:00:00Z'))
       expect(await worker.tick()).toBe(true)
@@ -305,6 +382,7 @@ describe('OpenIM bridge with explicit synthetic management adapter, not live ser
     const reopened = openDatabase(s.config.databasePath)
     cleanup.push(() => reopened.close())
     expect(await Promise.all([worker.tick(), new AssistantGreetingWorker(reopened, s.config).tick()])).toEqual([true, false])
+    expect(compose).not.toHaveBeenCalled()
     const contextual = () => s.db.prepare('SELECT * FROM assistant_proactive_deliveries WHERE context_key IS NOT NULL').all()
     const logged = contextual()
     expect(logged).toMatchObject([{ member_id: 'member_A', local_date: '2026-11-12', source_message_id: sourceId }])
@@ -367,7 +445,7 @@ describe('OpenIM bridge with explicit synthetic management adapter, not live ser
       expect((await s.request('sendChatMessage', { text: '组会取消了，组会用的对照图也不需要了。' }, { id })).status).toBe(201)
     }
     vi.setSystemTime(new Date('2026-11-12T09:00:00Z'))
-    const worker = new AssistantGreetingWorker(s.db, s.config)
+    const worker = new AssistantGreetingWorker(s.db, s.config, composeGreeting())
     expect(await worker.tick()).toBe(true)
     expect(s.db.prepare('SELECT * FROM assistant_proactive_deliveries').all()).toMatchObject([{ context_key: null }])
     vi.setSystemTime(new Date('2026-11-12T14:00:00Z'))
@@ -797,7 +875,7 @@ describe('OpenIM bridge with explicit synthetic management adapter, not live ser
     const names=['001-foundation.sql','002-collaboration.sql','003-invitation-decisions.sql','004-discovery.sql','005-coordination.sql','006-execution.sql','007-authorized-reuse.sql','008-pilot-operations.sql','009-invite-registration.sql','010-lab-invite-management.sql','011-lab-ai-settings.sql','012-research-chat.sql','013-chat-viewer-state.sql','014-agent-contacts.sql']
     for(const [index,name] of names.entries()){const sql=readFileSync(new URL(`../migrations/${name}`,import.meta.url),'utf8');db.exec(sql);db.prepare('INSERT INTO schema_migrations VALUES (?,?,?)').run(index+1,createHash('sha256').update(sql).digest('hex'),'2026-01-01T00:00:00Z')}
     seed(db,'test');db.prepare("INSERT INTO chat_conversations VALUES ('old','lab_synthetic','member_A','personal','old_scope','{}')").run();db.prepare("INSERT INTO chat_messages VALUES ('old_message','old',1,'{}')").run()
-    migrate(db);migrate(db);checkDatabase(db);expect(db.prepare('SELECT count(*) n FROM schema_migrations').get()!.n).toBe(48)
+    migrate(db);migrate(db);checkDatabase(db);expect(db.prepare('SELECT count(*) n FROM schema_migrations').get()!.n).toBe(49)
     expect(db.prepare('SELECT count(*) n FROM chat_messages').get()!.n).toBe(1);expect(db.prepare('SELECT count(*) n FROM im_message_outbox').get()!.n).toBe(0)
   })
 })

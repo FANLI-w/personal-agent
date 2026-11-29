@@ -24208,7 +24208,7 @@
     "/api/v1/me/assistant-proactive-settings": {
       "get": {
         "operationId": "assistantProactiveSettings",
-        "description": "Current account proactive message and conversation learning policy. Accounts without saved settings default to contextual mode with conversation learning enabled and a short morning fallback.",
+        "description": "Current account proactive message and conversation learning policy. Accounts without saved settings default to contextual mode with conversation learning enabled. Without a current contextual draft, a morning greeting may be composed using the personal model and assistant persona. Empty or repetitive greetings are skipped.",
         "x-stage": "CHAT1",
         "x-implemented": true,
         "security": [
