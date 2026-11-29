@@ -188,8 +188,8 @@ it('upgrades a populated 034 copy twice: retires group agents, preserves message
   migrate(db);migrate(db);checkDatabase(db)
   expect(db.prepare('PRAGMA foreign_keys').get()!.foreign_keys).toBe(1);expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   expect(db.prepare('SELECT count(*) n FROM schema_migrations').get()!.n).toBe(48)
-  expect(Number(db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table'").get()!.n)).toBe(count+23)
-  for (const table of ['personal_research_directions', 'lab_research_directions', 'assistant_literature_batches']) {
+  expect(Number(db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table'").get()!.n)).toBe(count+24)
+  for (const table of ['personal_research_directions', 'lab_research_directions', 'assistant_literature_batches', 'assistant_outreach_drafts']) {
     expect(db.prepare(`SELECT count(*) n FROM ${table}`).get()!.n).toBe(0)
   }
   expect(db.prepare("SELECT lab_id,document FROM chat_conversations WHERE id='old_group'").get()).toMatchObject({lab_id:null})

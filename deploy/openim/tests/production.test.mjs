@@ -54,7 +54,7 @@ test('production preparation refuses existing/synthetic data and preserves indep
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('real production CLI and HTTP: explicit 046 migration, private bootstrap, one-use manager, Origin/CSRF, restart and IM unavailable', async () => {
+test('real production CLI and HTTP: explicit 048 migration, private bootstrap, one-use manager, Origin/CSRF, restart and IM unavailable', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rap-im-production-cli-'));
   let child;
   try {

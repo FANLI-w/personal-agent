@@ -246,7 +246,7 @@ export class ChatWorker {
           if(ref.kind==='deliverable')return {...ref,data:s.c.deliverable(ref.ref.id)}
           return {...ref,data:s.c.assignment(ref.ref.id).model}
         })
-        const profile=modelAgentProfile(agentContext.agent,true)
+        const profile=modelAgentProfile(agentContext.agent,!allowed.expandedRoleProfile)
         const serialize=()=>JSON.stringify({currentRequest:current,requestedAgent:{id:agentContext.agent.id,displayName:agentContext.agent.displayName,profile:Object.fromEntries(Object.entries(profile).filter(([key,value])=>key!=='version'&&value!==''))},...(personal.records.length?{personalMemories:personal.records}:{}),...(personal.omitted?{personalMemoriesOmitted:true}:{}),...(agentContext.memories.length?{memories:agentContext.memories}:{}),...(context.length?{context}:{}),projectEntrySources:projectSources})
         admitProjectEntrySources(full,projectSources,()=>input.budget.maxTokens-chatInputTokenBound(system,serialize())>=1024)
         prompt=serialize();input.agentContextFingerprint=agentContext.fingerprint
@@ -435,7 +435,11 @@ export class ChatWorker {
         const expanded=JSON.parse(prompt)
         expanded.requestedAgent.profile.personality=detailedPersona
         const expandedPrompt=JSON.stringify(expanded)
-        if(input.budget.maxTokens-chatInputTokenBound(system,expandedPrompt)>=4096)prompt=expandedPrompt
+        if(input.budget.maxTokens-chatInputTokenBound(system,expandedPrompt)>=4096){
+          prompt=expandedPrompt
+          // Recovery reconstructs the same projection under the profile fence.
+          if(input.projectEntryInventory)input.projectEntryInventory.expandedRoleProfile=true
+        }
       }
       const inputTokenBound=chatInputTokenBound(system,prompt),remainingOutput=input.budget.maxTokens-inputTokenBound
       const admitted=prompt.length <= (input.skill?256000:100000) && remainingOutput>=(input.intakeOutputLimitRecovery?1024:64)
