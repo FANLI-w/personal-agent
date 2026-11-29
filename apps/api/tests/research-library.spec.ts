@@ -11,6 +11,8 @@ import { createServer } from '../src/server.js'
 import { syntheticPdf } from '../src/agent-file-smoke.js'
 import { AssistantGreetingWorker, authorizeProactiveDelivery, welcomeAssistantOwner } from '../src/assistant-greetings.js'
 import { nextResearchContinuation } from '../src/assistant-research-continuation.js'
+import { AndroidPushWorker } from '../src/android-push-worker.js'
+import type { AndroidPushSend } from '../src/android-push-provider.js'
 import { ChatService } from '../src/chat.js'
 import { serviceFor, type ModelCall } from '../src/execution-worker.js'
 import { backup, restore } from '../src/recovery.js'
@@ -23,7 +25,8 @@ async function setup(){
   const dir=mkdtempSync(join(tmpdir(),'research-library-'));cleanup.push(()=>rmSync(dir,{recursive:true,force:true}))
   const credential=join(dir,'fixture-model.key')
   writeFileSync(credential,randomBytes(32).toString('hex'),{mode:0o600})
-  const config=readConfig({NODE_ENV:'test',DATABASE_PATH:join(dir,'db.sqlite'),BLOB_ROOT:join(dir,'blobs'),APP_ORIGIN:'http://127.0.0.1:4497',LAB_CREDENTIAL_KEY_FILE:credential})
+  const config=readConfig({NODE_ENV:'test',DATABASE_PATH:join(dir,'db.sqlite'),BLOB_ROOT:join(dir,'blobs'),APP_ORIGIN:'http://127.0.0.1:4497',B3_AI_ENABLED:'1',LAB_CREDENTIAL_KEY_FILE:credential,
+    ANDROID_FCM_CREDENTIALS_FILE:join(dir,'synthetic-fcm.json')})
   mkdirSync(config.blobRoot)
   const db=openDatabase(config.databasePath,true);cleanup.push(()=>db.close());migrate(db);seed(db,'test')
   const accounts=['A','B','C'].map(letter=>({memberId:`member_${letter}`,username:`library_${letter}`,password:randomBytes(24).toString('hex')}))
@@ -64,6 +67,7 @@ describe('literature continuation from real library imports', () => {
       const subject='相位对照第二张图'
       const original=`${subject}（phase contrast microscopy）先别上组会，因为样本量才 4 例。`
       const source=await s.ok('sendChatMessage',{text:original},{id})
+      const turnCount=s.db.prepare('SELECT count(*) count FROM chat_turns').get()!.count
       const decisionId=randomUUID()
       s.db.prepare(`INSERT INTO assistant_relationship_memories
         (id,owner_id,assistant_id,conversation_id,message_id,kind,subject,text,status,proactive,version,created_at,updated_at,expires_at)
@@ -82,6 +86,9 @@ describe('literature continuation from real library imports', () => {
       const next=()=>nextResearchContinuation(chat,chat.conversation(id),assistantId,1,Date.now())
       expect(next()).toBeUndefined()
       await s.ok('bindAgentResearchCollections',{expectedVersion:1,collectionIds:[collection.id]},{id:assistantId})
+      if(outcome==='unbind before transport') await s.ok('bindAndroidPushDevice',{
+        installationId:randomUUID(),generation:1,registrationToken:`synthetic:${randomUUID()}`,provider:'fcm',
+      })
       expect(next()).toMatchObject({evidence:{kind:'library',quote:paperTitle},source_message_id:source.message.id})
       let finish!: (result: Awaited<ReturnType<ModelCall>>) => void
       const call=vi.fn<ModelCall>(()=>new Promise(resolve=>{finish=resolve}))
@@ -95,6 +102,7 @@ describe('literature continuation from real library imports', () => {
       if(outcome==='close during composition') await s.ok('sendChatMessage',{text:`${subject}这件事已经处理完了，不用再跟进。`},{id})
       finish({text:`还记得${subject}因为样本量暂缓吗？新题录提到 Stratified Sampling，值得顺着这个思路再看一下吗？`,failure:null,inputTokens:1,outputTokens:1,elapsedMs:1})
       expect(await pending).toBe(true)
+      expect(s.db.prepare('SELECT count(*) count FROM chat_turns').get()!.count).toBe(turnCount)
       const deliveries=s.db.prepare("SELECT message_id FROM assistant_proactive_deliveries WHERE context_key LIKE 'research-decision:%'").all()
       if(outcome==='withdraw during composition'||outcome==='close during composition') {
         expect(deliveries).toHaveLength(0)
@@ -107,8 +115,17 @@ describe('literature continuation from real library imports', () => {
       expect(()=>authorizeProactiveDelivery(chat,message)).not.toThrow()
       expect(next()).toBeUndefined() // A newly imported unrelated paper cannot replace the already considered one.
       if(outcome==='unbind before transport') {
+        let allowSend!: (send:AndroidPushSend)=>void
+        const authorize=vi.fn(()=>new Promise<AndroidPushSend>(resolve=>{allowSend=resolve}))
+        const send=vi.fn<AndroidPushSend>(async()=>({outcome:'accepted'}))
+        const push = new AndroidPushWorker(s.db,s.config,{fcm:{authorize}}).tick()
+        expect(authorize).toHaveBeenCalledOnce()
         await s.ok('bindAgentResearchCollections',{expectedVersion:2,collectionIds:[]},{id:assistantId})
         expect(()=>authorizeProactiveDelivery(chat,message)).toThrow('FORBIDDEN')
+        allowSend(send)
+        expect(await push).toBe(true)
+        expect(send).not.toHaveBeenCalled()
+        expect(s.db.prepare('SELECT status FROM android_assistant_push_jobs WHERE message_id=?').get(message.id)?.status).toBe('discarded')
       }
     })
 })

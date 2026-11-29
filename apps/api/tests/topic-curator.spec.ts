@@ -267,6 +267,7 @@ it('recalls the attributable reason weeks later after unrelated messages fill th
   await curateDecision(f, '第一张图', '第一张图先别上组会，样本量不够。', '导师说第一张图先别上组会，样本量不够。')
   await curateDecision(f, '第三张图', '第三张图先别上组会，样本量也不够。', '第三张图先别上组会。')
   await curateDecision(f, '第四张图', '第四张图先别上组会，样本量也不够。', '如果第四张图先别上组会，样本量也不够。')
+  await curateDecision(f, '第五张图', '第五张图可能先不带去，样本量也不够。')
   expect(f.call('assistantRelationshipMemories').data).toHaveLength(2)
 
   for (let n = 0; n < 85; n++) f.message(`无关记录 ${n}：${'公开词典举例，不涉及任何科研内容。'.repeat(12)}`, 'human')

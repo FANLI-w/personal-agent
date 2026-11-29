@@ -224,6 +224,7 @@ const presentationDecision = /组会|汇报|展示|演讲|\b(?:presentation|talk
 const pendingCompletion = /还没|尚未|并未|并非|不是|等.{0,12}(?:完成|解决|讲完|做完|汇报完)|没(?:有)?(?:全部|完全|彻底)?(?:做完|完成|处理完|解决|结束|搞定|讲完|汇报完)|(?:只|仅).{0,8}(?:完成|解决|做完|讲完|汇报完)|还(?:差|要|需要|得)|\b(?:not|partially|almost|only|should|said)\b/i
 const substep = /(?:(?:第|前)[一二两三四五六七八九十\d]+(?:轮|步|阶段)|部分|若干|初步|前置|前期)|\b(?:step|stage|phase|some|pilot)\b/i
 const decision = /决定|就按|就用|采用|改为|改成|改用|选用|不再使用|暂不|先(?:别|不|用|做|选|搁|停|保留|暂停|去掉)|\b(?:decided?|settled on|agreed to|will (?:use|keep|drop|hold|defer|omit|exclude)|(?:won['’]t|will not) (?:use|include|show)|(?:leave|keep|hold) .{1,40} (?:out|off|back))\b/i
+const tentativeDecision = /(?:要不要|能否|建议|不妨|可能|也许|或许|打算|计划|考虑(?!到)).{0,20}(?:先|暂不|采用|改用|改成|选用)|\b(?:might|maybe|could|consider(?:ing)?|propos(?:e|ed|ing))\b/i
 const reasonConnector = /(?:因为|由于|考虑到|鉴于|原因是|原因在于|为(?:了)?避免|\b(?:because(?: of)?|due to|given that|so that|the reason is)\b)\s*([^。！？!?\n]{2,})/i
 const impliedReason = /^(?=.{3,})(?:.{0,50}(?:(?:样本量|对照数|重复数|数据量|标注量).{0,10}(?:太|偏|不足|不够|才|仅|只有|太少|较少)|(?:变异|误差|偏差|噪声|风险).{0,10}(?:太|偏|过高|过大)|(?:缺少|缺乏|尚无|不足以|不具备).{2,}|\b(?:the )?(?:sample size|n|data|variance|error|noise)\b.{0,20}\b(?:too|only|insufficient|small|low|high)\b))/i
 const explicitFollowup = /(?:下次|之后|回头|过几天|改天).{0,24}(?:聊|讨论|再看|复盘|跟进|接着)|(?:提醒我|到时候问我)|\b(?:follow up|check (?:in|back)|ask me|revisit)\b.{0,40}\b(?:later|tomorrow|next)\b/i
@@ -242,7 +243,7 @@ function durableFact(source: string, quote: string) {
 function groundedDecision(quote: string, subject: string) {
   const clauses = quote.split(/[，,。；;:\n]/).map(value => value.trim()).filter(Boolean)
   const explicitReason = reasonConnector.test(quote)
-  return clauses.some((clause, index) => key(clause).includes(key(subject)) && decision.test(clause) &&
+  return clauses.some((clause, index) => key(clause).includes(key(subject)) && decision.test(clause) && !tentativeDecision.test(clause) &&
     (explicitReason || clauses.slice(index + 1).some(next => impliedReason.test(next))))
 }
 
