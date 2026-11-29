@@ -72,4 +72,20 @@ describe('canonical role documents used by server and desktop', () => {
       expect(resolveRoleProfile(edited, fallback, agentRoles, legacyRoleProfiles)).toEqual(edited)
     }
   })
+  it('uses the same graduate researcher identity on a narrower budget and keeps authored edits', () => {
+    const role = agentRoles.find(role => role.id === roleDefaults.coordinator)!
+    const compact = role.compactProfile!
+    expect(compact.personality).toContain('经验丰富的高年级女研究生')
+    expect(role.profile.personality).toContain('组会讲完了，老师让我补对照')
+    expect(role.profile.personality.startsWith(compact.personality + '\n\n')).toBe(true)
+    expect(Buffer.byteLength(JSON.stringify(compact))).toBeLessThanOrEqual(500)
+    const previous = legacyRoleProfiles.find(item => item.id === role.id && item.profile.personality.includes('温和坦诚'))!.profile
+    const compactRole = (profile: typeof previous) => resolveRoleProfile(profile, compact, agentRoles, legacyRoleProfiles, true)
+    expect(compactRole(previous)).toEqual(compact)
+    expect(compactRole(role.profile)).toEqual(compact)
+    for (const key of ['displayName', 'introduction', 'personality', 'capabilityDescription'] as const) {
+      const edited = { ...previous, [key]: '本人改过的内容' }
+      expect(compactRole(edited)).toEqual(edited)
+    }
+  })
 })

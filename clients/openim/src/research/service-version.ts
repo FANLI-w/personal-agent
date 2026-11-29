@@ -21,6 +21,11 @@ export function supportsCompanionMemory() {
   const [major, minor] = version.split(".").map(Number);
   return major === 0 && minor >= 54;
 }
+export function supportsCompanionPersonalFacts() {
+  if (!version) return false;
+  const [major, minor] = version.split(".").map(Number);
+  return major === 0 && minor >= 56;
+}
 export function supportsClosedTopicResume() {
   if (!version) return false;
   const [major, minor] = version.split(".").map(Number);

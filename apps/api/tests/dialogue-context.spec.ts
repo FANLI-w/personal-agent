@@ -11,6 +11,7 @@ import {ChatWorker} from '../src/chat-worker.js'
 import {ChatService} from '../src/chat.js'
 import {serviceFor,type ModelCall,type ModelResult} from '../src/execution-worker.js'
 import {chatInputTokenBound} from '../src/chat-model-input.js'
+import {defaultAgentRole} from '../src/agent-roles.js'
 
 const clean:(()=>unknown|Promise<unknown>)[]=[]
 afterEach(async()=>{for(const f of clean.splice(0).reverse())await f()})
@@ -157,7 +158,11 @@ describe('layered dialogue context: actual HTTP/durable SQLite, synthetic provid
 
  it('accepts the formerly oversized current batch losslessly, keeps external consent scope, and does not raise an existing queued budget',async()=>{
   const s=await setup(),first=await s.send('甲'.repeat(1800),undefined,0,true);await s.send('乙'.repeat(1800),undefined,0,true)
-  await s.tick(async input=>{expect(input.prompt).toContain('甲'.repeat(1800));expect(input.prompt).toContain('乙'.repeat(1800));return model('完整收到两条输入。')})
+  await s.tick(async input=>{
+   expect(input.prompt).toContain('甲'.repeat(1800));expect(input.prompt).toContain('乙'.repeat(1800))
+   expect(JSON.parse(input.prompt).requestedAgent.profile.personality).toBe(defaultAgentRole('coordinator').compactProfile!.personality)
+   return model('完整收到两条输入。')
+  })
   expect((await s.turn(first.turn.id)).status).toBe('succeeded')
   const old=await s.send('旧的有限预算',undefined,0,true),raw=s.db.prepare('SELECT request_json FROM chat_turns WHERE id=?').get(old.turn.id)!,request=JSON.parse(String(raw.request_json));request.budget={maxTokens:4000,maxSeconds:90};s.db.prepare('UPDATE chat_turns SET request_json=? WHERE id=?').run(JSON.stringify(request),old.turn.id)
   const supplement=await s.send('补充本次内容',undefined,0,true);expect(s.input(supplement.turn.id).budget.maxTokens).toBe(4000)

@@ -9,12 +9,14 @@ import {
   Space,
   Spin,
   Switch,
+  Typography,
 } from "antd";
-import { useRef, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import type { ResponseFor } from "@research-agent-platform/contracts";
 import { researchApi } from "./api";
 import { usePersonalOperation } from "./usePersonalOperation";
 import { useResearchRead } from "./useResearchRead";
+import { subscribeServiceVersion, supportsCompanionPersonalFacts } from "./service-version";
 
 type Episode = ResponseFor<"assistantRelationshipMemories">["data"][number];
 type Mode = ResponseFor<"assistantProactiveSettings">["data"]["mode"];
@@ -39,15 +41,19 @@ function EpisodeSource({ source }: { source: Episode["source"] }) {
 
 export function CompanionMemoryDialog({ onClose }: { onClose: () => void }) {
   const operation = usePersonalOperation(true, "companion-memory");
-  const [pages, setPages] = useState<(string | undefined)[]>([undefined]);
-  const cursor = pages[pages.length - 1];
+  const personalFacts = useSyncExternalStore(subscribeServiceVersion, supportsCompanionPersonalFacts);
+  const memoryKinds = personalFacts ? "all" : undefined;
+  const [pagination, setPagination] = useState<{ personalFacts: boolean; pages: (string | undefined)[] }>({ personalFacts, pages: [undefined] });
+  const pages = pagination.personalFacts === personalFacts ? pagination.pages : [undefined];
+  const cursor = pages.at(-1);
+  const setPages = (pages: (string | undefined)[]) => setPagination({ personalFacts, pages });
   const memories = useResearchRead(
     (signal) =>
       researchApi("assistantRelationshipMemories", {
-        query: { limit: 12, cursor },
+        query: { limit: 12, cursor, memoryKinds },
         signal,
       }),
-    `companion-episodes:${operation.scope}:${cursor ?? ""}`,
+    `companion-episodes:${operation.scope}:${memoryKinds ?? ""}:${cursor ?? ""}`,
   );
   const settings = useResearchRead(
     (signal) => researchApi("assistantProactiveSettings", { signal }),
@@ -98,7 +104,7 @@ export function CompanionMemoryDialog({ onClose }: { onClose: () => void }) {
       async () => {
         setEditing(undefined);
         if (action === "forget" && cursor && memories.data?.data.length === 1) {
-          setPages((value) => value.slice(0, -1));
+          setPages(pages.slice(0, -1));
         } else {
           await memories.refreshChecked();
         }
@@ -106,13 +112,14 @@ export function CompanionMemoryDialog({ onClose }: { onClose: () => void }) {
     );
   };
   const policy = settings.data?.data;
+  const learningLabel = personalFacts ? "自动记住重要的事和习惯" : "自动记录新的私聊经历";
   return (
     <Modal title="助理近况与问候" open onCancel={onClose} footer={null} width={560}>
       <div className="companion-memory">
         <div className="companion-learning">
-          <span>自动记录新的私聊经历</span>
+          <span>{learningLabel}</span>
           <Switch
-            aria-label="自动记录新的私聊经历"
+            aria-label={learningLabel}
             disabled={!policy || busy}
             checked={policy?.learnFromChat ?? false}
             onChange={(learnFromChat) => {
@@ -154,6 +161,13 @@ export function CompanionMemoryDialog({ onClose }: { onClose: () => void }) {
             }}
           />
         </label>
+        {personalFacts && policy && policy.mode !== "off" && (
+          <Typography.Text type="secondary">
+            {policy.mode === "greeting"
+              ? "当地时间上午九点左右，助理用你配置的默认模型，根据角色语气和星期写一句早安。"
+              : "当地时间上午九点左右，助理优先接着聊相关近况。单纯的早安由你配置的默认模型根据角色语气和星期撰写。"}
+          </Typography.Text>
+        )}
         {(failure || memories.error || settings.error) && (
           <Alert
             type="error"
@@ -165,24 +179,24 @@ export function CompanionMemoryDialog({ onClose }: { onClose: () => void }) {
             }
           />
         )}
-        <h3>我们聊过的事</h3>
+        <h3>记住的事</h3>
         {!memories.data && memories.loading && <Spin size="small" />}
         {memories.data?.data.length === 0 && (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有近期经历" />
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有记忆" />
         )}
         {memories.data?.data.map((item) => (
           <article key={item.id}>
             {editing?.id === item.id ? (
               <>
                 <Input
-                  aria-label="经历主题"
+                  aria-label="记忆主题"
                   value={editing.subject}
                   maxLength={80}
                   disabled={busy}
                   onChange={(e) => setEditing({ ...editing, subject: e.target.value })}
                 />
                 <Input.TextArea
-                  aria-label="经历内容"
+                  aria-label="记忆内容"
                   value={editing.text}
                   maxLength={600}
                   disabled={busy}
@@ -218,6 +232,8 @@ export function CompanionMemoryDialog({ onClose }: { onClose: () => void }) {
                     ? "已告一段落"
                     : item.kind === "open_thread"
                     ? "待接着聊"
+                    : item.kind === "personal_fact"
+                    ? "长期记忆"
                     : "共同经历"}
                 </small>
                 <p>{item.text}</p>
@@ -243,7 +259,7 @@ export function CompanionMemoryDialog({ onClose }: { onClose: () => void }) {
                     </Button>
                   )}
                   <Popconfirm
-                    title="让助理忘记这条经历？"
+                    title="让助理忘记这条记忆？"
                     okText="忘记"
                     cancelText="取消"
                     onConfirm={() => update(item, "forget")}

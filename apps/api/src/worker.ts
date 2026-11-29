@@ -24,6 +24,7 @@ const catalogWorker=new CommunityCatalogWorker(db,config)
 let catalogFlight:Promise<unknown>|undefined
 let memoryFlight:Promise<unknown>|undefined
 let topicFlight:Promise<unknown>|undefined
+let greetingFlight:Promise<boolean|void>|undefined
 const feedbackWorker = new FeedbackWorker(db, config)
 let feedbackFlight: Promise<void> | undefined
 const stop=()=>{stopping=true;catalogWorker.close()}
@@ -51,14 +52,17 @@ try {
     }).finally(() => { topicFlight = undefined })
     const invitation = await workerStep('INVITATION', () => invitationWorker.tick())
     const reminder = await workerStep('FOLLOWUP', () => followupWorker.tick())
-    const greeting = await workerStep('GREETING', () => greetingWorker.tick())
+    if (!greetingFlight && !stopping) greetingFlight = workerStep('GREETING', () => greetingWorker.tick()).catch(() => {
+      console.error('Assistant greeting worker unavailable.')
+    }).finally(() => { greetingFlight = undefined })
     const project = await workerStep('PROJECT', () => projectWorker.tick())
     const chat = await workerStep('CHAT', () => chatWorker.tick())
     const execution = await workerStep('EXECUTION', () => worker.tick())
+    if (process.argv.includes('--once')) await greetingFlight
     const im = await workerStep('IM', () => imWorker.tick())
     if (!feedbackFlight && !stopping) feedbackFlight = feedbackWorker.tick().then(() => {}).catch(() => {
       console.error('Assistant feedback worker unavailable')
     }).finally(() => { feedbackFlight = undefined })
-    if (!invitation && !reminder && !greeting && !project && !chat && !execution && !im) await new Promise(resolve => setTimeout(resolve, 1000))
+    if (!invitation && !reminder && !project && !chat && !execution && !im) await new Promise(resolve => setTimeout(resolve, 1000))
   } while (!stopping && !process.argv.includes('--once'))
-} finally { catalogWorker.close(); await Promise.all([catalogFlight, memoryFlight, topicFlight, feedbackFlight]); db.close() }
+} finally { catalogWorker.close(); await Promise.all([catalogFlight, memoryFlight, topicFlight, greetingFlight, feedbackFlight]); db.close() }

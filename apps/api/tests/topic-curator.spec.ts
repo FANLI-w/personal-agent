@@ -13,7 +13,7 @@ import { runPersonalModel } from '../src/personal-models.js'
 import { queueTopicCuration, topicIndexWanted } from '../src/topic-curator-queue.js'
 import { TopicCuratorWorker } from '../src/topic-curator-worker.js'
 import { ChatWorker } from '../src/chat-worker.js'
-import { relationshipReminder } from '../src/assistant-relationship-memory.js'
+import { expireRelationshipMemories, relationshipReminder } from '../src/assistant-relationship-memory.js'
 
 const cleanup: (() => void)[] = []
 afterEach(() => { for (const fn of cleanup.splice(0).reverse()) fn() })
@@ -27,7 +27,7 @@ async function fixture(enabled = true) {
   const db = openDatabase(config.databasePath, true); cleanup.push(() => db.close()); migrate(db); seed(db, 'test')
   await provisionTestAccounts(db, 'test', [{ memberId: 'member_A', username: 'synthetic-a', password: 'SyntheticPassword123!' }])
   const service = new ChatService(serviceFor(db, 'member_A', config).c, config)
-  const call = (name: RouteName, body: unknown = null, id?: string, key = randomUUID()) => transaction(db, () => service.run(name as never, routes[name].request.parse({ body, params: id ? { id } : {}, query: {}, headers: routes[name].method === 'GET' ? {} : { 'Idempotency-Key': key } }) as never)) as { data: any }
+  const call = (name: RouteName, body: unknown = null, id?: string, key = randomUUID(), query: Record<string, unknown> = {}) => transaction(db, () => service.run(name as never, routes[name].request.parse({ body, params: id ? { id } : {}, query, headers: routes[name].method === 'GET' ? {} : { 'Idempotency-Key': key } }) as never)) as { data: any }
   if (enabled) transaction(db, () => runPersonalModel(db, service.c.actor, 'createPersonalModel', { body: { name: 'Synthetic model', provider: 'deepseek', model: 'synthetic-model', enabled: true, apiKey: 'SYNTHETIC_API_KEY' }, params: {}, query: {}, headers: { 'Idempotency-Key': randomUUID() } } as never, config))
   const { agent, conversation } = call('personalConversation', {}).data
   const topic = call('createAssistantTopic', { assistantId: agent.id, title: '初始话题', summary: '初始摘要', body: { context: '原来的背景' } }).data
@@ -67,6 +67,9 @@ function enableLearning(f: Awaited<ReturnType<typeof fixture>>) {
 
 it('learns sourced episodes through ordinary private turns and recalls only relevant entries', { timeout: 30000 }, async () => {
   const f = await fixture()
+  const defaultPolicy = f.call('assistantProactiveSettings').data
+  expect(defaultPolicy.learnFromChat).toBe(true)
+  f.call('updateAssistantProactiveSettings', { expectedVersion: defaultPolicy.version, mode: defaultPolicy.mode, learnFromChat: false })
   // Matching old and current messages is insufficient without the owner's policy.
   const before = await sendDaily(f, threadQuote)
   enableLearning(f)
@@ -110,6 +113,54 @@ it('learns sourced episodes through ordinary private turns and recalls only rele
   await sendDaily(f, '帮我翻译词语 ethernet。', prompt => expect(prompt.relationshipMemories).toBeUndefined())
   expect(f.job(recall.turn.id).status).toBe('queued')
   expect(relationshipReminder(f.service, f.conversation, f.agent.id, Date.now(), () => false)).toMatchObject({ subject: threadSubject, sourceMessageId: opened.message.id })
+})
+
+it('keeps grounded personal facts after transient expiry and exposes corrections only to the owner', { timeout: 30000 }, async () => {
+  const f = await fixture()
+  const subject = '光谱成像'
+  const quote = `我的长期研究方向是${subject}，我负责组里的成像设备维护。`
+  const fact = await sendDaily(f, quote)
+  const curate = (kind: 'personal_fact' | 'experience', messageId: string, subject: string, quote: string) =>
+    new TopicCuratorWorker(f.db, f.config, Date.now, async () => result({
+      action: 'no_change', relationship: { remember: [{ kind, messageId, subject, quote }] },
+    })).tick()
+  expect(await curate('personal_fact', fact.message.id, subject, quote)).toBe(true)
+  const quoted = `导师说：“我的长期研究方向是遥感勘测。”`
+  const example = await sendDaily(f, quoted)
+  expect(await curate('personal_fact', example.message.id, '遥感勘测', '我的长期研究方向是遥感勘测。')).toBe(true)
+  const temporary = '我负责今天的会议签到。'
+  const singleTask = await sendDaily(f, temporary)
+  expect(await curate('personal_fact', singleTask.message.id, '会议签到', temporary)).toBe(true)
+  const episode = await sendDaily(f, noteQuote)
+  expect(await curate('experience', episode.message.id, noteSubject, noteQuote)).toBe(true)
+  expect(f.call('assistantRelationshipMemories').data).toMatchObject([{ kind: 'experience', subject: noteSubject }])
+  const list = () => f.call('assistantRelationshipMemories', null, undefined, undefined, { memoryKinds: 'all' }).data
+  expect(list()).toMatchObject([
+    { kind: 'experience', subject: noteSubject },
+    { kind: 'personal_fact', subject, text: quote, expiresAt: null, source: { messageId: fact.message.id } },
+  ])
+
+  expireRelationshipMemories(f.db, Date.now() + 121 * 86400_000)
+  const [memory] = list()
+  expect(list()).toHaveLength(1)
+  expect(f.call('assistantRelationshipMemories').data).toHaveLength(0)
+  await provisionTestAccounts(f.db, 'test', [{ memberId: 'member_B', username: 'synthetic-b', password: 'SyntheticPassword123!' }])
+  const other = new ChatService(serviceFor(f.db, 'member_B', f.config).c, f.config)
+  expect(other.run('assistantRelationshipMemories', routes.assistantRelationshipMemories.request.parse({
+    params: {}, body: null, headers: {}, query: { memoryKinds: 'all' },
+  }))).toMatchObject({ data: [] })
+  const corrected = '我长期研究显微成像。'
+  f.call('updateAssistantRelationshipMemory', { operation: 'edit', expectedVersion: memory.version, subject: '显微成像', text: corrected }, memory.id)
+  await sendDaily(f, '你记得我研究什么吗？', prompt => {
+    expect(prompt.relationshipMemories).toMatchObject([{ kind: 'personal_fact', text: corrected }])
+    expect(JSON.stringify(prompt)).not.toContain(quote)
+  })
+  f.call('updateAssistantRelationshipMemory', { operation: 'forget', expectedVersion: memory.version + 1 }, memory.id)
+  expect(list()).toEqual([])
+  await sendDaily(f, '你记得我研究什么吗？', prompt => {
+    expect(prompt.relationshipMemories).toBeUndefined()
+    expect(JSON.stringify(prompt)).not.toContain(corrected)
+  })
 })
 
 it('drops an in-flight episode if the owner changes learning policy', { timeout: 30000 }, async () => {

@@ -13,8 +13,10 @@ export function defaultAgentRole(kind: AgentRoleKind) {
 }
 // Preserve every authored field; empty legacy/default profiles use the same
 // packaged role documents as the editor. No database rewrite or new authority.
-export function modelAgentProfile(agent: Contact) {
+export function modelAgentProfile(agent: Contact, compact = false) {
   const kind = agent.profile.role === 'human' ? 'specialist' : agent.profile.role
-  const { displayName: _name, ...profile } = resolveRoleProfile({ displayName: agent.displayName, ...agent.profile }, defaultAgentRole(kind).profile, agentRoles, legacyRoleProfiles)
+  const role = defaultAgentRole(kind)
+  const fallback = compact ? role.compactProfile ?? role.profile : role.profile
+  const { displayName: _name, ...profile } = resolveRoleProfile({ displayName: agent.displayName, ...agent.profile }, fallback, agentRoles, legacyRoleProfiles, compact)
   return { ...agent.profile, ...profile, introduction: agent.profile.introduction }
 }

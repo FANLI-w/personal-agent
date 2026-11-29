@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Research Agent Platform B0 contract",
-    "version": "0.55.0"
+    "version": "0.56.0"
   },
   "paths": {
     "/api/v1/library/repository": {
@@ -24208,7 +24208,7 @@
     "/api/v1/me/assistant-proactive-settings": {
       "get": {
         "operationId": "assistantProactiveSettings",
-        "description": "Current account proactive message policy. Defaults to a short morning greeting.",
+        "description": "Current account proactive message and conversation learning policy. Accounts without saved settings default to contextual mode with conversation learning enabled. Without a current contextual draft, a morning greeting may be composed using the personal model and assistant persona. Empty or repetitive greetings are skipped.",
         "x-stage": "CHAT1",
         "x-implemented": true,
         "security": [
@@ -24261,8 +24261,8 @@
                 },
                 "example": {
                   "data": {
-                    "mode": "greeting",
-                    "learnFromChat": false,
+                    "mode": "contextual",
+                    "learnFromChat": true,
                     "version": 1
                   }
                 }
@@ -24403,7 +24403,7 @@
       },
       "post": {
         "operationId": "updateAssistantProactiveSettings",
-        "description": "Owner versioned proactive message and conversation learning settings, shared across devices. Contextual follow-up and conversation learning each require explicit opt-in. Existing timezone and quiet hours apply.",
+        "description": "Owner versioned proactive message and conversation learning settings, shared across devices. Saved choices, timezone, and quiet hours apply.",
         "x-stage": "CHAT1",
         "x-implemented": true,
         "security": [
@@ -35239,7 +35239,7 @@
     "/api/v1/me/assistant-relationship-memories": {
       "get": {
         "operationId": "assistantRelationshipMemories",
-        "description": "Current owner only. Lists sourced relationship memories that remain available and unexpired.",
+        "description": "Current owner only. Lists sourced relationship memories. Use memoryKinds=all to include persistent personal facts. Older clients receive episodes and open threads.",
         "x-stage": "CHAT1",
         "x-implemented": true,
         "security": [
@@ -35267,6 +35267,15 @@
               "minimum": 1,
               "maximum": 100
             }
+          },
+          {
+            "name": "memoryKinds",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "all"
+            }
           }
         ],
         "responses": {
@@ -35292,7 +35301,8 @@
                             "type": "string",
                             "enum": [
                               "open_thread",
-                              "experience"
+                              "experience",
+                              "personal_fact"
                             ]
                           },
                           "subject": {
@@ -35346,9 +35356,16 @@
                             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
                           },
                           "expiresAt": {
-                            "type": "string",
-                            "format": "date-time",
-                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "date-time",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
                         },
                         "required": [
@@ -87621,7 +87638,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.55.0"
+                          "const": "0.56.0"
                         },
                         "checks": {
                           "type": "object",
@@ -87680,7 +87697,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.55.0",
+                    "contractVersion": "0.56.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",
@@ -87854,7 +87871,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.55.0"
+                          "const": "0.56.0"
                         },
                         "checks": {
                           "type": "object",
@@ -87913,7 +87930,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.55.0",
+                    "contractVersion": "0.56.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",
@@ -88065,7 +88082,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.55.0"
+                          "const": "0.56.0"
                         },
                         "checks": {
                           "type": "object",
@@ -88124,7 +88141,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.55.0",
+                    "contractVersion": "0.56.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",
