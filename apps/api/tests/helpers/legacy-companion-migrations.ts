@@ -1,5 +1,6 @@
 /** Use only when simulating a historical schema from a fully migrated fixture. */
 export const rewindCompanionMigrations = `
+  ALTER TABLE assistant_greetings DROP COLUMN last_morning_attempt_at;
   DROP TRIGGER IF EXISTS assistant_outreach_forget;
   DROP TRIGGER IF EXISTS assistant_outreach_withdraw;
   DROP TABLE IF EXISTS assistant_outreach_drafts;
