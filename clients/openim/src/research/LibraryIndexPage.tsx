@@ -8,7 +8,6 @@ import { researchApi } from "./api";
 import { LocalLibraryPicker } from "./LocalLibraryPicker";
 import { useResearchStore } from "./store";
 import { useLocalLibrary } from "./useLocalLibrary";
-import { assistantPageList, useReportAssistantPageContext } from "./assistant-page-context";
 import { usePersonalOperation } from "./usePersonalOperation";
 import { useResearchRead } from "./useResearchRead";
 import { useWorkspaceAvailability } from "./useWorkspaceAvailability";
@@ -55,7 +54,6 @@ export function LibraryIndexPage() {
   );
   const local = useLocalLibrary();
   const [query, setQuery] = useState("");
-  const [selection, setSelection] = useState<{ scope: string; id: string }>();
   const [draft, setDraft] = useState<Draft>();
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -71,21 +69,6 @@ export function LibraryIndexPage() {
       ),
   );
   const projects = [...new Set(visible.map((entry) => entry.project))].sort();
-  const selected = selection?.scope === operation.scope ? visible.find(entry => entry.id === selection.id) : undefined;
-  useReportAssistantPageContext({
-    kind: "library",
-    label: "课题组文件索引",
-    selection: selected ? { kind: "library_index_entry", id: selected.id, label: selected.name, version: selected.version } : undefined,
-    read: async (_question, signal) => {
-      const { data } = await researchApi("libraryIndex", { signal });
-      const current = selected ? data.entries.find(entry => entry.id === selected.id && entry.version === selected.version) : undefined;
-      const visibleIds = new Set(visible.map(entry => entry.id));
-      return [
-        ...(current ? [{ label: current.name, text: [current.project, current.summary, "以上为索引登记信息。"].filter(Boolean).join("\n").slice(0, 1800) }] : []),
-        ...assistantPageList("当前文件索引", data.entries.filter(entry => visibleIds.has(entry.id)).map(entry => `${entry.project} · ${entry.name}`)),
-      ];
-    },
-  }, 1);
   const bridge = window.electronAPI?.localLibrary;
   const save = async (action: "save" | "revoke", entry?: LibraryIndexEntry) => {
     const source = entry
@@ -264,10 +247,7 @@ export function LibraryIndexPage() {
               return (
                 <article key={entry.id} className="library-index-row">
                   <header>
-                    <Button size="small" type="text" aria-pressed={selected?.id === entry.id}
-                      onClick={() => setSelection(selected?.id === entry.id ? undefined : { scope: operation.scope, id: entry.id })}>
-                      {entry.name}
-                    </Button>
+                    <span>{entry.name}</span>
                     <Tag bordered={false}>{purposeLabels[entry.purpose]}</Tag>
                     {entry.recommended && <Tag color="green">推荐使用</Tag>}
                     <span

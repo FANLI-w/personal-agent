@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {afterEach,describe,expect,it} from 'vitest'
 import {routes,type RouteName} from '@research-agent-platform/contracts'
 import {readConfig} from '../src/config.js'
-import {openDatabase,migrate} from '../src/database.js'
+import {openDatabase,migrate,transaction} from '../src/database.js'
 import {createServer} from '../src/server.js'
 import {ChatWorker} from '../src/chat-worker.js'
 import {ChatService} from '../src/chat.js'
@@ -81,10 +81,15 @@ describe('layered dialogue context: actual HTTP/durable SQLite, synthetic provid
  })
 
  it('recalls a relevant fact beyond640messages and keeps attributed decisions alongside lossless recent dialogue',async()=>{
-  const s=await setup(),anchor=s.past('LX-71 项目的预算上限是7300元，使用三阶段方案。')
-  for(let i=0;i<640;i++)s.past(`无关日常讨论${i}：今天处理日常材料。`)
-  const decision=s.past('决定：演示颜色改成青色。')
-  for(let i=0;i<82;i++)s.past(`近期闲聊${i}：这是完整保留的一句话。`)
+  const s=await setup()
+  // Commit the synthetic archive once to avoid syncing each fixture write to disk.
+  const {anchor,decision}=transaction(s.db,()=>{
+   const anchor=s.past('LX-71 项目的预算上限是7300元，使用三阶段方案。')
+   for(let i=0;i<640;i++)s.past(`无关日常讨论${i}：今天处理日常材料。`)
+   const decision=s.past('决定：演示颜色改成青色。')
+   for(let i=0;i<82;i++)s.past(`近期闲聊${i}：这是完整保留的一句话。`)
+   return {anchor,decision}
+  })
   const sent=await s.send('你还记得LX-71的预算和方案吗？')
   let captured:any
   await s.tick(async input=>{

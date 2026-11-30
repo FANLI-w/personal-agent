@@ -9,7 +9,6 @@ import { useResearchRead } from "./useResearchRead";
 import { researchApi, ResearchApiError } from "./api";
 import { openFeishuLibrary } from "./feishu-library-link";
 import { usePersonalOperation } from "./usePersonalOperation";
-import { useReportAssistantPageContext } from "./assistant-page-context";
 
 export function FeishuLibrarySource({
   id,
@@ -23,11 +22,6 @@ export function FeishuLibrarySource({
     "external-library:" + id,
   );
   const library = read.data?.data.find((s) => s.collectionId === id);
-  useReportAssistantPageContext(library ? {
-    kind: "library",
-    label: "飞书资料库",
-    selection: { kind: "feishu_table", id: library.collectionId, label: `${library.name} · ${library.tableName}`, version: library.version },
-  } : undefined, 2);
   if (read.error)
     return (
       <Alert
@@ -169,32 +163,6 @@ function FeishuLibraryQuery({ library }: { library: FeishuLibrary }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [result, setResult] = useState<FeishuLibraryResult>();
-  const [open, setOpen] = useState(false);
-  const [selectedId, setSelectedId] = useState<string>();
-  const selected = result?.records.find(record => record.id === selectedId);
-  useReportAssistantPageContext(open && result?.state === "results" ? {
-    kind: "library",
-    label: `飞书资料库 · ${library.tableName}`,
-    selection: selected ? { kind: "feishu_record", id: selected.id, label: selected.title, version: library.version } : undefined,
-    read: async (_question, signal) => {
-      const { data } = await researchApi("queryFeishuLibrary", {
-        body: { collectionId: library.collectionId, question: result.contextQuestion },
-        signal,
-      });
-      if (data.library.version !== library.version || data.library.collectionId !== library.collectionId)
-        throw new Error("飞书资料库已经变化，请重新查询。");
-      const visibleIds = new Set(result.records.map(record => record.id));
-      const records = data.records.filter(record => selected ? record.id === selected.id : visibleIds.has(record.id));
-      return [
-        { label: `${library.tableName} · 查询范围`, text: `再次读取 ${data.scanned} 条，匹配 ${data.matched} 条${data.complete ? "" : "，仅覆盖已读取范围"}。仅提供本页可见题录与摘要。` },
-        ...records.slice(0, 5).map(record => ({
-          label: record.title,
-          text: [record.authors, record.venue, record.year, record.grade, record.abstract].filter(Boolean).join("\n").slice(0, 1000),
-          citation: `飞书资料库 · ${library.tableName} · 记录 ${record.id}`,
-        })),
-      ];
-    },
-  } : undefined, 3);
   async function query(value: string) {
     const question = value.trim();
     const { isCurrent } = operation.capture();
@@ -203,7 +171,6 @@ function FeishuLibraryQuery({ library }: { library: FeishuLibrary }) {
     setBusy(true);
     setFailure("");
     setResult(undefined);
-    setSelectedId(undefined);
     try {
       const response = await researchApi("queryFeishuLibrary", {
         body: {
@@ -232,7 +199,7 @@ function FeishuLibraryQuery({ library }: { library: FeishuLibrary }) {
     }
   }
   return (
-    <details className="feishu-library-query" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details className="feishu-library-query">
       <summary>查询飞书表格记录</summary>
       <Input.Search
         aria-label="查询飞书表格记录"
@@ -256,10 +223,7 @@ function FeishuLibraryQuery({ library }: { library: FeishuLibrary }) {
           <ul>
             {result.records.map((record) => (
               <li key={record.id}>
-                <Button type="text" size="small" aria-pressed={record.id === selected?.id}
-                  onClick={() => setSelectedId(record.id === selectedId ? undefined : record.id)}>
-                  {record.title}
-                </Button>
+                <strong>{record.title}</strong>
                 <p>
                   {[record.authors, record.venue, record.year, record.grade]
                     .filter(Boolean)

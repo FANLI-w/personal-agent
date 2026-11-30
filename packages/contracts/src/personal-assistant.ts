@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { Id,Title,Text,Version,Instant,Timezone,ObjectRef,ErrorResponse,errorStatus,data,page } from './models.js'
+import { Id,Title,Text,Version,Instant,Timezone,ObjectRef,ErrorResponse,errorStatus,data,page,WorkbenchArtifactFormat } from './models.js'
 
 /** Read the legacy coordinator envelope only after identifying an assistant reply. */
 export function assistantReplyText(text: string): string {
@@ -47,8 +47,9 @@ export const PersonalAssistantProjectInput=z.strictObject({
  authorizationEvidence:z.string().trim().min(1).max(1000),
  coordinatorFallbackReason:z.string().trim().min(1).max(1000).optional(),
  sourceMessageIds:z.array(Id).max(20).default([]),sourceFileMessageIds:z.array(Id).max(10).default([]),existingTaskIds:z.array(Id).max(20).default([]),
- commitments:z.array(z.strictObject({title:Title,contactId:Id.nullable(),kind:z.enum(['agent','human']),instructions:Text,acceptanceCriteria:z.string().trim().min(1).max(1000),dueAt:Instant.nullable(),dueDate:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null),existingTaskId:Id.nullable().default(null)})).min(1).max(20),
-})
+ commitments:z.array(z.strictObject({title:Title,contactId:Id.nullable(),kind:z.enum(['agent','human']),instructions:Text,acceptanceCriteria:z.string().trim().min(1).max(1000),dueAt:Instant.nullable(),dueDate:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null),existingTaskId:Id.nullable().default(null)})).max(20),
+ workbench:z.strictObject({format:WorkbenchArtifactFormat,instructions:Text,acceptanceCriteria:z.string().trim().min(1).max(1000)}).optional(),
+}).refine(value=>value.commitments.length>0||value.workbench!==undefined,'Project must have work to execute')
 export type PersonalAssistantProjectInput=z.infer<typeof PersonalAssistantProjectInput>
 export const PersonalAssistantReceipt=z.discriminatedUnion('kind',[
  z.strictObject({kind:z.literal('work_task'),taskId:Id,conversationId:Id.nullable(),status:z.enum(['proposed','ready'])}),

@@ -134,6 +134,9 @@ async function fixture(advertiseScopedMemory = true) {
   }
   const bridge = nativeModule('taskDshManage.ts', {
     electron, './localDshRuntime': nativeRuntime, './localFolderManage': { authority: (event: any) => ({ contents: event.sender }) },
+    './assistantWorkbenchOutput': nativeModule('assistantWorkbenchOutput.ts', {
+      electron, '../utils/dshPlugin': { researchPlugin: { name: 'dsh-research-workbench', version: '0.7.2' } },
+    }),
     './teamLibraryManage': { teamLibraryContext: () => { throw Error('No Git library requested') } },
     '../utils/localLibrary': { localLibraryPaths: async () => [], personalLibraryPaths: async () => [] },
   }, timers)
@@ -148,7 +151,9 @@ async function fixture(advertiseScopedMemory = true) {
   cleanup.push(() => relay.close())
   const listeners: Record<string, (...args: any[]) => any> = {}, registrations: any[] = [], plugin: any = {}, warnings: string[] = []
   vm.runInNewContext(nativeRuntime.nativeTaskContextPlugin.replace(/export const name/, 'const name').replace(/export function apply/, 'function apply') + '\nplugin.apply=apply;', { plugin, Map, Promise, AbortSignal, process: { env: { ACCEPTCAT_DSH_TOKEN: relay.secret } }, fetch })
-  plugin.apply({ inject: (_names: unknown, callback: any) => callback({ effect: (fn: any) => fn(), systemPrompt: { context: (entry: any) => registrations.push(entry) } }), on: (name: string, fn: any) => { listeners[name] = fn }, effect: () => {}, logger: { warn: (text: string) => warnings.push(text) } }, { baseURL: relay.baseURL })
+  plugin.apply({ inject: (names: string[], callback: any) => {
+    if (names.includes('systemPrompt')) callback({ effect: (fn: any) => fn(), systemPrompt: { context: (entry: any) => registrations.push(entry) } })
+  }, on: (name: string, fn: any) => { listeners[name] = fn }, effect: () => {}, logger: { warn: (text: string) => warnings.push(text) } }, { baseURL: relay.baseURL })
   const preStep = async (sessionId: string) => { await listeners['agent/pre-step']!({ agent: { session: { id: sessionId } } }, async () => ({ kind: 'continue' })); return registrations[0].text({ scope: { session: { id: sessionId } } }) as string }
   const feedback = async (sessionId: string, text: string, source = 'user') => {
     const event = { type: 'user/message', seq: events.length + 1, time: Date.now(), data: { id: 'native_' + randomUUID(), source: { kind: source }, content: [{ type: 'text', text }] } }

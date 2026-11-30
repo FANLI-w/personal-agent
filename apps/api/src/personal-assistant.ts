@@ -11,21 +11,25 @@ import {personalWork,recordDelegateWork} from './workspace.js'
 import {memorySettings} from './personal-memories.js'
 import {recentDialogue} from './dialogue-context.js'
 import {assistantProjectEntryState} from './assistant-projects.js'
+import { assistantPageProjectTask } from './assistant-page-context.js'
 export function assistantProjectEntrySources(s:ChatService,turn:AgentTurn,input:TurnInput){
  const ids=input.continuous?.messageIds??[turn.inputMessageId]
  const messages=recentDialogue(s,turn.conversationId,input.inputSequence,ids,input.fileSource?.messageId).slice(-20).map(m=>({id:m.id,text:m.text?.slice(0,300),partial:(m.text?.length??0)>300,file:s.fileDocumentForMessage(m.id,turn.conversationId)?.metadata}))
  const personalTasks=s.db.prepare('SELECT id FROM personal_work_tasks WHERE owner_id=? ORDER BY updated_at DESC LIMIT 10').all(s.c.actor.id).flatMap(row=>{try{const t=personalWork(s,String(row.id));return [{id:t.id,title:t.title,status:t.status}]}catch{return []}})
+ const selectedTask=assistantPageProjectTask(s,input.pageContext)
+ const tasks=[...personalTasks,...input.context.filter(r=>r.kind==='task').map(r=>{const t=s.c.task(r.ref.id);return {id:t.id,title:t.title,status:t.status}})]
  return {inventoryOmitted:false,now:new Date(s.clock()).toISOString(),timeZone:memorySettings(s).timeZone,...(input.assistantMode==='coordinate'?{}:{currentMessageIds:ids}),
   messages:input.assistantMode==='coordinate'?messages.filter(m=>ids.includes(m.id)).map(m=>({id:m.id})):messages,
   fileMessageIds:[...new Set([...(input.fileSource?[input.fileSource.messageId]:[]),...messages.filter(m=>m.file).map(m=>m.id)])],
-  existingTasks:[...personalTasks,...input.context.filter(r=>r.kind==='task').map(r=>{const t=s.c.task(r.ref.id);return {id:t.id,title:t.title,status:t.status}})],
+  ...(selectedTask?{selectedTaskId:selectedTask.id}:{}),
+  existingTasks:selectedTask?[selectedTask,...tasks.filter(t=>t.id!==selectedTask.id)]:tasks,
   projects:assistantProjectEntryState(s),
   ...(input.assistantMode==='coordinate'?{}:{localSpecialists:rankedAssistantCandidates(s,currentTurnText(s,turn.id)).slice(0,10).map(c=>({id:c.id,displayName:c.displayName,introduction:c.profile.introduction,capabilityDescription:c.profile.capabilityDescription})),humans:assistantPeople(s).slice(0,20)})}
 }
 export type ProjectEntrySources=ReturnType<typeof assistantProjectEntrySources>
 export function minimalProjectEntrySources(full:ProjectEntrySources,input:TurnInput):ProjectEntrySources{
  const required=new Set(input.continuous?.messageIds??full.currentMessageIds??full.messages.slice(-1).map(m=>m.id))
- return {...full,messages:full.messages.filter(m=>required.has(m.id)).map(m=>({id:m.id})),fileMessageIds:input.fileSource?[input.fileSource.messageId]:[],existingTasks:[],projects:[],...(full.localSpecialists?{localSpecialists:[]}:{}),...(full.humans?{humans:[]}:{}),inventoryOmitted:false} as ProjectEntrySources
+ return {...full,messages:full.messages.filter(m=>required.has(m.id)).map(m=>({id:m.id})),fileMessageIds:input.fileSource?[input.fileSource.messageId]:[],existingTasks:full.existingTasks.filter(t=>t.id===full.selectedTaskId),projects:[],...(full.localSpecialists?{localSpecialists:[]}:{}),...(full.humans?{humans:[]}:{}),inventoryOmitted:false} as ProjectEntrySources
 }
 /** Optional source rows compete for the actual remaining prompt allowance. */
 export function admitProjectEntrySources(full:ProjectEntrySources,selected:ProjectEntrySources,fits:()=>boolean){

@@ -25,7 +25,7 @@ import { TaskExecutionStatus } from "./TaskExecutionStatus";
 import { TaskKnowledgePanel } from "./TaskKnowledgePanel";
 import { usePersonalOperation } from "./usePersonalOperation";
 import { useResearchRead } from "./useResearchRead";
-import { useReportAssistantPageContext } from "./assistant-page-context";
+import { workbenchJobLabel } from "./workbench-job-status";
 import { nativeWorkbenchTaskPath } from "./workbench-links";
 import { NativeWorkbenchTaskButton } from "./NativeWorkbenchTaskButton";
 import { taskStatusFailure, taskStatusRouteMatches } from "./task-status-read";
@@ -263,13 +263,7 @@ export function TaskWorkPage({
   );
   const task = detail.data?.task,
     actions: string[] = task?.allowedActions || [];
-  const contextKind = kind === "personal" ? "personal_task" : "research_task";
-  useReportAssistantPageContext(task ? {
-    kind: "task",
-    label: kind === "personal" ? "个人任务" : "课题组任务",
-    selection: { kind: contextKind, id: task.id, label: task.title, version: task.version },
-    reference: { kind: contextKind, id: task.id, version: task.version },
-  } : undefined, 2);
+  const workbenchJob = task && "workbenchJob" in task ? task.workbenchJob : undefined;
   const serviceStatus = task && "status" in task ? task.status : "";
   const personalResult =
     kind === "personal" && task && "result" in task ? task.result : undefined;
@@ -626,7 +620,11 @@ export function TaskWorkPage({
         <div>
           <div className="task-work-title-row">
             <h2>{task?.title || "正在读取任务…"}</h2>
-            {statusLabel && <span className="workspace-status">{statusLabel}</span>}
+            {(workbenchJob || statusLabel) && (
+              <span className="workspace-status" role={workbenchJob ? "status" : undefined}>
+                {workbenchJob ? workbenchJobLabel(workbenchJob) : statusLabel}
+              </span>
+            )}
           </div>
           {latestAccepted && (
             <p className="task-work-accepted-note">

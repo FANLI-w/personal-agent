@@ -16,6 +16,7 @@ async function load(file,imports={}){
 const {createProjectNoticeReader,isProjectNoticeCandidate}=await load('../src/research/project-message-notice.ts');
 const taskNotice=await load('../src/research/task-notice.ts');
 const agentProgressState=await load('../src/research/agent-progress-state.ts');
+const workbenchJobStatus=await load('../src/research/workbench-job-status.ts');
 const fact={id:'decision',conversationId:'personal',sequence:5,senderContactId:'coordinator',origin:'service',text:'本轮实验数量具体是多少？',turnId:null,resources:[],actionIds:[],mentions:[]};
 const reply={messageId:'owner-request',sequence:1,senderContactId:'owner',text:'持续跟进这次研究',withdrawn:false};
 const notice={projectId:'project',taskId:'work',kind:'decision'};
@@ -259,6 +260,7 @@ test('actual task receipt opens its exact personal task without pretending model
  const imports={react:{},'react/jsx-runtime':{jsx,jsxs:jsx},antd:{Button:'Button'},'react-router-dom':{useNavigate:()=>path=>navigations.push(path)},
   './api':{},'./useResearchRead':{useResearchRead:()=>({data:{data:{title:'Research project',status:'blocked',summaryOnly:false}}})},
   './usePersonalOperation':{},'./PersonalAssistantPanel':{},'./personal-time':{},'./CreatedAgentChatButton':{},'./AssistantWorkTaskButton':{},
+  './workbench-job-status':workbenchJobStatus,
   './workbench-links':{workbenchTaskPath:id=>'/workbench/personal/'+id},'./NativeWorkbenchTaskButton':{NativeWorkbenchTaskButton:'NativeWorkbenchTaskButton'}};
  const {WorkTaskReceipt}=await load('../src/research/PersonalReceiptCard.tsx',imports),all=nodes(WorkTaskReceipt({taskId:'exact-work'}));
  all.find(node=>node.type==='Button').props.onClick();
@@ -269,20 +271,23 @@ test('actual task receipt opens its exact personal task without pretending model
 test('delivery card uses its historical text and only offers review for the current eligible result',async()=>{
  const navigations=[],located=[],jsx=(type,props)=>({type,props});
  const task={id:'work',title:'Synthetic report',status:'awaiting_review',summaryOnly:false,allowedActions:['review'],result:{messageId:'delivery',summary:'newer content'}};
+ let shouldPoll;
  const imports={
   'react/jsx-runtime':{jsx,jsxs:jsx},antd:{Button:'Button'},'@ant-design/icons':{RollbackOutlined:'RollbackOutlined'},
   'react-router-dom':{useNavigate:()=>path=>navigations.push(path)},'./api':{},
   './NativeWorkbenchTaskButton':{NativeWorkbenchTaskButton:'NativeWorkbenchTaskButton'},
   './SafeMessageMarkdown':{__esModule:true,default:'SafeMessageMarkdown'},
   './useResearchRead':{useResearchRead:(_reader,_identity,_enabled,options)=>{
-   assert.equal(options.poll,false);
+   shouldPoll=options.poll;
    return {data:{data:task}};
   }},
+  './workbench-job-status':workbenchJobStatus,
   './chat-project-delivery.scss':{},'./workbench-links':{workbenchTaskPath:id=>'/workbench/personal/'+id},
  };
  const {ChatProjectDelivery}=await load('../src/research/ChatProjectDelivery.tsx',imports);
  const props={taskId:task.id,messageId:'delivery',kind:'result',text:'整理好了，你看一下。\n\n原版交付',source:reply,onLocateSource:location=>located.push(location)};
  const all=nodes(ChatProjectDelivery(props));
+ assert.equal(shouldPoll(),false);
  assert.equal(all.find(node=>node.type==='h3').props.children,task.title);
  assert.equal(all.find(node=>node.type==='SafeMessageMarkdown').props.text,'原版交付');
  const review=all.find(node=>node.type==='Button');
@@ -296,6 +301,7 @@ test('delivery card uses its historical text and only offers review for the curr
  assert.equal(all.find(node=>node.type==='NativeWorkbenchTaskButton').props.target.taskId,'work');
 
  const update=nodes(ChatProjectDelivery({...props,kind:'update',text:'项目已到约定时间。仍有一项待交付。'}));
+ assert.equal(shouldPoll(),false);
  assert.equal(update[0].props['aria-label'],'任务进展');
  assert.equal(update.find(node=>node.type==='Button').props.children,'查看任务');
  assert.equal(update.find(node=>node.type==='SafeMessageMarkdown').props.text,'项目已到约定时间。仍有一项待交付。');
@@ -322,6 +328,17 @@ test('delivery card uses its historical text and only offers review for the curr
  const restricted=nodes(ChatProjectDelivery(props));
  assert.equal(restricted.find(node=>node.type==='Button').props.children,'查看任务');
  assert.equal(restricted.some(node=>node.type==='NativeWorkbenchTaskButton'),false);
+
+ task.summaryOnly=false;
+ task.workbenchJob={status:'pending_device'};
+ const receipt=nodes(ChatProjectDelivery({...props,kind:'receipt',messageId:'dispatch'}));
+ assert.equal(receipt.find(node=>node.props.role==='status').props.children,'在等桌面工作台接手');
+ assert.equal(shouldPoll(),true);
+ assert.equal(shouldPoll({data:task}),true);
+ task.workbenchJob.status='running';
+ assert.equal(shouldPoll({data:task}),true);
+ task.workbenchJob.status='awaiting_review';
+ assert.equal(shouldPoll({data:task}),false);
 });
 
 test('SDK text, mentions, and quotes normalize only the known coordinator sender',async()=>{

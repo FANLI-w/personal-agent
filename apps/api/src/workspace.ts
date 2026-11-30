@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto'
 import type {SQLOutputValue} from 'node:sqlite'
-import {PersonalWorkTask,WorkbenchCard,CapabilityPublication,workspaceRoutes,type Conversation,type Contact,type RequestFor} from '@research-agent-platform/contracts'
+import {PersonalWorkTask,WorkbenchCard,CapabilityPublication,workspaceRoutes,type Conversation,type Contact,type RequestFor,type WorkbenchArtifactFormat} from '@research-agent-platform/contracts'
 import type {ChatService,ChatRequest,TurnInput} from './chat.js'
 import {legacyChatMessage} from './chat.js'
 import {instant} from './ai.js'
@@ -10,9 +10,17 @@ import {followup} from './personal-followups.js'
 import {ResearchLibraryService} from './research-library.js'
 import {abortChatCall} from './continuous-chat.js'
 import {requestAssistantProjectRevision} from './assistant-projects.js'
+import {assistantWorkbenchJob,assistantWorkbenchJobs,blockAssistantWorkbenchJob,recordAssistantWorkbenchResult,recordManualWorkbenchResult} from './assistant-workbench.js'
 
 type StoredWork={title:string;goal:string;contactIds:string[];agentContactId:string|null;sourceConversationId:string|null;sourceMessageId:string|null;messageId:string|null;turnId:string|null;resultMessageId:string|null;acceptedMessageId:string|null;resultSources?:{messageId:string;sources:NonNullable<PersonalWorkTask['result']>['sources']};resultReview?:{messageId:string;comment:string;decision?:'accept'|'request_changes'}}
+type ResultSources=NonNullable<PersonalWorkTask['result']>['sources']
 const decode=(value:unknown)=>JSON.parse(String(value))
+const workbenchMediaTypes:Record<WorkbenchArtifactFormat,string[]>={
+ pptx:['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+ docx:['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+ xlsx:['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+ pdf:['application/pdf'],tex:['application/octet-stream','application/x-tex','text/x-tex','text/plain'],
+}
 export const workspaceCommands=Object.keys(workspaceRoutes)
 export function isSocialGroup(s:ChatService,id:string){return !!s.db.prepare('SELECT 1 FROM social_groups WHERE conversation_id=?').get(id)}
 export function socialContactAllowed(s:ChatService,ownerId:string,id:string){
@@ -63,6 +71,22 @@ function latestTurn(s:ChatService,doc:StoredWork){
  const row=id?s.db.prepare('SELECT * FROM chat_turns WHERE id=?').get(id):null
  return row?s.materializedTurn(row):null
 }
+function checkResultSources(s:ChatService,id:string,sources:ResultSources,format?:WorkbenchArtifactFormat){
+ if(format&&sources.length!==1)fail('VALIDATION_ERROR')
+ const library=new ResearchLibraryService(s.db,s.c.actor)
+ for(const source of sources){
+  const match=/^research-library:([A-Za-z0-9_-]+):v([1-9][0-9]*):([a-f0-9]{64})$/.exec(source.locator)
+  if(!match)fail('VALIDATION_ERROR')
+  const file=library.file(match[1]!),collection=library.collection(String(file.collection_id))
+  if(collection.scope!=='task_scoped'||JSON.stringify(decode(collection.task_ids))!==JSON.stringify([id]))fail('FORBIDDEN')
+  if(format&&collection.owner_id!==s.c.actor.id)fail('FORBIDDEN')
+  const version=s.db.prepare('SELECT document FROM research_file_versions WHERE file_id=? AND version=?').get(match[1]!,Number(match[2]))
+  if(!version)fail('VERSION_CONFLICT')
+  const metadata=decode(version.document)
+  if(metadata.sha256!==match[3])fail('VERSION_CONFLICT')
+  if(format&&(!String(metadata.filename).toLowerCase().endsWith(`.${format}`)||!workbenchMediaTypes[format].includes(metadata.mediaType)))fail('VALIDATION_ERROR')
+ }
+}
 export function personalWork(s:ChatService,id:string):PersonalWorkTask{
  const row=workRow(s,id),viewer=viewerStatus(s,row),doc=decode(row.document) as StoredWork,full=['owner','accepted'].includes(viewer)
  const members=s.db.prepare('SELECT contact_id,status FROM personal_work_participants WHERE task_id=? ORDER BY contact_id').all(id).flatMap(p=>{
@@ -79,16 +103,31 @@ export function personalWork(s:ChatService,id:string):PersonalWorkTask{
  const resultId=doc.resultMessageId??turn?.outputMessageId??returnedId
  if(full&&resultId){try{const message=s.projectedMessage(resultId);if(message.conversationId===row.conversation_id&&message.text)result={messageId:message.id,deliverableId:null,summary:message.text,accepted:doc.acceptedMessageId===message.id,changesRequested:doc.resultReview?.messageId===message.id&&(doc.resultReview.decision==='request_changes'||returnedId===message.id),sources:doc.resultSources?.messageId===message.id?doc.resultSources.sources:[],reviewComment:doc.resultReview?.messageId===message.id?doc.resultReview.comment:null}}catch{/* revoke never discloses a cached result */}}
  const project=s.db.prepare('SELECT id,status,updated_at FROM assistant_projects WHERE work_task_id=? AND owner_id=?').get(id,row.owner_id!)
+ const workbenchJob=project&&viewer==='owner'?assistantWorkbenchJob(s,id):undefined
  const commitmentStates=project?s.db.prepare('SELECT status FROM assistant_project_commitments WHERE project_id=?').all(project.id!).map(c=>String(c.status)):[]
  let status:PersonalWorkTask['status']=row.status==='completed'?'completed':row.status==='cancelled'?'cancelled':row.status==='proposed'?'proposed':result?.changesRequested?'ready':result?'awaiting_review':turn&&['queued','running'].includes(turn.status)?'running':turn&&['unavailable','failed','interrupted','cancelled'].includes(turn.status)?'blocked':'ready'
  if(project&&row.status==='active')status=project.status==='cancelled'?'cancelled':commitmentStates.includes('blocked')?'blocked':commitmentStates.some(state=>['pending','running'].includes(state))?'running':commitmentStates.includes('waiting')?'ready':result?'awaiting_review':'ready'
+ if(workbenchJob&&row.status==='active'){
+  if(workbenchJob.status==='blocked')status='blocked'
+  else if(workbenchJob.status==='running')status='running'
+  else if(workbenchJob.status==='pending_device'&&status!=='running')status='ready'
+  else if(workbenchJob.status==='awaiting_review'&&status!=='running'&&result&&!result.changesRequested)status='awaiting_review'
+ }
  const actions:PersonalWorkTask['allowedActions']=[]
  if(row.status==='proposed'&&viewer==='owner')actions.push('activate','cancel')
  if(row.status==='active'){
   if(viewer==='invited')actions.push('accept','decline')
-  if(full){actions.push('submit');if(status!=='running'&&!project)actions.push('run');if(viewer==='owner'){if(row.conversation_id&&isSocialGroup(s,String(row.conversation_id)))actions.push('invite');actions.push('cancel');if(result&&!result.changesRequested)actions.push('review')}}
+  if(full){
+   if(!workbenchJob||['pending_device','blocked'].includes(workbenchJob.status)&&workbenchJob.failure!=='authority_changed')actions.push('submit')
+   if(status!=='running'&&!project)actions.push('run')
+   if(viewer==='owner'){
+    if(row.conversation_id&&isSocialGroup(s,String(row.conversation_id)))actions.push('invite')
+    actions.push('cancel')
+    if(result&&!result.changesRequested&&(!workbenchJob||status==='awaiting_review'))actions.push('review')
+   }
+  }
  }
- return PersonalWorkTask.parse({id,title:doc.title,goal:full?doc.goal:null,owner:person(s,s.human(String(row.owner_id)).id),participants:members,status,summaryOnly:!full,fileDeliverySupported:true,conversationId:full?row.conversation_id:null,sourceConversationId:viewer==='owner'?doc.sourceConversationId:null,sourceMessageId:viewer==='owner'?doc.sourceMessageId:null,agentContactId:full?doc.agentContactId:null,turnId:full?turn?.id??null:null,result,version:row.version,createdAt:row.created_at,updatedAt:[String(row.updated_at),turn?.updatedAt??'',project?String(project.updated_at):''].sort().at(-1)!,allowedActions:actions})
+ return PersonalWorkTask.parse({id,title:doc.title,goal:full?doc.goal:null,owner:person(s,s.human(String(row.owner_id)).id),participants:members,status,summaryOnly:!full,fileDeliverySupported:true,...(workbenchJob?{workbenchJob}:{}),conversationId:full?row.conversation_id:null,sourceConversationId:viewer==='owner'?doc.sourceConversationId:null,sourceMessageId:viewer==='owner'?doc.sourceMessageId:null,agentContactId:full?doc.agentContactId:null,turnId:full?turn?.id??null:null,result,version:row.version,createdAt:row.created_at,updatedAt:[String(row.updated_at),turn?.updatedAt??'',project?String(project.updated_at):''].sort().at(-1)!,allowedActions:actions})
 }
 function validateContacts(s:ChatService,ids:string[]){
  if(new Set(ids).size!==ids.length)fail('VALIDATION_ERROR')
@@ -135,12 +174,20 @@ export function workspaceAuthorize(s:ChatService,name:string,req:ChatRequest){
  else if(req.params.id)personalWork(s,req.params.id)
  return true
 }
-export function workspaceReplay(s:ChatService,name:string,previous:{data:{id:string}}){
+export function workspaceReplay(s:ChatService,name:string,previous:{data:{id:string}},req:ChatRequest){
  if(!workspaceCommands.includes(name))return null
+ if(name==='blockAssistantWorkbenchJob'){
+  const job=assistantWorkbenchJob(s,req.params.id!);if(!job)fail('NOT_FOUND');return {data:job}
+ }
  return {data:name==='publishCapability'||name==='withdrawCapability'?publication(s,previous.data.id):personalWork(s,previous.data.id)}
 }
 export function workspaceHandle(s:ChatService,name:string,req:ChatRequest):unknown{
  const id=req.params.id!,body=req.body as Record<string,unknown>
+ if(name==='assistantWorkbenchJobs')return {data:assistantWorkbenchJobs(s)}
+ if(name==='blockAssistantWorkbenchJob'){
+  const b=body as RequestFor<'blockAssistantWorkbenchJob'>['body']
+  return {data:blockAssistantWorkbenchJob(s,id,b.workbenchRequestId,b.reason)}
+ }
  if(name==='workbench'){
   const ids=[...s.db.prepare('SELECT id FROM tasks WHERE lab_id=? ORDER BY created_at DESC').all(s.c.labId).map(r=>'research:'+r.id),...s.db.prepare(`SELECT DISTINCT t.id FROM personal_work_tasks t LEFT JOIN personal_work_participants p ON p.task_id=t.id LEFT JOIN chat_contacts c ON c.id=p.contact_id WHERE t.owner_id=? OR (c.kind='human' AND c.owner_id=?) ORDER BY t.updated_at DESC`).all(s.c.actor.id,s.c.actor.id).map(r=>'work:'+r.id),...s.db.prepare('SELECT id FROM personal_followups WHERE member_id=? ORDER BY updated_at DESC').all(s.c.actor.id).map(r=>'schedule:'+r.id)]
   const project=(key:string)=>{const value=card(s,key);if(value.status==='cancelled'||value.summaryOnly&&!value.allowedActions.length)fail('NOT_FOUND');if(req.query.category&&req.query.category!=='all'&&value.category!==req.query.category)fail('NOT_FOUND');return value}
@@ -201,11 +248,17 @@ export function workspaceHandle(s:ChatService,name:string,req:ChatRequest):unkno
   message.turnId=turn.id;s.db.prepare('UPDATE chat_messages SET document=? WHERE id=?').run(JSON.stringify(legacyChatMessage(message)),message.id);doc.messageId=message.id;doc.turnId=turn.id;save(s,{...row,version:Number(row.version)+1},doc,false)
  }else if(name==='submitPersonalWorkResult'){
   if(!full||row.status!=='active'||!row.conversation_id)fail('FORBIDDEN');const group=s.conversation(String(row.conversation_id),false)
-  const sources=(body.sources??[]) as NonNullable<PersonalWorkTask['result']>['sources'];const library=new ResearchLibraryService(s.db,s.c.actor)
-  for(const source of sources){const match=/^research-library:([A-Za-z0-9_-]+):v([1-9][0-9]*):([a-f0-9]{64})$/.exec(source.locator);if(!match)fail('VALIDATION_ERROR');const file=library.file(match[1]!),collection=library.collection(String(file.collection_id));if(collection.scope!=='task_scoped'||JSON.stringify(decode(collection.task_ids))!==JSON.stringify([id]))fail('FORBIDDEN');const version=s.db.prepare('SELECT document FROM research_file_versions WHERE file_id=? AND version=?').get(match[1]!,Number(match[2]));if(!version||decode(version.document).sha256!==match[3])fail('VERSION_CONFLICT')}
-  const message=s.message(group.id,{senderContactId:s.human().id,origin:'human',text:String(body.text),mentions:[],resources:[],actionIds:[],turnId:null});doc.resultMessageId=message.id;doc.resultSources={messageId:message.id,sources};doc.acceptedMessageId=null;save(s,row,doc)
+  const sources=(body.sources??[]) as ResultSources,job=assistantWorkbenchJob(s,id)
+  if(body.workbenchRequestId!==undefined&&(!owner||!job))fail('FORBIDDEN')
+  checkResultSources(s,id,sources,job?.format)
+  const messageId=typeof body.workbenchRequestId==='string'?recordAssistantWorkbenchResult(s,id,body.workbenchRequestId)
+   :s.message(group.id,{senderContactId:s.human().id,origin:'human',text:String(body.text),mentions:[],resources:[],actionIds:[],turnId:null}).id
+  if(job&&body.workbenchRequestId===undefined)recordManualWorkbenchResult(s,id,messageId)
+  doc.resultMessageId=messageId;doc.resultSources={messageId,sources};doc.acceptedMessageId=null;save(s,row,doc)
  }else if(name==='reviewPersonalWorkResult'){
-  if(row.status!=='active')fail('INVALID_STATE');const current=personalWork(s,id).result;if(!current||current.messageId!==body.messageId)fail('VERSION_CONFLICT');if(current.changesRequested)fail('INVALID_STATE')
+  if(row.status!=='active')fail('INVALID_STATE');const work=personalWork(s,id),current=work.result;if(!current||current.messageId!==body.messageId)fail('VERSION_CONFLICT');if(current.changesRequested||work.workbenchJob&&!work.allowedActions.includes('review'))fail('INVALID_STATE')
+  if(work.workbenchJob&&body.decision==='request_changes'&&!(typeof body.comment==='string'&&body.comment.trim()))fail('VALIDATION_ERROR')
+  if(work.workbenchJob&&body.decision==='accept')checkResultSources(s,id,current.sources,work.workbenchJob.format)
   doc.resultReview={messageId:String(body.messageId),comment:typeof body.comment==='string'?body.comment.trim():'',decision:body.decision as 'accept'|'request_changes'}
   let reviewMessageId:string|null=null
   if(typeof body.comment==='string'&&body.comment.trim()){reviewMessageId=s.message(String(row.conversation_id),{senderContactId:s.human().id,origin:'human',text:(body.decision==='accept'?'验收意见：':'修改意见：')+body.comment.trim(),mentions:[],resources:[],actionIds:[],turnId:null}).id}
@@ -221,7 +274,8 @@ function card(s:ChatService,key:string):WorkbenchCard{
  const [source,id]=key.split(':') as [string,string]
  if(source==='work'){
   const w=personalWork(s,id),awaiting=w.allowedActions.includes('accept')||w.allowedActions.includes('activate')||w.allowedActions.includes('review')
-  return WorkbenchCard.parse({id:`workbench_${hash(key).slice(0,40)}`,source:'personal_task',taskId:id,title:w.title,goal:w.goal,category:w.status==='completed'?'completed':awaiting?'awaiting_me':'ongoing',status:w.status,owner:w.owner,participants:w.participants,summaryOnly:w.summaryOnly,progress:{completed:w.status==='completed'?1:0,total:1,label:w.result?.changesRequested?'待修改':w.status==='awaiting_review'?'结果待验收':w.status==='running'?'实际模型处理中':w.status==='completed'?'指定结果已验收':'尚未验收'},result:w.result,conversationId:w.conversationId,version:w.version,updatedAt:w.updatedAt,allowedActions:w.allowedActions})
+  const label=w.workbenchJob?.status==='pending_device'?'等待桌面工作台':w.workbenchJob?.status==='running'?'桌面工作台已领取':w.workbenchJob?.failure==='missing_input'?'缺少已确认的原件':w.workbenchJob?.status==='blocked'?'文件交付受阻':w.result?.changesRequested?'待修改':w.status==='awaiting_review'?'结果待验收':w.status==='running'?'实际模型处理中':w.status==='completed'?'指定结果已验收':'尚未验收'
+  return WorkbenchCard.parse({id:`workbench_${hash(key).slice(0,40)}`,source:'personal_task',taskId:id,title:w.title,goal:w.goal,category:w.status==='completed'?'completed':awaiting?'awaiting_me':'ongoing',status:w.status,owner:w.owner,participants:w.participants,summaryOnly:w.summaryOnly,progress:{completed:w.status==='completed'?1:0,total:1,label},result:w.result,conversationId:w.conversationId,version:w.version,updatedAt:w.updatedAt,allowedActions:w.allowedActions})
  }
  if(source==='schedule'){
   const f=followup(s,id),result=f.lastRun?.outputMessageId?(()=>{try{const m=s.projectedMessage(f.lastRun!.outputMessageId!);return m.text?{messageId:m.id,deliverableId:null,summary:m.text,accepted:false}:null}catch{return null}})():null

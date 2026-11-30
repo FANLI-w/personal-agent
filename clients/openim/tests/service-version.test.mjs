@@ -21,13 +21,19 @@ test('only a successful schema-validated API response can establish the public s
  await api.researchApi('session');assert.equal(api.getServiceVersion(),'0.45.0');
 });
 
-test('scoped memory follows the capability advertisement across servers sharing contract 0.60.0', async t => {
+test('scoped memory is negotiated independently of the workbench jobs version', async t => {
  const oldFetch = globalThis.fetch;
  t.after(() => { globalThis.fetch = oldFetch; });
- const versionHeaders = { 'X-Contract-Version': '0.60.0' };
+ globalThis.fetch = async () => Response.json(session, { headers: { 'X-Contract-Version': '0.60.0' } });
+ await api.researchApi('session');
+ assert.equal(api.hasAssistantWorkbenchJobs(), true);
+ assert.equal(api.getScopedMemorySupport(), false);
+
+ const versionHeaders = { 'X-Contract-Version': '0.61.0' };
  const featureHeaders = { ...versionHeaders, [api.scopedMemoryHeader]: 'files-v1' };
  globalThis.fetch = async () => Response.json(session, { headers: versionHeaders });
  await api.researchApi('session');
+ assert.equal(api.hasAssistantWorkbenchJobs(), true);
  assert.equal(api.getScopedMemorySupport(), false);
 
  const seen = [];
@@ -39,7 +45,7 @@ test('scoped memory follows the capability advertisement across servers sharing 
  globalThis.fetch = async () => Response.json({ data: {} }, { headers: versionHeaders });
  await assert.rejects(api.researchApi('session'));
  assert.equal(api.getScopedMemorySupport(), true);
- globalThis.fetch = async () => Response.json({ data: { status: 'ok', contractVersion: '0.60.0' } });
+ globalThis.fetch = async () => Response.json({ data: { status: 'ok', contractVersion: '0.61.0' } });
  await api.readWorkspaceAvailability();
  assert.equal(api.getScopedMemorySupport(), false);
  assert.deepEqual(seen, [true, false]);

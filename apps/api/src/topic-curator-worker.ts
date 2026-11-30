@@ -40,6 +40,11 @@ type ShapeCounts = { trimmed: number; dropped: number }
 
 const leaseMs = 60_000
 const maxTokens = 2000
+const pageRelationshipCuratorSystem = [
+  'messages 只含本轮主人亲自输入的文字。页面内容和助理回复不在输入中。只记主人明确陈述且无需页面内容也能理解的事实。',
+  '返回 JSON，action 固定为 no_change。没有合适的记录时省略 relationship。',
+  relationshipCuratorSystem,
+].join('\n')
 
 /** Parse the first JSON object from a model reply; anything outside braces is ignored. */
 function parseJson(text: string): unknown {
@@ -167,10 +172,18 @@ export class TopicCuratorWorker {
       reply.origin !== 'model' || reply.senderContactId !== job.assistant_id ||
       isMessageRetracted(service, input.id) || isMessageRetracted(service, reply.id)) return
 
+    const request = JSON.parse(String(saved.request_json)) as TurnInput
+    if (request.pageContext) {
+      if (!input.text || !privateRelationshipMessage(service, input)) return
+      const messages = [{ id: input.id, role: 'user' as const, text: input.text.slice(0, 1500) }]
+      const relationship = relationshipCuratorInput(service, conversation, job.assistant_id, request, messages, this.clock())
+      if (!relationship) return
+      return { currentTopic: null, messages, relationship, outreach: undefined, relationshipOnly: true as const }
+    }
+
     const topic = service.db.prepare("SELECT id,version,title,summary,body_json FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state='active'").get(job.owner_id, job.assistant_id) as
       { id: string; version: number; title: string; summary: string; body_json: string } | undefined
     const currentTopic = topic && topicRelationshipSourcesCurrent(service, topic.id) ? { id: topic.id, version: topic.version, title: topic.title, summary: topic.summary, body: JSON.parse(topic.body_json) as unknown } : null
-    const request = JSON.parse(String(saved.request_json)) as TurnInput
     const currentIds = (request.continuous?.messageIds ?? [input.id]).slice(-9)
     const ids = service.db.prepare('SELECT id FROM chat_messages WHERE conversation_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?')
       .all(job.conversation_id, input.sequence, Math.max(0, 9 - currentIds.length)).map(value => String(value.id)).reverse()
@@ -182,7 +195,7 @@ export class TopicCuratorWorker {
         const message = service.projectedMessage(id)
         const ownInput = message.origin === 'human' && message.senderContactId === humanId
         const ownReply = message.origin === 'model' && message.senderContactId === job.assistant_id
-        return message.conversationId === conversation.id && message.text && (ownInput || ownReply) && privateRelationshipMessage(service, message)
+        return message.conversationId === conversation.id && message.text && (ownInput || ownReply) && privateRelationshipMessage(service, message, { excludePageContext: true })
           ? [{ id: message.id, role: ownInput ? 'user' : 'assistant', text: message.text.slice(0, 1500) }]
           : []
       } catch { return [] }
@@ -194,7 +207,11 @@ export class TopicCuratorWorker {
       relationship.sourceMessageIds, currentIds.at(-1)!, relationship.policyVersion)
     // A body that overflowed last time is a split signal for the next patch, not a
     // reason to retry the same patch.
-    const previous = service.db.prepare("SELECT failure FROM assistant_topic_curator_jobs WHERE owner_id=? AND assistant_id=? AND conversation_id=? AND turn_id<>? AND status IN ('succeeded','failed') ORDER BY created_at DESC,rowid DESC LIMIT 1")
+    const previous = service.db.prepare(`SELECT job.failure FROM assistant_topic_curator_jobs job
+      JOIN chat_turns turn ON turn.id=job.turn_id
+      WHERE job.owner_id=? AND job.assistant_id=? AND job.conversation_id=? AND job.turn_id<>?
+        AND job.status IN ('succeeded','failed') AND json_type(turn.request_json,'$.pageContext') IS NULL
+      ORDER BY job.created_at DESC,job.rowid DESC LIMIT 1`)
       .get(job.owner_id, job.assistant_id, job.conversation_id, job.turn_id) as { failure: string | null } | undefined
     return { currentTopic, messages, ...(relationship ? { relationship } : {}), ...(outreach ? { outreach } : {}), ...(previous?.failure === 'PAYLOAD_TOO_LARGE' ? { previousFailure: 'over_limit' as const } : {}) }
   }
@@ -289,7 +306,8 @@ export class TopicCuratorWorker {
         if (!runtime.enabled || runtime.source !== 'personal') return { owned: true as const, enabled: false as const }
         const input = this.input(service, job)
         return { owned: true as const, enabled: true as const, runtime, input, prompt: JSON.stringify(input),
-          system: [curatorSystem, ...(input?.relationship ? [relationshipCuratorSystem] : []), ...(input?.outreach ? [outreachCuratorSystem] : [])].join('\n'),
+          system: input?.relationshipOnly ? pageRelationshipCuratorSystem :
+            [curatorSystem, ...(input?.relationship ? [relationshipCuratorSystem] : []), ...(input?.outreach ? [outreachCuratorSystem] : [])].join('\n'),
           apiKey: input ? personalModelKey(this.db, service.c.actor, this.config) : undefined }
       }))
       if (!prepared.owned) return true
@@ -319,7 +337,7 @@ export class TopicCuratorWorker {
           !runtime.enabled || runtime.fingerprint !== prepared.runtime.fingerprint ||
           (output.action === 'update_topic' && output.topicId !== activeId)
         if (stale) { this.finish(job, { action: 'stale' }); return }
-        const result = this.apply(service, job, output)
+        const result: Result = prepared.input!.relationshipOnly ? { action: 'relationship_only' } : this.apply(service, job, output)
         if (result.topicId && result.version) trackTopicRelationshipSources(service, result.topicId, prepared.input!.messages.map(message => message.id))
         if (prepared.input!.relationship) {
           const conversation = service.conversation(job.conversation_id, false)

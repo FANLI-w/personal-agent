@@ -22,7 +22,6 @@ import { transientReadFailure } from "./read-errors";
 import { TaskWeekSchedule, taskDate, taskDeadline, taskSchedule } from "./TaskWeekSchedule";
 import { TaskDeliveryDownload } from "./TaskDeliveryDownload";
 import { deliveryDisplaySummary } from "./task-delivery-command";
-import { assistantPageList, useReportAssistantPageContext } from "./assistant-page-context";
 
 type Filter = "all" | "review" | "deadline";
 
@@ -157,13 +156,6 @@ export function ResearchTeamWorkbench({
   const pageCount = Math.max(1, Math.ceil(visible.length / 8)),
     currentPage = Math.min(page, pageCount);
   const selectedRow = rows.find((row) => row.task.id === selectedTask);
-  useReportAssistantPageContext(laboratory ? {
-    kind: "task",
-    label: scope === "lab" ? "任务 · 团队可见" : "任务 · 我参与的团队任务",
-    selection: selectedRow ? { kind: "research_task", id: selectedRow.task.id, label: selectedRow.task.title, version: selectedRow.task.version } : undefined,
-    reference: selectedRow ? { kind: "research_task", id: selectedRow.task.id, version: selectedRow.task.version } : undefined,
-    read: async () => assistantPageList("当前课题组任务列表", visible.flatMap(group => group.matches.map(row => `${row.task.title} · ${teamTaskStatus(row.task)}`))),
-  } : undefined, 1);
   if (!actor) return <p role="status">正在确认课题组身份…</p>;
   if (!laboratory)
     return (

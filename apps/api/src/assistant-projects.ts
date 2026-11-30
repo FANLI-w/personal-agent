@@ -13,6 +13,9 @@ import { isMessageRetracted } from './chat-message-actions.js'
 import { localInstant, parts } from './personal-time.js'
 import { normalizeProjectDeadline } from './assistant-project-deadline.js'
 import { dispatchProjectAgent, inspectProjectAgentResult, retryProjectOutputLimit, sendProjectDecision, evaluateHumanCommitment } from './assistant-project-actions.js'
+import { assistantWorkbenchJob, initializeAssistantWorkbench, reviseAssistantWorkbench } from './assistant-workbench.js'
+import { workbenchArtifactRequest } from './assistant-workbench-intent.js'
+import type { TurnInput } from './chat.js'
 
 type Row = Record<string, SQLOutputValue>
 type Input = z.infer<typeof PersonalAssistantProjectInput>
@@ -59,7 +62,7 @@ export function assistantProject(s:ChatService,id:string) {
  // Reads do not repeat execution. Existing task controls remain the authority
  // for cancellation and acceptance; private project details stay owner-only.
  const work=personalWork(s,String(row.work_task_id))
- return {id,workTaskId:String(row.work_task_id),conversationId:String(row.conversation_id),title:doc.title,goal:doc.goal,dueAt:doc.dueAt,dueDate:doc.dueDate,checkAt:row.due_at?String(row.due_at):null,checkpointKind:doc.dueAt?'instant':doc.dueDate?'date_end':null,timeZone:doc.timeZone,status:work.status==='cancelled'?'cancelled':work.status==='completed'?'completed':String(row.status),version:Number(row.version),commitments:s.db.prepare('SELECT * FROM assistant_project_commitments WHERE project_id=? ORDER BY position').all(id).map(c=>({...commitmentContext(c),status:String(c.status),outputMessageId:c.output_message_id?String(c.output_message_id):null,failure:c.failure?String(c.failure):null})),createdAt:String(row.created_at),updatedAt:String(row.updated_at)}
+ return {id,workTaskId:String(row.work_task_id),conversationId:String(row.conversation_id),title:doc.title,goal:doc.goal,dueAt:doc.dueAt,dueDate:doc.dueDate,checkAt:row.due_at?String(row.due_at):null,checkpointKind:doc.dueAt?'instant':doc.dueDate?'date_end':null,timeZone:doc.timeZone,status:work.status==='cancelled'?'cancelled':work.status==='completed'?'completed':String(row.status),version:Number(row.version),commitments:s.db.prepare('SELECT * FROM assistant_project_commitments WHERE project_id=? ORDER BY position').all(id).map(c=>({...commitmentContext(c),status:String(c.status),outputMessageId:c.output_message_id?String(c.output_message_id):null,failure:c.failure?String(c.failure):null})),workbenchJob:work.workbenchJob,createdAt:String(row.created_at),updatedAt:String(row.updated_at)}
 }
 function validateSources(s:ChatService,input:Input) {
  for(const id of input.sourceMessageIds){s.projectedMessage(id);if(isMessageRetracted(s,id))fail('FORBIDDEN')}
@@ -104,6 +107,10 @@ export function requestAssistantProjectRevision(s:ChatService,id:string,messageI
  if(message.conversationId!==row.conversation_id||message.origin!=='human'||message.senderContactId!==s.human().id)fail('FORBIDDEN')
  const key=`review-request:${messageId}`
  if(s.db.prepare('SELECT 1 FROM assistant_project_events WHERE project_id=? AND event_key=?').get(id,key))return
+ if(reviseAssistantWorkbench(s,row,messageId,comment,at)){
+  event(s,id,null,key,'owner_revision',{messageId,comment},at,messageId)
+  return
+ }
  const doc=decode<Input>(row.document),source=s.db.prepare('SELECT document FROM chat_turns WHERE id=?').get(row.source_turn_id!)!,coordinator=decode<{agentContactId:string}>(source.document).agentContactId
  const rows=s.db.prepare('SELECT * FROM assistant_project_commitments WHERE project_id=? ORDER BY position').all(id)
  const previousOutputs=latestOutputs(rows),previous=previousOutputs.map(c=>s.projectedMessage(String(c.output_message_id)).text??'').join('\n\n').slice(0,16000)
@@ -125,10 +132,13 @@ export function createAssistantProject(s:ChatService,raw:unknown,source:{turnId:
  const turn=s.db.prepare('SELECT owner_id,conversation_id,document,request_json FROM chat_turns WHERE id=?').get(source.turnId)
  if(!turn||turn.owner_id!==s.c.actor.id||decode<{inputMessageId:string}>(turn.document).inputMessageId!==source.messageId||turn.conversation_id!==source.conversationId)fail('FORBIDDEN')
  const message=s.projectedMessage(source.messageId),group=s.conversation(source.conversationId,false)
- if(message.origin!=='human'||message.senderContactId!==s.human().id||group.kind!=='personal'||group.ownerMemberId!==s.c.actor.id||!currentTurnText(s,source.turnId).includes(input.authorizationEvidence))fail('FORBIDDEN')
+ const ownerText=currentTurnText(s,source.turnId),artifactRequest=workbenchArtifactRequest(ownerText)
+ if(message.origin!=='human'||message.senderContactId!==s.human().id||group.kind!=='personal'||group.ownerMemberId!==s.c.actor.id||isMessageRetracted(s,message.id)||!ownerText.includes(input.authorizationEvidence))fail('FORBIDDEN')
+ if(input.workbench?artifactRequest?.format!==input.workbench.format:artifactRequest!==undefined)fail('FORBIDDEN')
  const old=s.db.prepare('SELECT id FROM assistant_projects WHERE source_turn_id=? AND owner_id=?').get(source.turnId,s.c.actor.id)
  if(old)return assistantProject(s,String(old.id))
- const batch=decode<{continuous?:{messageIds:string[]}}>(turn.request_json).continuous?.messageIds??[source.messageId]
+ const turnInput=decode<TurnInput>(turn.request_json),batch=turnInput.continuous?.messageIds??[source.messageId]
+ if(input.workbench&&batch.some(id=>isMessageRetracted(s,id)))fail('FORBIDDEN')
  normalizeProjectDeadline(input,batch.map(id=>s.projectedMessage(id)))
  if(Number(s.db.prepare("SELECT count(*) n FROM assistant_projects WHERE owner_id=? AND status IN ('active','blocked','awaiting_review')").get(s.c.actor.id)!.n)>=50)fail('RATE_LIMITED')
  const coordinator=decode<{agentContactId:string}>(turn.document).agentContactId
@@ -143,13 +153,14 @@ export function createAssistantProject(s:ChatService,raw:unknown,source:{turnId:
  for(const time of [projectCheck,...input.commitments.map(c=>checkpoint(c,input.timeZone))])if(time&&(Date.parse(time)<=now||Date.parse(time)>now+3*366*86400000))fail('VALIDATION_ERROR')
  input.dueAt=input.dueAt?new Date(input.dueAt).toISOString():null
  for(const commitment of input.commitments)commitment.dueAt=commitment.dueAt?new Date(commitment.dueAt).toISOString():null
+ const document=initializeAssistantWorkbench(s,input,ownerText,batch,{coordinator,reference:turnInput.pageContext?.reference,chatAttachment:turnInput.fileSource?.messageId})
  const work=createWork(s,{title:input.title,goal:input.goal,contactIds:[coordinator],agentContactId:coordinator},{turnId:source.turnId,conversationId:source.conversationId,messageId:source.messageId})
  const workRow=s.db.prepare('SELECT document FROM personal_work_tasks WHERE id=?').get(work.id)!
  const workDoc=decode<Record<string,unknown>>(workRow.document)
  s.db.prepare("UPDATE personal_work_tasks SET status='active',conversation_id=?,document=?,version=version+1,updated_at=? WHERE id=?").run(group.id,JSON.stringify(workDoc),at,work.id)
  s.db.prepare("UPDATE personal_work_participants SET status='accepted' WHERE task_id=?").run(work.id)
  const id=randomUUID()
- s.db.prepare('INSERT INTO assistant_projects VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,s.c.actor.id,work.id,source.turnId,source.conversationId,source.messageId,'active',projectCheck,at,1,JSON.stringify(input),at,at)
+ s.db.prepare('INSERT INTO assistant_projects VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,s.c.actor.id,work.id,source.turnId,source.conversationId,source.messageId,'active',projectCheck,at,1,JSON.stringify(document),at,at)
  for(const c of input.commitments)insertCommitment(s,id,{...c,phase:'work',parentCommitmentId:null,round:0},at)
  event(s,id,null,'created','created',{commitments:input.commitments.length},at)
  return assistantProject(s,id)
@@ -310,11 +321,16 @@ export class AssistantProjectWorker {
    return true
   }
   const current=this.db.prepare('SELECT * FROM assistant_project_commitments WHERE project_id=? ORDER BY position').all(row.id!)
-  const pending=current.some(c=>['pending','running','waiting'].includes(String(c.status))),blocked=current.some(c=>c.status==='blocked')
+  const job=assistantWorkbenchJob(s,String(row.work_task_id)),devicePending=job?.status==='pending_device'||job?.status==='running'
+  const pending=devicePending||current.some(c=>['pending','running','waiting'].includes(String(c.status))),blocked=job?.status==='blocked'||current.some(c=>c.status==='blocked')
+  if(job?.status==='blocked'){
+   const explanation=job.failure==='missing_input'?'需要的原件或母版尚未在当前资料范围内确认。请把准确原件选入后重新交代这项工作。':'工作台未能提交要求格式的文件。可以从任务查看执行记录和缺少的成果。'
+   once(s,row,`workbench-blocked:${job.requestId}`,explanation,at)
+  }
   if(!pending){
    const status=blocked?'blocked':'awaiting_review'
    if(row.status!==status){
-    if(!blocked){
+    if(!blocked&&!job){
      const outputs=latestOutputs(current)
      const summary=outputs.map(c=>`${outputs.length>1?`【${commitmentContext(c).title}】\n`:''}${s.projectedMessage(String(c.output_message_id)).text??''}`).join('\n\n')
      const text=outputs.length?`整理好了，你看一下。\n\n${summary}`:`关联任务里已经记录了完成结果，你看一下。`
@@ -327,7 +343,7 @@ export class AssistantProjectWorker {
   if(row.due_at&&String(row.due_at)<=at){
    const alreadyRaised=s.db.prepare("SELECT 1 FROM assistant_project_events WHERE project_id=? AND kind='decision' AND (created_at>=? OR event_key LIKE 'advance-check:%') LIMIT 1").get(row.id!,row.due_at!)
    if(alreadyRaised)event(s,String(row.id),null,'deadline','deadline_evaluated',{pending,blocked},at)
-   else once(s,row,'deadline',`“${actionContext(row).title}”已到约定时间。${pending?`仍有${current.filter(c=>['pending','running','waiting'].includes(String(c.status))).length}项待交付。`:blocked?'仍有待处理的缺项或决定。':'助理产出已核对，等待你验收。'}已保留实际运行与缺项记录。`,at)
+   else once(s,row,'deadline',`“${actionContext(row).title}”已到约定时间。${pending?`仍有${current.filter(c=>['pending','running','waiting'].includes(String(c.status))).length+Number(devicePending)}项待交付。`:blocked?'仍有待处理的缺项或决定。':'助理产出已核对，等待你验收。'}已保留实际运行与缺项记录。`,at)
   }
   const nextTimes=current.filter(c=>['pending','waiting'].includes(String(c.status))).map(c=>Math.max(now+30000,Date.parse(String(c.next_at))))
   if(current.some(c=>c.status==='running'))nextTimes.push(now+30000)

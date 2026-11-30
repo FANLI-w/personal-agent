@@ -48,3 +48,8 @@ export function supportsLiteratureRecommendations() {
   const [major, minor] = version.split(".").map(Number);
   return major === 0 && minor >= 55;
 }
+export function hasAssistantWorkbenchJobs() {
+  if (!version) return false;
+  const [major, minor] = version.split(".").map(Number);
+  return major === 0 && minor >= 60;
+}

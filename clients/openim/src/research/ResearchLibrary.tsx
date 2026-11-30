@@ -1,6 +1,5 @@
 import { Alert, App, Button, Input, Modal, Select, Segmented } from "antd";
 import { FileTextOutlined, FolderOutlined, UploadOutlined } from "@ant-design/icons";
-import { assistantPageList, useReportAssistantPageContext } from "./assistant-page-context";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from 'react-router-dom';
 import type { ResponseFor } from "@research-agent-platform/contracts";
@@ -90,18 +89,6 @@ function SourceDetail({ id, collection, onVersion, onChanged, onClose }: { id: s
   const source = data?.file.collectionId === collection.id ? data.file : undefined;
   const selectedVersion = data?.versions.find(v => v.version === (version ?? source?.version));
   const available = source?.status === "available" && collection.status === "available";
-  const label = selectedVersion?.metadata.title || selectedVersion?.filename;
-  useReportAssistantPageContext(available && selectedVersion && label ? {
-    kind: "library",
-    label: collection.name,
-    selection: {
-      kind: selectedVersion.mediaType === "application/pdf" || selectedVersion.metadata.doi ? "research_file" : "document",
-      id,
-      label,
-      version: selectedVersion.version,
-    },
-    reference: { kind: "research_file", id, version: selectedVersion.version },
-  } : undefined, 2);
   const withdraw = async () => {
     if (!source || busy) return;
     const { isCurrent } = operation.capture(); setBusy(true); setError("");
@@ -192,15 +179,6 @@ function LibraryBody() {
     : undefined;
   const collection = shownCollections?.find(c => c.id === selectedId) ?? (!selectedId ? shownCollections?.[0] : undefined);
   const files = useResearchRead((signal) => researchApi("researchFiles", { params: { id: collection!.id }, query: { limit: 100 }, signal }), `library-files:${collection?.id}`, !!collection && !collection.externalSource);
-  useReportAssistantPageContext({
-    kind: "library",
-    label: "共享原件",
-    selection: collection ? { kind: "research_collection", id: collection.id, label: collection.name, version: collection.version } : undefined,
-    reference: collection ? { kind: "research_collection", id: collection.id, version: collection.version } : undefined,
-    read: async () => collection
-      ? assistantPageList("集合中的文件", files.data?.data.map(file => file.metadata.title || file.filename) ?? [])
-      : assistantPageList("可见资料集合", shownCollections?.map(item => item.name) ?? []),
-  }, 1);
   const collectionTaskId = collection && deliveryTaskId(collection);
   const singleDeliveryFile =
     collectionTaskId && collection?.fileCount === 1 && files.data?.data.length === 1 &&

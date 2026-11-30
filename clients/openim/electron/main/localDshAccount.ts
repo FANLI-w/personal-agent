@@ -60,12 +60,15 @@ export async function dshAccount(event: Electron.IpcMainInvokeEvent) {
 }
 
 export async function createDshRelay(account: Awaited<ReturnType<typeof dshAccount>>, hooks?: {
-  taskContext: (sessionId:string)=>Promise<{content:string}>;
+  taskContext: (sessionId:string)=>Promise<{content:string; workbenchFormat?: string}>;
   taskFeedback: (value:{sessionId:string;seq:number;messageId:string;text:string})=>Promise<unknown>;
+  taskSources?: (sessionId:string)=>Promise<unknown>;
+  taskOutput?: (sessionId:string,document:unknown)=>Promise<unknown>;
 }) {
   const secret = randomBytes(32).toString('hex'), pending = new Set<Electron.ClientRequest>();
   const sockets = new Set<Socket>();
   let closed = false;
+  let workbenchReady = false;
   const server = createServer(async (req, res) => {
     const failure = (code: number, message: string) => {
       if (res.destroyed || res.writableEnded) return;
@@ -75,15 +78,27 @@ export async function createDshRelay(account: Awaited<ReturnType<typeof dshAccou
     };
     const key = req.headers.authorization?.replace(/^Bearer /, '') || req.headers['x-api-key'];
     if (closed || req.headers.origin || typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key) || !timingSafeEqual(Buffer.from(key), Buffer.from(secret))) { failure(401, 'DeepChat session required'); return; }
-    if(req.method==='POST'&&['/acceptcat/task-context','/acceptcat/task-feedback'].includes(req.url||'')){
+    if(req.method==='POST'&&['/acceptcat/task-context','/acceptcat/task-feedback','/acceptcat/task-worker-ready',
+      '/acceptcat/task-sources','/acceptcat/task-output'].includes(req.url||'')){
       try{
         await account.valid();let length=0;const chunks:Buffer[]=[];
-        for await(const chunk of req){length+=chunk.length;if(length>16000)throw Error('Input too large');chunks.push(Buffer.from(chunk));}
+        const limit = req.url === '/acceptcat/task-output' ? 400000 : 16000;
+        for await(const chunk of req){length+=chunk.length;if(length>limit)throw Error('Input too large');chunks.push(Buffer.from(chunk));}
         const value=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if(req.url==='/acceptcat/task-worker-ready'){
+          if(value.version!==1||!hooks?.taskOutput||!hooks.taskSources)throw Error('Workbench worker is unavailable');
+          await account.valid();workbenchReady=true;res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end('{}');return;
+        }
         if(!hooks||typeof value.sessionId!=='string'||!/^acceptcat-[A-Za-z0-9_-]{1,128}$/.test(value.sessionId)){
           res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({content:''}));return;
         }
-        const result=req.url==='/acceptcat/task-context'?await hooks.taskContext(value.sessionId):await hooks.taskFeedback(value);
+        let result:unknown;
+        if(req.url==='/acceptcat/task-context')result=await hooks.taskContext(value.sessionId);
+        else if(req.url==='/acceptcat/task-feedback')result=await hooks.taskFeedback(value);
+        else {
+          if(!workbenchReady||!value.sessionId.startsWith('acceptcat-job-'))throw Error('Workbench worker is unavailable');
+          result=req.url==='/acceptcat/task-sources'?await hooks.taskSources!(value.sessionId):await hooks.taskOutput!(value.sessionId,value.document);
+        }
         await account.valid();res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(result));
       }catch{failure(403,'DeepChat task context unavailable');}return;
     }
@@ -125,7 +140,7 @@ export async function createDshRelay(account: Awaited<ReturnType<typeof dshAccou
   server.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   const address = server.address(); if (!address || typeof address === 'string') throw Error('本地模型连接启动失败。');
-  return { secret, baseURL: `http://127.0.0.1:${address.port}`, close: async () => {
+  return { secret, baseURL: `http://127.0.0.1:${address.port}`, workbenchReady:()=>!closed&&workbenchReady, close: async () => {
     closed = true; for (const req of pending) req.abort(); pending.clear();
     for (const socket of sockets) socket.destroy();
     await new Promise<void>(resolve => server.close(() => resolve()));

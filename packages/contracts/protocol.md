@@ -2,7 +2,7 @@
 
 ## 分域 Markdown 记忆
 
-提供分域记忆的服务在响应中携带 `X-AcceptCat-Scoped-Memory: files-v1`。契约 0.60.0 为个人、课题组、科研项目分别提供 `GET` 和 `PUT`。
+提供分域记忆的服务在响应中携带 `X-AcceptCat-Scoped-Memory: files-v1`。契约 0.61.0 为个人、课题组、科研项目分别提供 `GET` 和 `PUT`。数据库沿用迁移 052。
 
 | 范围 | 路径 |
 | --- | --- |

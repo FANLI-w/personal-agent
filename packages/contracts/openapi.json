@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Research Agent Platform B0 contract",
-    "version": "0.60.0"
+    "version": "0.61.0"
   },
   "paths": {
     "/api/v1/library/repository": {
@@ -43732,6 +43732,194 @@
         }
       }
     },
+    "/api/v1/me/workbench-jobs": {
+      "get": {
+        "operationId": "assistantWorkbenchJobs",
+        "description": "Owner-only bounded list of pending or recoverable desktop jobs. Read exact job details separately with current task authority.",
+        "x-stage": "CHAT1",
+        "x-implemented": true,
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "CHAT1 contract; implemented",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "maxItems": 50,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "taskId": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                          },
+                          "requestId": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                          }
+                        },
+                        "required": [
+                          "taskId",
+                          "requestId"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                },
+                "example": {
+                  "data": []
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/work/tasks/{id}": {
       "get": {
         "operationId": "personalWorkTask",
@@ -43883,6 +44071,93 @@
                         "fileDeliverySupported": {
                           "default": false,
                           "type": "boolean"
+                        },
+                        "workbenchJob": {
+                          "type": "object",
+                          "properties": {
+                            "requestId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending_device",
+                                "running",
+                                "awaiting_review",
+                                "completed",
+                                "cancelled",
+                                "blocked"
+                              ]
+                            },
+                            "format": {
+                              "type": "string",
+                              "enum": [
+                                "pptx",
+                                "docx",
+                                "xlsx",
+                                "pdf",
+                                "tex"
+                              ]
+                            },
+                            "instructions": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 8000
+                            },
+                            "acceptanceCriteria": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1000
+                            },
+                            "sourceFiles": {
+                              "maxItems": 5,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "sha256": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "version",
+                                  "sha256"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "failure": {
+                              "type": "string",
+                              "enum": [
+                                "missing_input",
+                                "missing_output",
+                                "invalid_output",
+                                "execution_failed",
+                                "execution_stopped",
+                                "authority_changed"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "requestId",
+                            "status",
+                            "format",
+                            "instructions",
+                            "acceptanceCriteria"
+                          ],
+                          "additionalProperties": false
                         },
                         "conversationId": {
                           "anyOf": [
@@ -44477,6 +44752,93 @@
                           "default": false,
                           "type": "boolean"
                         },
+                        "workbenchJob": {
+                          "type": "object",
+                          "properties": {
+                            "requestId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending_device",
+                                "running",
+                                "awaiting_review",
+                                "completed",
+                                "cancelled",
+                                "blocked"
+                              ]
+                            },
+                            "format": {
+                              "type": "string",
+                              "enum": [
+                                "pptx",
+                                "docx",
+                                "xlsx",
+                                "pdf",
+                                "tex"
+                              ]
+                            },
+                            "instructions": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 8000
+                            },
+                            "acceptanceCriteria": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1000
+                            },
+                            "sourceFiles": {
+                              "maxItems": 5,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "sha256": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "version",
+                                  "sha256"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "failure": {
+                              "type": "string",
+                              "enum": [
+                                "missing_input",
+                                "missing_output",
+                                "invalid_output",
+                                "execution_failed",
+                                "execution_stopped",
+                                "authority_changed"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "requestId",
+                            "status",
+                            "format",
+                            "instructions",
+                            "acceptanceCriteria"
+                          ],
+                          "additionalProperties": false
+                        },
                         "conversationId": {
                           "anyOf": [
                             {
@@ -45047,6 +45409,93 @@
                         "fileDeliverySupported": {
                           "default": false,
                           "type": "boolean"
+                        },
+                        "workbenchJob": {
+                          "type": "object",
+                          "properties": {
+                            "requestId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending_device",
+                                "running",
+                                "awaiting_review",
+                                "completed",
+                                "cancelled",
+                                "blocked"
+                              ]
+                            },
+                            "format": {
+                              "type": "string",
+                              "enum": [
+                                "pptx",
+                                "docx",
+                                "xlsx",
+                                "pdf",
+                                "tex"
+                              ]
+                            },
+                            "instructions": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 8000
+                            },
+                            "acceptanceCriteria": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1000
+                            },
+                            "sourceFiles": {
+                              "maxItems": 5,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "sha256": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "version",
+                                  "sha256"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "failure": {
+                              "type": "string",
+                              "enum": [
+                                "missing_input",
+                                "missing_output",
+                                "invalid_output",
+                                "execution_failed",
+                                "execution_stopped",
+                                "authority_changed"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "requestId",
+                            "status",
+                            "format",
+                            "instructions",
+                            "acceptanceCriteria"
+                          ],
+                          "additionalProperties": false
                         },
                         "conversationId": {
                           "anyOf": [
@@ -45628,6 +46077,93 @@
                           "default": false,
                           "type": "boolean"
                         },
+                        "workbenchJob": {
+                          "type": "object",
+                          "properties": {
+                            "requestId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending_device",
+                                "running",
+                                "awaiting_review",
+                                "completed",
+                                "cancelled",
+                                "blocked"
+                              ]
+                            },
+                            "format": {
+                              "type": "string",
+                              "enum": [
+                                "pptx",
+                                "docx",
+                                "xlsx",
+                                "pdf",
+                                "tex"
+                              ]
+                            },
+                            "instructions": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 8000
+                            },
+                            "acceptanceCriteria": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1000
+                            },
+                            "sourceFiles": {
+                              "maxItems": 5,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "sha256": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "version",
+                                  "sha256"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "failure": {
+                              "type": "string",
+                              "enum": [
+                                "missing_input",
+                                "missing_output",
+                                "invalid_output",
+                                "execution_failed",
+                                "execution_stopped",
+                                "authority_changed"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "requestId",
+                            "status",
+                            "format",
+                            "instructions",
+                            "acceptanceCriteria"
+                          ],
+                          "additionalProperties": false
+                        },
                         "conversationId": {
                           "anyOf": [
                             {
@@ -46204,6 +46740,93 @@
                         "fileDeliverySupported": {
                           "default": false,
                           "type": "boolean"
+                        },
+                        "workbenchJob": {
+                          "type": "object",
+                          "properties": {
+                            "requestId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending_device",
+                                "running",
+                                "awaiting_review",
+                                "completed",
+                                "cancelled",
+                                "blocked"
+                              ]
+                            },
+                            "format": {
+                              "type": "string",
+                              "enum": [
+                                "pptx",
+                                "docx",
+                                "xlsx",
+                                "pdf",
+                                "tex"
+                              ]
+                            },
+                            "instructions": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 8000
+                            },
+                            "acceptanceCriteria": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1000
+                            },
+                            "sourceFiles": {
+                              "maxItems": 5,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "sha256": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "version",
+                                  "sha256"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "failure": {
+                              "type": "string",
+                              "enum": [
+                                "missing_input",
+                                "missing_output",
+                                "invalid_output",
+                                "execution_failed",
+                                "execution_stopped",
+                                "authority_changed"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "requestId",
+                            "status",
+                            "format",
+                            "instructions",
+                            "acceptanceCriteria"
+                          ],
+                          "additionalProperties": false
                         },
                         "conversationId": {
                           "anyOf": [
@@ -46782,6 +47405,93 @@
                           "default": false,
                           "type": "boolean"
                         },
+                        "workbenchJob": {
+                          "type": "object",
+                          "properties": {
+                            "requestId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending_device",
+                                "running",
+                                "awaiting_review",
+                                "completed",
+                                "cancelled",
+                                "blocked"
+                              ]
+                            },
+                            "format": {
+                              "type": "string",
+                              "enum": [
+                                "pptx",
+                                "docx",
+                                "xlsx",
+                                "pdf",
+                                "tex"
+                              ]
+                            },
+                            "instructions": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 8000
+                            },
+                            "acceptanceCriteria": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1000
+                            },
+                            "sourceFiles": {
+                              "maxItems": 5,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "sha256": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "version",
+                                  "sha256"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "failure": {
+                              "type": "string",
+                              "enum": [
+                                "missing_input",
+                                "missing_output",
+                                "invalid_output",
+                                "execution_failed",
+                                "execution_stopped",
+                                "authority_changed"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "requestId",
+                            "status",
+                            "format",
+                            "instructions",
+                            "acceptanceCriteria"
+                          ],
+                          "additionalProperties": false
+                        },
                         "conversationId": {
                           "anyOf": [
                             {
@@ -47161,7 +47871,7 @@
     "/api/v1/work/tasks/{id}/result": {
       "post": {
         "operationId": "submitPersonalWorkResult",
-        "description": "Owner/accepted human posts actual result to the canonical conversation; does not mark accepted/completed.",
+        "description": "Submit actual result to the canonical conversation for owner review. A desktop request must match the current owner job, a finished execution, and its linked task-scoped output.",
         "x-stage": "CHAT1",
         "x-implemented": true,
         "security": [
@@ -47243,6 +47953,10 @@
                       ],
                       "additionalProperties": false
                     }
+                  },
+                  "workbenchRequestId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,96}$"
                   }
                 },
                 "required": [
@@ -47387,6 +48101,93 @@
                         "fileDeliverySupported": {
                           "default": false,
                           "type": "boolean"
+                        },
+                        "workbenchJob": {
+                          "type": "object",
+                          "properties": {
+                            "requestId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending_device",
+                                "running",
+                                "awaiting_review",
+                                "completed",
+                                "cancelled",
+                                "blocked"
+                              ]
+                            },
+                            "format": {
+                              "type": "string",
+                              "enum": [
+                                "pptx",
+                                "docx",
+                                "xlsx",
+                                "pdf",
+                                "tex"
+                              ]
+                            },
+                            "instructions": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 8000
+                            },
+                            "acceptanceCriteria": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1000
+                            },
+                            "sourceFiles": {
+                              "maxItems": 5,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "sha256": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "version",
+                                  "sha256"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "failure": {
+                              "type": "string",
+                              "enum": [
+                                "missing_input",
+                                "missing_output",
+                                "invalid_output",
+                                "execution_failed",
+                                "execution_stopped",
+                                "authority_changed"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "requestId",
+                            "status",
+                            "format",
+                            "instructions",
+                            "acceptanceCriteria"
+                          ],
+                          "additionalProperties": false
                         },
                         "conversationId": {
                           "anyOf": [
@@ -47764,6 +48565,326 @@
         }
       }
     },
+    "/api/v1/work/tasks/{id}/workbench-job/blocked": {
+      "post": {
+        "operationId": "blockAssistantWorkbenchJob",
+        "description": "Owner records a verified terminal desktop run with missing or invalid output. No result or completion is created.",
+        "x-stage": "CHAT1",
+        "x-implemented": true,
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{16,128}$"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "workbenchRequestId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "enum": [
+                      "missing_output",
+                      "invalid_output"
+                    ]
+                  }
+                },
+                "required": [
+                  "workbenchRequestId",
+                  "reason"
+                ],
+                "additionalProperties": false
+              },
+              "example": {
+                "workbenchRequestId": "synthetic",
+                "reason": "missing_output"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "CHAT1 contract; implemented",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "requestId": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "pending_device",
+                            "running",
+                            "awaiting_review",
+                            "completed",
+                            "cancelled",
+                            "blocked"
+                          ]
+                        },
+                        "format": {
+                          "type": "string",
+                          "enum": [
+                            "pptx",
+                            "docx",
+                            "xlsx",
+                            "pdf",
+                            "tex"
+                          ]
+                        },
+                        "instructions": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 8000
+                        },
+                        "acceptanceCriteria": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1000
+                        },
+                        "sourceFiles": {
+                          "maxItems": 5,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                              },
+                              "version": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              "sha256": {
+                                "type": "string",
+                                "pattern": "^[a-f0-9]{64}$"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "version",
+                              "sha256"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "failure": {
+                          "type": "string",
+                          "enum": [
+                            "missing_input",
+                            "missing_output",
+                            "invalid_output",
+                            "execution_failed",
+                            "execution_stopped",
+                            "authority_changed"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "requestId",
+                        "status",
+                        "format",
+                        "instructions",
+                        "acceptanceCriteria"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                },
+                "example": {
+                  "data": {
+                    "requestId": "synthetic",
+                    "status": "pending_device",
+                    "format": "pptx",
+                    "instructions": "synthetic",
+                    "acceptanceCriteria": "synthetic"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/work/tasks/{id}/review": {
       "post": {
         "operationId": "reviewPersonalWorkResult",
@@ -47977,6 +49098,93 @@
                         "fileDeliverySupported": {
                           "default": false,
                           "type": "boolean"
+                        },
+                        "workbenchJob": {
+                          "type": "object",
+                          "properties": {
+                            "requestId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending_device",
+                                "running",
+                                "awaiting_review",
+                                "completed",
+                                "cancelled",
+                                "blocked"
+                              ]
+                            },
+                            "format": {
+                              "type": "string",
+                              "enum": [
+                                "pptx",
+                                "docx",
+                                "xlsx",
+                                "pdf",
+                                "tex"
+                              ]
+                            },
+                            "instructions": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 8000
+                            },
+                            "acceptanceCriteria": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1000
+                            },
+                            "sourceFiles": {
+                              "maxItems": 5,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "sha256": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "version",
+                                  "sha256"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "failure": {
+                              "type": "string",
+                              "enum": [
+                                "missing_input",
+                                "missing_output",
+                                "invalid_output",
+                                "execution_failed",
+                                "execution_stopped",
+                                "authority_changed"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "requestId",
+                            "status",
+                            "format",
+                            "instructions",
+                            "acceptanceCriteria"
+                          ],
+                          "additionalProperties": false
                         },
                         "conversationId": {
                           "anyOf": [
@@ -48548,6 +49756,93 @@
                         "fileDeliverySupported": {
                           "default": false,
                           "type": "boolean"
+                        },
+                        "workbenchJob": {
+                          "type": "object",
+                          "properties": {
+                            "requestId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending_device",
+                                "running",
+                                "awaiting_review",
+                                "completed",
+                                "cancelled",
+                                "blocked"
+                              ]
+                            },
+                            "format": {
+                              "type": "string",
+                              "enum": [
+                                "pptx",
+                                "docx",
+                                "xlsx",
+                                "pdf",
+                                "tex"
+                              ]
+                            },
+                            "instructions": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 8000
+                            },
+                            "acceptanceCriteria": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1000
+                            },
+                            "sourceFiles": {
+                              "maxItems": 5,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "sha256": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "version",
+                                  "sha256"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "failure": {
+                              "type": "string",
+                              "enum": [
+                                "missing_input",
+                                "missing_output",
+                                "invalid_output",
+                                "execution_failed",
+                                "execution_stopped",
+                                "authority_changed"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "requestId",
+                            "status",
+                            "format",
+                            "instructions",
+                            "acceptanceCriteria"
+                          ],
+                          "additionalProperties": false
                         },
                         "conversationId": {
                           "anyOf": [
@@ -90274,7 +91569,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.60.0"
+                          "const": "0.61.0"
                         },
                         "checks": {
                           "type": "object",
@@ -90333,7 +91628,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.60.0",
+                    "contractVersion": "0.61.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",
@@ -90507,7 +91802,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.60.0"
+                          "const": "0.61.0"
                         },
                         "checks": {
                           "type": "object",
@@ -90566,7 +91861,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.60.0",
+                    "contractVersion": "0.61.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",
@@ -90718,7 +92013,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.60.0"
+                          "const": "0.61.0"
                         },
                         "checks": {
                           "type": "object",
@@ -90777,7 +92072,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.60.0",
+                    "contractVersion": "0.61.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",

@@ -44,7 +44,7 @@ export function relationshipTurn(s: ChatService, conversation: Conversation, ass
 }
 
 export function relationshipLearningVersion(s: ChatService, conversation: Conversation, assistantId: string, input: TurnInput) {
-  if (input.pageContext || !relationshipTurn(s, conversation, assistantId, input)) return undefined
+  if (!relationshipTurn(s, conversation, assistantId, input)) return undefined
   const policy = assistantProactiveSettings(s.db, s.c.actor.id)
   return policy.learnFromChat ? policy.version : undefined
 }
@@ -184,13 +184,15 @@ export function safeRelationshipText(text: string) {
   return !/```|https?:\/\/|(?:^|\s)[a-z]:[\\/]|(?:^|\s)\/(?:home|users|tmp)\/|\b(?:api[_ -]?key|password|access[_ -]?token|bearer\s+|secret[_ -]?key)\b|(?:不要|别)(?:记住|保存|记录)|仅供|只是(?:举例|引用)|(?:密钥|令牌|密码)[：:=]|\b(?:do not|don['’]t|never)\s+(?:save|remember|store|record)\b|\b(?:sk-(?:proj-)?[A-Za-z0-9_-]{12,}|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})\b/i.test(text)
 }
 
-export function privateRelationshipMessage(s: ChatService, message: ChatMessage) {
+export function privateRelationshipMessage(s: ChatService, message: ChatMessage, { excludePageContext = false } = {}) {
   if (!message.text || message.resources.length || message.mentions.length ||
     !safeRelationshipText(message.text) || sensitiveFact.test(message.text) || relationshipSourceSuppressed(s, message.id)) return false
   if (message.turnId) {
     const receipt = s.db.prepare('SELECT request_json FROM chat_turns WHERE id=?').get(message.turnId)
     if (receipt) {
       const input = JSON.parse(String(receipt.request_json)) as TurnInput
+      // Page replies may quote evidence available only to the foreground turn.
+      if (input.pageContext && (message.origin === 'model' || excludePageContext)) return false
       if (input.memoryReceipt || input.followupReceipt || input.scheduledFollowupId || input.externalAgent || input.consultationVersion !== undefined ||
         input.fileSource || input.fileDocument || (message.origin === 'model' && input.librarySnapshot) || input.context?.length || input.skill || input.purpose ||
         input.delegatedByTurnId || input.projectExecution || input.intakeOutputLimitRecovery || input.workTaskId) return false
@@ -203,8 +205,12 @@ export function privateRelationshipMessage(s: ChatService, message: ChatMessage)
 type Evidence = { id: string; text: string }
 export function relationshipCuratorInput(s: ChatService, conversation: Conversation, assistantId: string, input: TurnInput, evidence: Evidence[], now: number) {
   const version = relationshipLearningVersion(s, conversation, assistantId, input)
-  if (!version || version !== input.relationshipLearningVersion || !evidence.length) return undefined
-  const query = evidence.map(message => message.text).join('\n')
+  if (!version || version !== input.relationshipLearningVersion) return undefined
+  const sources = input.pageContext
+    ? evidence.filter(({ text }) => !unreliableFactSource.test(text) && !/[吗嘛么][。.!！\s]*$/u.test(text))
+    : evidence
+  if (!sources.length) return undefined
+  const query = sources.map(message => message.text).join('\n')
   const availableRows = recentRows(s, now, assistantId).filter(value => value.kind !== 'experience' && available(s, value, now))
   const threads = availableRows.filter(value => value.kind === 'open_thread')
     .map(value => ({ id: value.id, version: value.version, subject: value.subject!, status: value.status, score: relatedScore(value.subject!, query) }))
@@ -214,7 +220,7 @@ export function relationshipCuratorInput(s: ChatService, conversation: Conversat
   const personalFacts = availableRows.filter(value => value.kind === 'personal_fact')
     .map(value => ({ subject: value.subject!, score: relatedScore(value.subject!, query) }))
     .sort((a, b) => b.score - a.score).slice(0, 8).map(({ subject }) => subject)
-  return { policyVersion: version, sourceMessageIds: evidence.map(value => value.id), openThreads, personalFacts,
+  return { policyVersion: version, sourceMessageIds: sources.map(value => value.id), openThreads, personalFacts,
     ...(closedThreads.length ? { closedThreads } : {}) }
 }
 

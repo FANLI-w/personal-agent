@@ -28,7 +28,6 @@ async function fixture(pendingCount = 0) {
     "./usePersonalOperation": { usePersonalOperation: () => ({ capture: () => ({ isCurrent: () => true }) }) },
     "./useResearchContactChat": { useResearchContactChat: () => () => {} },
     "./contact-directory": { sortDirectoryContacts: value => value },
-    "./assistant-page-context": { useReportAssistantPageContext() {} },
     "./contact-requests": {
       pendingFriendRequestColor: "#b52732",
       pendingFriendRequestLabel: count => `${count} 条待处理的好友申请`,

@@ -6,6 +6,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { buildLocalDshRuntime } from '../../../integrations/deepseek-harness/desktop/build.mjs';
@@ -18,7 +19,7 @@ const bundled = await esbuild.build({ entryPoints: [path.join(client, 'electron/
   plugins: [{ name: 'isolated-window-authority', setup(build) { build.onLoad({filter:/teamLibraryManage\.ts$/},()=>({contents:'export const teamLibraryContext=e=>globalThis.teamLibraryFixture(e);',loader:'js'}));build.onLoad({ filter: /localFolderManage\.ts$/ }, () => ({ contents: 'export const authority=e=>({contents:e.sender});', loader: 'js' })); } }],
 });
 const runtimeCode = buildLocalDshRuntime(client).outputFiles[0].text;
-async function fixture(t, library, kind = "research") {
+async function fixture(t, library, kind = "research", { scopedMemory = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'acceptcat-material-bridge-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, 'work'));
@@ -29,11 +30,14 @@ async function fixture(t, library, kind = "research") {
   const downloadSizes=[], submissions=[];
   let fileDeliverySupported=true;
   let deliveryMode=false, collectionVersion=1, canSubmit=true, loseSubmit=false, conflictUpload=false, duringCollection=()=>{};
+  let job, execution, workDirectory, permission = 'workspace-write';
+  const events = [], prompts = [], blocked = [], uploaded = [], ticks = [];
   const revealed = [];
-  const respond = resolve => {
+  const requests = [];
+  const respond = (resolve, headers = {}) => {
     const req = new EventEmitter();req.setHeader = () => {};req.abort = () => {};
     req.end = body => queueMicrotask(() => {
-      try { const res=new EventEmitter();res.statusCode=200;req.emit('response',res);const value=resolve(body);res.emit('data',Buffer.isBuffer(value)?value:Buffer.from(JSON.stringify(value)));res.emit('end'); }
+      try { const res=new EventEmitter();res.statusCode=200;res.headers=headers;req.emit('response',res);const value=resolve(body);res.emit('data',Buffer.isBuffer(value)?value:Buffer.from(JSON.stringify(value)));res.emit('end'); }
       catch(e){req.emit('error',e);}
     });return req;
   };
@@ -44,39 +48,58 @@ async function fixture(t, library, kind = "research") {
     net:{request:()=>respond(raw=>{
       const {method,payload}=JSON.parse(raw),args=payload.args.request;
       let value={};
-      if(method==='session/projections')value=sessionId===args.sessionId?{kind:'sequenced',asOfSeq:0}:null;
-      if(method==='workspace/create')value={workspace:{workspaceId:'local'}};
+      if(method==='session/projections')value=sessionId===args.sessionId?{kind:'sequenced',asOfSeq:events.at(-1)?.seq || 0,values:{permissions:{currentValue:permission}}}:null;
+      if(method==='workspace/create'){workDirectory=args.path;value={workspace:{workspaceId:'local'}};}
       if(method==='session/create'){sessionId=args.sessionId;value={sessionId};}
-      if(method==='session/page')value={records:[],hasMore:false};
+      if(method==='session/page')value={records:events.map(event=>({event})),hasMore:false};
       if(method==='session/list')value={items:[{sessionId,running}]};
+      if(method==='session/prompt'){prompts.push(args);running=true;}
       return{result:{ok:true,value}};
     })},
   };
   const runtime={exports:{}};
   vm.runInNewContext(runtimeCode,{module:runtime,exports:runtime.exports,require,process,Buffer,TextEncoder,URL,setTimeout,clearTimeout,
-    setInterval:(fn,ms)=>{const id=setInterval(fn,ms);timers.push(id);return id;},clearInterval});
+    setInterval:(fn,ms)=>{const id=setInterval(fn,ms);timers.push(id);ticks.push(fn);return id;},clearInterval});
   t.after(()=>timers.forEach(clearInterval));
   const mod={exports:{}};
-  vm.runInNewContext(bundled.outputFiles[0].text,{module:mod,exports:mod.exports,teamLibraryFixture:()=>library,require:id=>id==='electron'?electron:id==='./localDshRuntime'?runtime.exports:require(id),process,Buffer,TextEncoder,URL,URLSearchParams,setTimeout,clearTimeout});
+  vm.runInNewContext(bundled.outputFiles[0].text,{module:mod,exports:mod.exports,teamLibraryFixture:()=>library,require:id=>id==='electron'?electron:id==='./localDshRuntime'?runtime.exports:require(id),process,Buffer,TextEncoder,TextDecoder,URL,URLSearchParams,setTimeout,clearTimeout},
+    {importModuleDynamically:vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER});
   const account={metadata:{memberId:'member_A'},identity:accountIdentity,lease:'one',csrf:'synthetic',valid:async()=>{if(!valid)throw Error('expired');},request:url=>respond(raw=>{
+    requests.push(url);
     const body=raw ? JSON.parse(raw) : undefined;
     if(url==='/api/v1/research-library/collections'&&body){duringCollection();deliveryMode=true;return{data:{id:'collection',name:body.name,scope:body.scope,taskIds:body.taskIds,owned:true,version:1}};}
-    if(url.endsWith('/deliverables') || url.endsWith('/result')){submissions.push(body);if(loseSubmit){loseSubmit=false;throw Error('response lost');}return{data:{id:'delivery'}};}
+    if(url.endsWith('/deliverables') || url.endsWith('/result')){submissions.push(body);if(loseSubmit){loseSubmit=false;throw Error('response lost');}if(body.workbenchRequestId)job.status='awaiting_review';return{data:{id:'delivery'}};}
     if(url==='/api/v1/health/ready')return{data:{status:'ok',contractVersion:'0.38.0'}};
     if(url==='/api/v1/tasks/synthetic-task')return{data:{task:{title:'Synthetic task',goal:'Local work',version:1,allowedActions:canSubmit?['submit']:[]},deliverables:submissions.map(item=>({sources:item.sources}))}};
-    if(url==='/api/v1/work/tasks/synthetic-task')return{data:{title:'Synthetic task',goal:'Local work',version:1,fileDeliverySupported,allowedActions:canSubmit?['submit']:[],result:submissions.length?{sources:submissions.at(-1).sources||[]}:null}};
-    if(url.startsWith('/api/v1/work-execution/'))return{data:{execution:null}};
+    if(url==='/api/v1/me/workbench-jobs')return{data:job&&!['awaiting_review','blocked'].includes(job.status)?[{taskId:target.taskId,requestId:job.requestId}]:[]};
+    if(url.endsWith('/workbench-job/blocked')){blocked.push(body);job.status='blocked';return{data:job};}
+    if(url==='/api/v1/work/tasks/synthetic-task')return{data:{id:target.taskId,title:'Synthetic task',goal:'Local work',version:1,fileDeliverySupported,workbenchJob:job,allowedActions:canSubmit?['submit']:[],result:submissions.length?{sources:submissions.at(-1).sources||[]}:null}};
+    if(url===`/api/v1/work-context/personal/${target.taskId}`)return{data:{platform:{version:'test',content:'Synthetic rule'},scopes:[],records:[],privateMemoryAllowed:scopedMemory}};
+    if(url.startsWith('/api/v1/work-execution/')){
+      if(url.endsWith('/claim')){if(!execution)execution={...body,id:'exec-test',actorId:'member_A',phase:'claimed',deadlineAt:new Date(Date.now()+180000).toISOString()};return {data:execution};}
+      if(url.endsWith('/report')){execution={...execution,phase:body.phase};return {data:execution};}
+      return{data:{execution}};
+    }
     if(url.includes('/collections?'))return{data:[{id:'collection',name:'Synthetic',owned,scope:deliveryMode?'task_scoped':scope,taskIds:['synthetic-task'],version:collectionVersion,status:'available'}]};
     if(url==='/api/v1/research-library/files/file' && original)return{data:{file:{status:'available'},versions:[{version:1,filename:'saved.pptx',mediaType:'application/octet-stream',byteLength:original.length,sha256:createHash('sha256').update(original).digest('hex')}]}};
     if(url.startsWith('/api/v1/research-library/files/file/content')){const q=new URL('http://fixture'+url).searchParams,offset=Number(q.get('offset')),length=Number(q.get('length'));downloadSizes.push(length);return original.subarray(offset,offset+length);}
     if(url==='/api/v1/research-library/files/large-source')return{data:{file:{status:'available'},versions:[{version:1,filename:'large-source.pptx',byteLength:original.length,sha256:createHash('sha256').update(original).digest('hex')}]}};
     if(url.startsWith('/api/v1/research-library/files/large-source/content')){const q=new URL('http://fixture'+url).searchParams,offset=Number(q.get('offset')),length=Number(q.get('length'));downloadSizes.push(length);return original.subarray(offset,offset+length);}
-    if(url.endsWith('/collections/collection/files')){if(conflictUpload){conflictUpload=false;collectionVersion++;throw Object.assign(Error('collection changed'),{code:'VERSION_CONFLICT'});}uploads++;collectionVersion++;return{data:{id:'file',version:1,sha256:body?.contentBase64?createHash('sha256').update(Buffer.from(body.contentBase64,'base64')).digest('hex'):'a'.repeat(64),extraction:'original_only'}};}
+    if(url.endsWith('/collections/collection/files')){if(conflictUpload){conflictUpload=false;collectionVersion++;throw Object.assign(Error('collection changed'),{code:'VERSION_CONFLICT'});}uploads++;uploaded.push(body);collectionVersion++;return{data:{id:'file',version:1,sha256:body?.contentBase64?createHash('sha256').update(Buffer.from(body.contentBase64,'base64')).digest('hex'):'a'.repeat(64),extraction:'original_only'}};}
     return{data:{}};
-  })};
-  mod.exports.registerTaskDshBridge(async()=>({account,session:{},origin:'http://127.0.0.1:1'}));
-  const call=(name,...args)=>handlers.get(name)({sender:{getURL:()=>`http://fixture/${hash}`}},target,...args);
-  return {root,call,submissions,uploads:()=>uploads,revealed,downloadSizes,set:values=>{if('fileDeliverySupported'in values)fileDeliverySupported=values.fileDeliverySupported;if('conflictUpload'in values)conflictUpload=values.conflictUpload;if('duringCollection'in values)duringCollection=values.duringCollection;if('canSubmit'in values)canSubmit=values.canSubmit;if('loseSubmit'in values)loseSubmit=values.loseSubmit;if('original'in values)original=values.original;if('hash'in values)hash=values.hash;if('picker'in values)picker=values.picker;if('valid'in values)valid=values.valid;if('owned'in values)owned=values.owned;if('scope'in values)scope=values.scope;if('running'in values)running=values.running;if('duringPicker'in values)duringPicker=values.duringPicker;}};
+  },scopedMemory?{'x-acceptcat-scoped-memory':'files-v1'}:{})};
+  const hooks = mod.exports.registerTaskDshBridge(async()=>({account,session:{},origin:'http://127.0.0.1:1',workbenchReady:true}));
+  const invoke=(name,...args)=>handlers.get(name)({sender:{getURL:()=>`http://fixture/${hash}`}},...args);
+  const call=(name,...args)=>invoke(name,target,...args);
+  return {root,call,requests,submissions,uploads:()=>uploads,revealed,downloadSizes,worker:{
+    grant:value=>job={...value}, permission:value=>permission=value, workDirectory:()=>workDirectory,
+    pass:(id='member_A')=>invoke('local-dsh-run-pending-assistant-workbench-jobs',id),
+    save:doc=>hooks.taskOutput(sessionId,doc),
+    tick:async()=>{ticks.forEach(fn=>fn());const end=Date.now()+3000;while(execution?.phase!=='finished'&&Date.now()<end)await new Promise(resolve=>setTimeout(resolve,10));},
+    prompts, blocked, uploaded,
+    finish:(requestId)=>{events.push({type:'turn/start',seq:1,data:{turn:1}},{type:'user/message',seq:2,data:{source:{kind:'user',rpcId:requestId}}},
+      {type:'turn/end',seq:3,data:{turn:1,reason:{kind:'completed'}}});running=false;},
+  },set:values=>{if('fileDeliverySupported'in values)fileDeliverySupported=values.fileDeliverySupported;if('conflictUpload'in values)conflictUpload=values.conflictUpload;if('duringCollection'in values)duringCollection=values.duringCollection;if('canSubmit'in values)canSubmit=values.canSubmit;if('loseSubmit'in values)loseSubmit=values.loseSubmit;if('original'in values)original=values.original;if('hash'in values)hash=values.hash;if('picker'in values)picker=values.picker;if('valid'in values)valid=values.valid;if('owned'in values)owned=values.owned;if('scope'in values)scope=values.scope;if('running'in values)running=values.running;if('duringPicker'in values)duringPicker=values.duringPicker;}};
 }
 test('native material picker cancels without reading, rechecks navigation after selection, and reveals only workspace files',async t=>{
   const f=await fixture(t);await f.call('task-dsh-open',true);
@@ -175,19 +198,19 @@ test('two selected papers in a Git folder are added to the specific meeting task
   await Promise.all([...files].map(([name, bytes]) => fs.writeFile(path.join(git.work, name), bytes)));
   await git.publish(git.manifest);
   const snapshot = await git.store.sync();
-  let checks = 0, revokeOn = Infinity;
+  let checks = 0, revokeOn = Infinity, duringCheck = () => {};
   const library = {
     store: git.store, binding: git.binding, memberId: 'member_A',
-    current: async () => { if (++checks >= revokeOn) throw Error('仓库授权已撤回'); },
+    current: async () => { duringCheck(); if (++checks >= revokeOn) throw Error('仓库授权已撤回'); },
   };
   const f = await fixture(t, library);
   const [first, second, invalid] = [...files.keys()].map(path => ({ path, repository: git.binding.url, revision: snapshot.revision }));
   const write = (papers = [first, second], member = 'member_A') => f.call('task-dsh-import-team-papers', papers, member);
-  f.set({ hash: '#/library' });
+  f.set({ hash: '#/library?scope=mine' });
   await assert.rejects(write(), /对应任务页/);
   f.set({ hash: '#/workbench?task=another-task&taskKind=research' });
   await assert.rejects(write(), /对应任务页/);
-  f.set({ hash: '#/workbench?view=team' });
+  f.set({ hash: '#/library' });
   await assert.rejects(write([first, second], 'member_B'), /账号不一致/);
   await assert.rejects(write([{ ...first, repository: 'https://github.com/elsewhere/fork.git' }]), /仓库已变化/);
   await assert.rejects(write([{ ...first, path: '../第一篇.pdf' }]), /路径无效/);
@@ -204,8 +227,14 @@ test('two selected papers in a Git folder are added to the specific meeting task
   assert.deepEqual(await fs.readdir(empty.binding.directory), []);
 
   revokeOn = Infinity;
+  f.set({ hash: '#/library' });
+  duringCheck = () => f.set({ hash: '#/chat' });
+  await assert.rejects(write(), /对应任务页/);
+  duringCheck = () => {};
+  f.set({ hash: '#/library' });
   const [one, two] = await Promise.all([write(), write([first, second, first])]);
   assert.deepEqual([...one, ...two].map(receipt => receipt.existing).sort(), [false, false, true, true]);
+  f.set({ hash: '#/workbench?task=synthetic-task&taskKind=research' });
   const persisted = await f.call('task-dsh-status');
   assert.equal(persisted.binding.localMaterials.length, 2);
   for (const material of persisted.binding.localMaterials) {
@@ -354,4 +383,136 @@ test('an old personal backend rejects file selection before uploading while exac
   await f.call('task-dsh-submit','Exact personal text',[]);
   assert.equal(f.submissions[0].text,'Exact personal text');
   assert.equal(f.submissions[0].sources,undefined);
+});
+
+const assistantGrant = { requestId: 'assistant-fixture-0001', status: 'pending_device', format: 'docx',
+  instructions: 'Generate the requested document using the task notes.', acceptanceCriteria: 'One readable DOCX.' };
+
+function fixtureDocx(body = 'Scoped workbench delivery fixture.') {
+  const AdmZip = require('adm-zip');
+  const zip = new AdmZip();
+  zip.addFile('[Content_Types].xml', Buffer.from('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'));
+  zip.addFile('_rels/.rels', Buffer.from('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'));
+  zip.addFile('word/document.xml', Buffer.from(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${body}</w:t></w:r></w:p></w:body></w:document>`));
+  return zip.toBuffer();
+}
+
+const officeArchive = path.join(client,'tools','plugins','dsh-research-workbench-0.7.2.tgz');
+const bundledOfficeExporter = await fs.stat(officeArchive).then(stat=>stat.isFile(),()=>false);
+
+async function officeExporterDirectory(root) {
+  const dir = path.join(root,'local-dsh','accounts',accountIdentity,'profiles','web','node_modules','dsh-research-workbench');
+  await fs.mkdir(path.join(dir,'lib','workbench'),{recursive:true});
+  return dir;
+}
+
+async function installOfficeExporter(root) {
+  const dir = await officeExporterDirectory(root);
+  for (const name of ['package.json','lib/workbench/office.js']) {
+    const bytes = execFileSync('tar',['-xOf',officeArchive,`package/${name}`]);
+    await fs.writeFile(path.join(dir,name),bytes);
+  }
+}
+
+test(`canonical personal job queues once on the correct account and delivers only its exact finished ${bundledOfficeExporter?'DOCX':'TeX'}`,async t=>{
+  const f=await fixture(t,undefined,'personal',{scopedMemory:true}), worker=f.worker;
+  const format = bundledOfficeExporter ? 'docx' : 'tex';
+  if (bundledOfficeExporter) await installOfficeExporter(f.root);
+  f.set({hash:'#/chat'});
+  await worker.pass();
+  assert.equal(worker.prompts.length,0);
+  worker.grant({...assistantGrant,format,acceptanceCriteria:`One readable ${format.toUpperCase()}.`});
+  f.set({hash:'#/workbench?task=synthetic-task&taskKind=personal'});
+  await assert.rejects(f.call('task-dsh-prompt','Renderer provided alternate text',assistantGrant.requestId),/由工作台领取/);
+  f.set({hash:'#/chat'});
+  await worker.pass('member_B');
+  assert.equal(worker.prompts.length,0);
+  await Promise.all([worker.pass(),worker.pass()]);
+  assert.equal(worker.prompts.length,1);
+  assert.equal(worker.prompts[0].requestId,assistantGrant.requestId);
+  assert.ok(f.requests.includes('/api/v1/work-context/personal/synthetic-task'));
+  assert.equal(f.requests.some(url=>url.endsWith('/scoped-memory')),false);
+  const filename=`workbench-${assistantGrant.requestId}.${format}`;
+  assert.equal(path.basename(worker.workDirectory()),'synthetic-task');
+  const saved = await worker.save({title:'Scoped workbench test',sections:[{title:'Summary',body:'Verified fixture output.'}]});
+  assert.equal(saved.filename,filename);
+  const bytes = await fs.readFile(path.join(worker.workDirectory(),filename));
+  const text = bundledOfficeExporter ? new (require('adm-zip'))(bytes).readAsText('word/document.xml') : bytes.toString('utf8');
+  assert.match(text,/Verified fixture output/);
+  await fs.writeFile(path.join(worker.workDirectory(),'unrelated.docx'),fixtureDocx());
+  await worker.pass();
+  assert.equal(f.submissions.length,0);
+  assert.equal(worker.prompts.length,1);
+  worker.finish(assistantGrant.requestId);
+  await worker.tick();
+  await worker.pass('member_B');
+  assert.equal(f.submissions.length,0);
+  f.set({valid:false});
+  await assert.rejects(worker.pass(),/expired/);
+  assert.equal(f.submissions.length,0);
+  f.set({valid:true});
+  await worker.pass();
+  await worker.pass();
+  assert.deepEqual(worker.blocked,[]);
+  assert.equal(f.submissions.length,1);
+  assert.equal(worker.uploaded.length,1);
+  assert.equal(worker.uploaded[0].filename,filename);
+  assert.deepEqual(Buffer.from(worker.uploaded[0].contentBase64,'base64'),bytes);
+  assert.equal(f.submissions[0].workbenchRequestId,assistantGrant.requestId);
+  assert.equal(f.submissions[0].sources.length,1);
+  f.set({hash:'#/workbench?task=synthetic-task&taskKind=personal',original:bytes});
+  assert.equal(await f.call('task-dsh-download-delivery',f.submissions[0].sources[0].locator),true);
+  assert.deepEqual(await fs.readFile(path.join(f.root,'saved.pptx')),bytes);
+});
+
+test('assistant job skips unconfined permissions and a completed turn without the exact file leaves no delivery',async t=>{
+  const f=await fixture(t,undefined,'personal'), worker=f.worker;
+  worker.grant(assistantGrant);
+  worker.permission('danger-full-access');
+  await assert.rejects(worker.pass(),/工作目录写入权限/);
+  assert.equal(worker.prompts.length,0);
+  worker.permission('workspace-write');
+  await worker.pass();
+  await fs.writeFile(path.join(worker.workDirectory(),'different.docx'),fixtureDocx());
+  worker.finish(assistantGrant.requestId);
+  await worker.tick();
+  await worker.pass();
+  assert.equal(worker.blocked[0].reason,'missing_output');
+  assert.equal(f.submissions.length,0);
+  assert.equal(worker.uploaded.length,0);
+});
+
+test('workbench PPTX delivery preserves both generated slides after an authorized download',
+  {skip: !bundledOfficeExporter && 'Pinned Office exporter bundle has not been prepared'},async t=>{
+  const f=await fixture(t,undefined,'personal'), worker=f.worker;
+  await installOfficeExporter(f.root);
+  worker.grant({...assistantGrant,format:'pptx'});
+  await worker.pass();
+  const slides=[{title:'Evidence overview',body:'Summarize the supplied evidence.'},{title:'Next experiments',body:'Keep proposals separate from findings.'}];
+  const saved=await worker.save({title:'Synthetic presentation',sections:slides});
+  assert.match(saved.filename,/\.pptx$/);
+  worker.finish(assistantGrant.requestId);
+  await worker.tick();
+  await worker.pass();
+  const bytes=await fs.readFile(path.join(worker.workDirectory(),saved.filename));
+  assert.equal(f.submissions.length,1);
+  f.set({hash:'#/workbench?task=synthetic-task&taskKind=personal',original:bytes});
+  await f.call('task-dsh-download-delivery',f.submissions[0].sources[0].locator);
+  const opened=new (require('adm-zip'))(await fs.readFile(path.join(f.root,'saved.pptx')));
+  assert.match(opened.readAsText('ppt/slides/slide1.xml'),/Evidence overview/);
+  assert.match(opened.readAsText('ppt/slides/slide2.xml'),/Next experiments/);
+});
+
+test('the expected manifest and byte length cannot authorize a modified Office exporter',async t=>{
+  const f=await fixture(t,undefined,'personal'), worker=f.worker;
+  const dir=await officeExporterDirectory(f.root);
+  await fs.writeFile(path.join(dir,'package.json'),JSON.stringify({type:'module',name:'dsh-research-workbench',version:'0.7.2'}));
+  const replacement=Buffer.alloc(17709,0x20);
+  replacement.write('throw Error("unverified exporter was executed");');
+  await fs.writeFile(path.join(dir,'lib','workbench','office.js'),replacement);
+  worker.grant(assistantGrant);
+  await worker.pass();
+  await assert.rejects(worker.save({title:'Synthetic',sections:[{title:'Summary',body:'Fixture'}]}),/完整性校验/);
+  assert.deepEqual(await fs.readdir(worker.workDirectory()),[]);
+  assert.equal(f.submissions.length,0);
 });

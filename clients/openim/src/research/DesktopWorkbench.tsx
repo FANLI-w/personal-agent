@@ -32,7 +32,6 @@ import { emptySchedule } from "./task-planning";
 import { useOwnAssistantConversation } from "./useOwnAssistantConversation";
 import { workbenchTaskPath, workbenchTaskTarget } from "./workbench-links";
 import { workbenchView, personalTaskTitle, type WorkbenchTab } from "./workbench-view";
-import { assistantPageList, useReportAssistantPageContext } from "./assistant-page-context";
 
 const emptyTaskForm = {
   goal: "",
@@ -281,20 +280,6 @@ export function DesktopWorkbench() {
     cards.find(
       (card) => card.id === selected.id && card.source === selected.source,
     );
-  const focusedCard = cards.find(matches) ?? activeCard;
-  useReportAssistantPageContext(!relocated && tab === "tasks" ? {
-    kind: "task",
-    label: layout === "week" ? "任务 · 周安排" : "任务 · 我的待办",
-    selection: focusedCard
-      ? { kind: focusedCard.source, id: focusedCard.taskId ?? focusedCard.id, label: focusedCard.title, version: focusedCard.version }
-      : selectedReminder ? { kind: "reminder", id: selectedReminder.id, label: selectedReminder.title, version: selectedReminder.version } : undefined,
-    reference: focusedCard?.taskId && focusedCard.source !== "followup" ? {
-      kind: focusedCard.source,
-      id: focusedCard.taskId,
-      version: focusedCard.version,
-    } : undefined,
-    read: async () => assistantPageList("当前任务列表", cards.map(card => `${card.title} · ${workspaceStatusLabel[card.status] || card.progress.label || card.status}`)),
-  } : !relocated ? { kind: "task", label: tab === "team" ? "团队任务" : "任务 · 计划记录" } : undefined);
   const eligible = contacts
     .map((e) => e.contact)
     .filter(
