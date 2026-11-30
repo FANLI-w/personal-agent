@@ -65,6 +65,60 @@ function enableLearning(f: Awaited<ReturnType<typeof fixture>>) {
   f.call('updateAssistantProactiveSettings', { expectedVersion: settings.version, mode: settings.mode, learnFromChat: true })
 }
 
+it('learns only the owner’s sourced statement from a page turn and honors the learning setting', { timeout: 30000 }, async () => {
+  const f = await fixture()
+  const pageContext = { label: '论文', evidence: [{ label: '合成摘录', text: 'PAGE_EVIDENCE_CANARY' }] }
+  const pageReply = 'PAGE_REPLY_CANARY'
+  const pageWorker = new ChatWorker(f.db, f.config, async () => ({ ...result({}), text: pageReply }))
+  const sendPage = async (text: string) => {
+    const sent = f.call('agentChatMessage', { text, pageContext }, f.conversation.id).data
+    expect(await pageWorker.tick()).toBe(true)
+    expect(f.call('chatTurn', null, sent.turn.id).data.status).toBe('succeeded')
+    return sent
+  }
+
+  const subject = '相位对照第二张图'
+  const quote = `${subject}先别上组会，因为样本量才 4 例。`
+  const sent = await sendPage(quote)
+  const remember = { kind: 'research_decision', messageId: sent.message.id, subject, quote }
+  const reply = f.call('chatTurn', null, sent.turn.id).data.outputMessageId
+  expect(f.job(sent.turn.id).status).toBe('queued')
+  expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async input => {
+    const prompt = JSON.parse(input.prompt)
+    expect(prompt.messages).toEqual([{ id: sent.message.id, role: 'user', text: quote }])
+    expect(prompt.relationship.sourceMessageIds).toEqual([sent.message.id])
+    expect(prompt).not.toHaveProperty('outreach')
+    expect(input.prompt).not.toMatch(/PAGE_(EVIDENCE|REPLY)_CANARY/)
+    return result({ action: 'new_topic', title: '试图保存页面内容', summary: 'PAGE_EVIDENCE_CANARY', relationship: { remember: [
+      { kind: 'experience', messageId: reply, subject: 'PAGE_REPLY', quote: pageReply },
+      remember,
+    ] } })
+  }).tick()).toBe(true)
+  expect(f.current()).toMatchObject({ version: 1, state: 'active' })
+  expect(f.call('assistantRelationshipMemories').data).toMatchObject([{ subject, text: quote, source: { messageId: sent.message.id } }])
+
+  const pending = await sendPage(threadQuote)
+  expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async () => {
+    const policy = f.call('assistantProactiveSettings').data
+    f.call('updateAssistantProactiveSettings', { expectedVersion: policy.version, mode: policy.mode, learnFromChat: false })
+    return result({ action: 'no_change', relationship: { remember: [{ kind: 'open_thread', messageId: pending.message.id, subject: threadSubject, quote: threadQuote }] } })
+  }).tick()).toBe(true)
+  const whileDisabled = await sendPage(noteQuote)
+  expect(f.job(whileDisabled.turn.id)).toBeUndefined()
+
+  await sendDaily(f, `${subject}当时为什么没上组会？`, prompt => {
+    expect(prompt.relationshipMemories).toMatchObject([{ kind: 'research_decision', subject, text: quote }])
+    expect(prompt.messages.flat()).toContain(pageReply)
+  })
+  expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async input => {
+    expect(input.prompt).not.toMatch(/PAGE_(EVIDENCE|REPLY)_CANARY|相位对照第二张图先别上组会/)
+    expect(JSON.parse(input.prompt)).not.toHaveProperty('relationship')
+    return result({ action: 'no_change' })
+  }).tick()).toBe(true)
+  expect(f.call('assistantRelationshipMemories').data).toMatchObject([{ subject, text: quote }])
+  expect(f.call('assistantRelationshipMemories').data).toHaveLength(1)
+})
+
 it('learns sourced episodes through ordinary private turns and recalls only relevant entries', { timeout: 30000 }, async () => {
   const f = await fixture()
   const defaultPolicy = f.call('assistantProactiveSettings').data

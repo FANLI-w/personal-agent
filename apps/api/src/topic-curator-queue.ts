@@ -16,6 +16,9 @@ export function queueTopicCuration(db: DatabaseSync, ownerId: string, assistantI
  * tokens: only a no-change turn suggests the conversation may have moved on.
  */
 export function topicIndexWanted(db: DatabaseSync, conversationId: string) {
-  const row = db.prepare("SELECT result_json FROM assistant_topic_curator_jobs WHERE conversation_id=? AND status='succeeded' ORDER BY created_at DESC,rowid DESC LIMIT 1").get(conversationId) as { result_json: string | null } | undefined
+  const row = db.prepare(`SELECT job.result_json FROM assistant_topic_curator_jobs job
+    JOIN chat_turns turn ON turn.id=job.turn_id
+    WHERE job.conversation_id=? AND job.status='succeeded' AND json_type(turn.request_json,'$.pageContext') IS NULL
+    ORDER BY job.created_at DESC,job.rowid DESC LIMIT 1`).get(conversationId) as { result_json: string | null } | undefined
   try { return !!row?.result_json && (JSON.parse(String(row.result_json)) as { action?: string }).action === 'no_change' } catch { return false }
 }

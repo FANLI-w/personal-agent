@@ -198,7 +198,6 @@ export class ChatWorker {
       let projectSources=allProjectSources?minimalProjectEntrySources(allProjectSources,input):undefined
       const projectDecisionSuffix=()=> (input.assistantMode==='coordinate'||input.fileSource)&&projectSources?.projects.some(p=>p.commitments.some(c=>['blocked','waiting'].includes(c.status)))?'\n'+assistantProjectDecisionSystem:''
       const ownerDialogue = relationshipTurn(s, group, turn.agentContactId, input)
-      const everydayOwnerDialogue = ownerDialogue && !input.pageContext
       let system:string,prompt:string,assistantStickers=false,detailedPersona:string|undefined,expandedRoleProfile=false
       const external=input.externalAgent?externalForChat(s,turn.agentContactId):null
       if(input.externalAgent&&!external)throw new ApiError('FORBIDDEN')
@@ -347,7 +346,7 @@ export class ChatWorker {
         if(currentBatch.length!==required.size){turn.status='failed';turn.failure='INPUT_CHANGED';turn.version++;turn.updatedAt=instant();s.saveTurn(turn);return null}
         let base=serialize(currentBatch,input.inputSequence>currentBatch.length)
         const minimumOutput=chatReplyTokenReserve(system,base,input.budget.maxTokens)
-        if (everydayOwnerDialogue) {
+        if (ownerDialogue) {
           const companionSystem = system + '\n' + ownerAssistantChatSystem
           if (input.budget.maxTokens - chatInputTokenBound(companionSystem, base) >= minimumOutput) {
             baseSystem += '\n' + ownerAssistantChatSystem
@@ -356,7 +355,7 @@ export class ChatWorker {
         }
         // The companion card is part of the ordinary reply. Give its examples
         // room before optional history and inventories, preserving reply space.
-        if (everydayOwnerDialogue && detailedPersona && minimumOutput === 4096) {
+        if (ownerDialogue && detailedPersona && minimumOutput === 4096) {
           requestedAgent.profile.personality = detailedPersona
           const expandedBase = serialize(currentBatch, input.inputSequence > currentBatch.length)
           if (input.budget.maxTokens - chatInputTokenBound(system, expandedBase) >= minimumOutput) {
@@ -403,7 +402,7 @@ export class ChatWorker {
           contextSystem(selection), serialize(selection.messages, selection.messages.length < input.inputSequence, read, excerpts, selection),
         )
         let currentDialogue = {...layers, messages: currentBatch}
-        if (everydayOwnerDialogue) {
+        if (ownerDialogue) {
           // Keep up to two recent exchanges before the optional project inventory.
           // Limit the cost of this priority so relevant work references can fit.
           const recent = messages.filter(m => !required.has(m.id)).slice(-4)
@@ -650,7 +649,16 @@ export class ChatWorker {
       }
       turn.version++; turn.updatedAt = instant(); s.saveTurn(turn)
       this.db.prepare('UPDATE chat_turns SET lease_owner=NULL,lease_until=NULL WHERE id=?').run(turn.id)
-      if(turn.status==='succeeded'&&!job.input.pageContext&&!job.externalEndpoint&&topicMemoryTurn(job.input)){try{const c=s.contact(turn.agentContactId);if(group.kind==='personal'&&c.identity.kind==='personal_agent'&&c.identity.ownerMemberId===s.c.actor.id&&personalModelRuntime(this.db,s.c.actor,this.config).source==='personal')queueTopicCuration(this.db,s.c.actor.id,c.id,group.id,turn.id)}catch{}}
+      if (turn.status === 'succeeded' && !job.externalEndpoint && topicMemoryTurn(job.input) &&
+          (!job.input.pageContext || job.input.relationshipLearningVersion !== undefined)) {
+        try {
+          const c = s.contact(turn.agentContactId)
+          if (group.kind === 'personal' && c.identity.kind === 'personal_agent' && c.identity.ownerMemberId === s.c.actor.id &&
+              personalModelRuntime(this.db,s.c.actor,this.config).source === 'personal') {
+            queueTopicCuration(this.db,s.c.actor.id,c.id,group.id,turn.id)
+          }
+        } catch {}
+      }
       if(result.failure==='OUTPUT_LIMIT')queueIntakeOutputRecovery(s,turn.id)
     })) } finally { clearInterval(lease) }
     return true
