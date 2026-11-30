@@ -14,7 +14,7 @@ import type { ReuseCommand } from './reuse.js'
 import { AiService, aiCommands } from './ai.js'
 import { planningColleagueReader } from './planning-colleague.js'
 import type { AiCommand } from './ai.js'
-import { reconcile } from './execution-worker.js'
+import { reconcile, type ModelCall } from './execution-worker.js'
 import Fastify from 'fastify'
 import {runSkills,type SkillCommand} from './skills.js'
 import { ResearchLibraryService, parseResearchImport, type ResearchLibraryCommand, type LibraryRequest } from './research-library.js'
@@ -54,13 +54,16 @@ import { OpenImClient } from './openim-client.js'
 import { OpenImCallbacks } from './openim-callback.js'
 import { readCommunityCatalog, readCommunityEntry } from './community-catalog.js'
 import { assistantLiteratureCommands, runAssistantLiterature, type AssistantLiteratureCommand } from './assistant-literature.js'
+import type { ArxivSearch } from './arxiv-recommendations.js'
+import { refreshWorkbenchLiterature } from './workbench-literature-refresh.js'
 import { registerAndroidPushDevice, unregisterAndroidPushDevice } from './android-push-devices.js'
 
-export function createServer(config: Config, options:{imClient?:OpenImClient;externalCall?:ExternalAgentCall;feishuTransport?:FeishuTransport;dshTransport?:DshTransport}={}) {
+export function createServer(config: Config, options:{imClient?:OpenImClient;externalCall?:ExternalAgentCall;feishuTransport?:FeishuTransport;dshTransport?:DshTransport;literatureSearch?:ArxivSearch;literatureModel?:ModelCall}={}) {
   if(options.dshTransport&&config.mode!=='test')throw new Error('Injected DSH transport is test-only')
   if(options.imClient&&config.mode!=='test')throw new Error('Injected OpenIM clients are test-only')
   if(options.externalCall&&config.mode!=='test')throw new Error('Injected external Agent clients are test-only')
   if(options.feishuTransport&&config.mode!=='test')throw new Error('Injected Feishu transport is test-only')
+  if((options.literatureSearch||options.literatureModel)&&config.mode!=='test')throw new Error('Injected literature providers are test-only')
   const imClient=options.imClient??new OpenImClient(config)
   const app = Fastify({ logger: false, bodyLimit: 1048576, genReqId: () => randomUUID(), requestTimeout: 10000 })
   let db: ReturnType<typeof openDatabase> | undefined
@@ -229,6 +232,20 @@ export function createServer(config: Config, options:{imClient?:OpenImClient;ext
         const result=await (options.externalCall??callExternalAgent)({endpoint:job.endpoint,model:job.model,apiKey:job.apiKey,text:'Connection check: reply briefly.',maxTokens:128,timeoutMs:15000},controller.signal)
         if(controller.signal.aborted)fail('INVALID_STATE')
         return transaction(connection,()=>finishConnectionProbe(authorized(),input,result))
+      }
+      if (name === 'refreshWorkbenchLiteratureRecommendations') {
+        const input = parsed.data as RequestFor<'refreshWorkbenchLiteratureRecommendations'>
+        const authorized = () => {
+          const actor = authenticate(connection, token)
+          requireCsrf(actor, request.headers['x-csrf-token'])
+          return actor
+        }
+        const controller = new AbortController()
+        request.raw.once('aborted', () => controller.abort())
+        reply.raw.once('close', () => { if (!reply.raw.writableEnded) controller.abort() })
+        const result = await refreshWorkbenchLiterature(connection, config, input.headers['Idempotency-Key']!, authorized,
+          controller.signal, { search: options.literatureSearch, model: options.literatureModel })
+        return route.response.parse(result)
       }
       if(route.stage==='IM1'&&!route.idempotent){
         const reauthorize=()=>authenticate(connection,token)

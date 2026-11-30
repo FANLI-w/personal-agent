@@ -34,7 +34,10 @@ test('DSH file bridge accepts native Files and material commands require user ac
     assert.deepEqual(calls,[]);
     exposed.__DSH_WORKBENCH_PANEL__.report('research-slides');
     exposed.__DSH_WORKBENCH_PANEL__.report({ panel: 'research-slides', private: 'fixture' });
+    assert.equal(exposed.__DSH_WORKBENCH_LITERATURE__.canRefresh,true);
     exposed.__DSH_WORKBENCH_LITERATURE__.listRecommendations({refresh:true,url:'https://forged.example',account:'other'});
+    exposed.__DSH_WORKBENCH_LITERATURE__.listRecommendations({refresh:'true'});
+    exposed.__DSH_WORKBENCH_LITERATURE__.listRecommendations();
     activation.isActive=true;
     exposed.__DSH_DIRECTORY_PICKER__.pick();
     exposed.__DSH_WORKBENCH_MATERIALS__.list({kind:'template',extensions:['.pptx'],path:'forged'});
@@ -43,7 +46,9 @@ test('DSH file bridge accepts native Files and material commands require user ac
     assert.deepEqual(JSON.parse(JSON.stringify(calls)),[
       ['dsh-workbench-panel-report','research-slides'],
       ['dsh-workbench-panel-report',null],
-      ['dsh-workbench-literature-recommendations'],
+      ['dsh-workbench-literature-recommendations',true],
+      ['dsh-workbench-literature-recommendations',false],
+      ['dsh-workbench-literature-recommendations',false],
       ['local-dsh-pick-directory'],
       ['dsh-workbench-materials-list',{kind:'template',extensions:['.pptx']}],
       ['dsh-workbench-materials-read',{kind:'template',id:'selected'}],
@@ -60,11 +65,11 @@ const managed = (await esbuild.build({entryPoints:[path.join(client,'electron/ma
     build.onLoad({filter:/dshWorkbenchMaterials\.ts$/},()=>({contents:'export const registerDshWorkbenchMaterialBridge=connect=>globalThis.fixtureMaterials(connect);',loader:'js'}));
     // This fixture tests the frame/account boundary, not package installation.
     // The real bootstrap has separate filesystem/process tests in dsh-plugin.
-    build.onLoad({filter:/dshPlugin\.ts$/},()=>({contents:'export const researchPlugin={name:"dsh-research-workbench",version:"0.7.1"};export const ensureResearchPlugin=async()=>({changed:false});export const ensureTaskContextPlugin=async()=>({changed:false});',loader:'js'}));
+    build.onLoad({filter:/dshPlugin\.ts$/},()=>({contents:'export const researchPlugin={name:"dsh-research-workbench",version:"0.7.2"};export const ensureResearchPlugin=async()=>({changed:false});export const ensureTaskContextPlugin=async()=>({changed:false});',loader:'js'}));
   }}],
 })).outputFiles[0].text;
 
-test('the DSH main frame exclusively reads account data and revocation closes it without leaking a late recommendation', async () => {
+test('the DSH main frame exclusively reads and refreshes the current account feed without leaking a late recommendation', async () => {
   const handlers=new Map();let view,valid=true,materials,hostUrl='http://app/#/dsh',afterPick=()=>{},selection={canceled:false,filePaths:['C:\\synthetic']},picks=0;
   const requests=[],events=[],hostEvents=[]; let accountChanged;
   const owner={isDestroyed:()=>false,removeBrowserView:()=>{}};
@@ -72,12 +77,12 @@ test('the DSH main frame exclusively reads account data and revocation closes it
   class View {
     constructor(){view=this;let closed=false;const wc=this.webContents=Object.assign(new EventEmitter(),{isDestroyed:()=>closed,close:()=>{closed=true;},getURL:()=> 'http://127.0.0.1:1234/',loadURL:async()=>{},send:(...args)=>events.push(args),setWindowOpenHandler:()=>{},debugger:{attach:()=>{},sendCommand:async()=>{}}});wc.mainFrame={url:'http://127.0.0.1:1234/'};}
   }
-  const account={identity:'synthetic',lease:'one',metadata:{enabled:true,fingerprint:'one',memberId:'member_A'},valid:async()=>{if(!valid)throw Error('expired');},
+  const account={identity:'synthetic',lease:'one',csrf:'synthetic-csrf',metadata:{enabled:true,fingerprint:'one',memberId:'member_A'},valid:async()=>{if(!valid)throw Error('expired');},
     watch: callback => { accountChanged=callback;return () => {accountChanged=undefined;}; },
     request: (route, method) => {
       const request=Object.assign(new EventEmitter(),{
         aborted:false, headers:{},
-        setHeader(name,value){this.headers[name]=value;}, end(){requests.push({route,method,request});}, abort(){this.aborted=true;},
+        setHeader(name,value){this.headers[name]=value;}, end(body){requests.push({route,method,request,body});}, abort(){this.aborted=true;},
       });
       return request;
     },
@@ -92,7 +97,9 @@ test('the DSH main frame exclusively reads account data and revocation closes it
     }:id==='./localDshRuntime'?{
       prepareAccountProfile:async()=>'',dshBrowserCompatibility:'',
       allowedWorkbenchPanel:runtime.exports.allowedWorkbenchPanel,
+      assistantLiteratureRoutes:runtime.exports.assistantLiteratureRoutes,
       LiteratureRecommendationFeed:runtime.exports.LiteratureRecommendationFeed,
+      WorkbenchLiteratureRecommendationFeed:runtime.exports.WorkbenchLiteratureRecommendationFeed,
       LocalDshRuntime:class {state={phase:'stopped'};async start(){this.state.phase='running';return 'http://127.0.0.1:1234/';}async stop(){this.state.phase='stopped';}},
     }:require(id),
   });
@@ -129,11 +136,14 @@ test('the DSH main frame exclusively reads account data and revocation closes it
   const unavailable={source:'unavailable',directions:[],items:[]};
   const simplify=value=>JSON.parse(JSON.stringify(value));
   assert.deepEqual(simplify(await list({sender:contents,senderFrame:{url:'http://app/'}})),unavailable);
-  assert.deepEqual(simplify(await list({sender:view.webContents,senderFrame:{url:'http://127.0.0.1:1234/'}})),unavailable);
+  assert.deepEqual(simplify(await list({sender:view.webContents,senderFrame:{url:'http://127.0.0.1:1234/'}},true)),unavailable);
+  hostUrl='http://app/#/chat';
+  assert.deepEqual(simplify(await list(event(),true)),unavailable);
+  hostUrl='http://app/#/dsh';
   assert.equal(requests.length,0);
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
-  const respond=(request,data)=>{
-    const response=Object.assign(new EventEmitter(),{statusCode:200});
+  const respond=(request,data,statusCode=200)=>{
+    const response=Object.assign(new EventEmitter(),{statusCode});
     request.emit('response',response);
     response.emit('data',Buffer.from(JSON.stringify({data})));
     response.emit('end');
@@ -141,23 +151,73 @@ test('the DSH main frame exclusively reads account data and revocation closes it
   const expected={id:'2502.12345',title:'Synthetic paper',authors:['Example Author'],summary:'Example abstract',reason:'Direction match'};
   const provenance={batchId:'internal-batch',messageId:'internal-message'};
   const paper={...expected,...provenance};
-  const personal=list(event(),{account:'forged',url:'https://forged.example'});
+  const updatedAt='2026-11-01T00:00:00.000Z';
+  const personalData={source:'personal',directions:['Learning theory'],items:[paper],updatedAt,...provenance};
+  const personalProjection={source:'personal',directions:['Learning theory'],items:[expected],updatedAt};
+  const legacyRoute='/api/v1/me/literature/recommendations';
+  const workbenchRoute=legacyRoute+'/workbench';
+  const personal=list(event(),{refresh:true,account:'forged',url:'https://forged.example'});
   await flush();
-  assert.equal(requests[0].route,'/api/v1/me/literature/recommendations');
-  assert.equal(requests[0].method,undefined);
+  assert.equal(requests[0].route,workbenchRoute);
+  assert.equal(requests[0].method,'GET');
   assert.deepEqual(simplify(requests[0].request.headers),{Accept:'application/json','Cache-Control':'no-cache'});
-  respond(requests[0].request,{source:'personal',directions:['Learning theory'],items:[paper],...provenance});
-  assert.deepEqual(simplify(await personal),{source:'personal',directions:['Learning theory'],items:[expected]});
+  respond(requests[0].request,personalData);
+  assert.deepEqual(simplify(await personal),personalProjection);
 
-  const late=list(event());
+  const refresh=list(event(),true);
   await flush();
+  const write=requests.at(-1);
+  assert.equal(write.route,workbenchRoute);
+  assert.equal(write.method,'POST');
+  assert.equal(write.body,'{}');
+  assert.deepEqual(simplify(write.request.headers),{
+    Accept:'application/json','Cache-Control':'no-cache','Content-Type':'application/json',
+    'X-CSRF-Token':'synthetic-csrf','Idempotency-Key':write.request.headers['Idempotency-Key'],
+  });
+  assert.match(write.request.headers['Idempotency-Key'],/^[a-f0-9-]{36}$/u);
+  respond(write.request,{...personalData,stale:true,reason:'search_unavailable'});
+  assert.deepEqual(simplify(await refresh),{...personalProjection,stale:true,reason:'search_unavailable'});
+
+  const providerUnavailable=list(event(),true);
+  await flush();
+  const providerWrite=requests.at(-1);
+  assert.notEqual(providerWrite.request.headers['Idempotency-Key'],write.request.headers['Idempotency-Key']);
+  respond(providerWrite.request,{...unavailable,reason:'model_unavailable'});
+  assert.deepEqual(simplify(await providerUnavailable),{...unavailable,reason:'model_unavailable'});
+
+  const busy=list(event(),true);
+  await flush();
+  respond(requests.at(-1).request,undefined,429);
+  await flush();
+  assert.equal(requests.at(-1).route,workbenchRoute);
+  assert.equal(requests.at(-1).method,'GET');
+  respond(requests.at(-1).request,personalData);
+  assert.deepEqual(simplify(await busy),{...personalProjection,stale:true,reason:'refresh_busy'});
+
+  for(const [refresh,statusCode] of [[false,404],[true,405]]) {
+    const legacy=list(event(),refresh);
+    await flush();
+    assert.equal(requests.at(-1).route,workbenchRoute);
+    respond(requests.at(-1).request,undefined,statusCode);
+    await flush();
+    assert.equal(requests.at(-1).route,legacyRoute);
+    assert.equal(requests.at(-1).method,'GET');
+    respond(requests.at(-1).request,personalData);
+    assert.deepEqual(simplify(await legacy),refresh
+      ? {...personalProjection,stale:true,reason:'refresh_unsupported'}
+      : personalProjection);
+  }
+
+  const late=list(event(),true);
+  await flush();
+  const oldWrite=requests.at(-1);
   const previousView=view;
   await report(event(),'research-contests');
   assert.equal(state().panelId,'research-contests');
   valid=false;accountChanged();
   await flush();
   assert.equal(previousView.webContents.isDestroyed(),true);
-  assert.equal(requests[1].request.aborted,true);
+  assert.equal(oldWrite.request.aborted,true);
   await assert.rejects(authorized.valid(),/连接已变化/);
 
   valid=true;account.lease='two';account.identity='second';account.metadata.memberId='member_B';
@@ -169,15 +229,15 @@ test('the DSH main frame exclusively reads account data and revocation closes it
   assert.equal(state().panelId,'research-documents');
   const team=list(event());
   await flush();
-  respond(requests[1].request,{source:'personal',directions:['Private direction'],items:[paper]});
+  respond(oldWrite.request,{source:'personal',directions:['Private direction'],items:[paper]});
   assert.deepEqual(simplify(await late),unavailable);
   const groupPaper={id:'2503.12345',title:'Synthetic group paper',authors:['Group Author']};
-  respond(requests[2].request,{source:'team',directions:['Shared direction'],items:[{...groupPaper,...provenance}]});
+  respond(requests.at(-1).request,{source:'team',directions:['Shared direction'],items:[{...groupPaper,batchId:provenance.batchId}]});
   assert.deepEqual(simplify(await team),{source:'team',directions:['Shared direction'],items:[groupPaper]});
 
   const empty=list(event());
   await flush();
-  respond(requests[3].request,{source:'none',directions:[],items:[]});
+  respond(requests.at(-1).request,{source:'none',directions:[],items:[]});
   assert.deepEqual(simplify(await empty),{source:'none',directions:[],items:[]});
 
   selection={canceled:false,filePaths:['C:\\synthetic']};afterPick=()=>{valid=false;};await assert.rejects(pick(event()),/expired/);

@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   assistantLiteratureRoutes, LiteratureRecommendationItem, ResearchDirection,
-  ResearchDirections, type LiteratureRecommendationFeed, type RequestFor,
+  ResearchDirections, type LiteratureRecommendationFeed, type RequestFor, type WorkbenchLiteratureRecommendationFeed,
 } from '@research-agent-platform/contracts'
 import { hash, signingKey, type Actor } from './auth.js'
 import { fail } from './errors.js'
@@ -84,6 +84,15 @@ function arxivBaseId(id: string) {
   return id.replace(/v\d+$/, '')
 }
 
+export function parseLiteratureBatch(input: unknown) {
+  const items = new Map<string, LiteratureRecommendationItem>()
+  for (const item of BatchItems.parse(input)) {
+    const key = arxivBaseId(item.id)
+    if (!items.has(key)) items.set(key, item)
+  }
+  return [...items.values()]
+}
+
 /** Call inside the transaction that saves the assistant response and completes the turn. */
 export function recordLiteratureRecommendations(db: DatabaseSync, actor: Actor, input: {
   context: DirectionContext
@@ -110,21 +119,15 @@ export function recordLiteratureRecommendations(db: DatabaseSync, actor: Actor, 
     .get(input.turnId, actor.id, input.messageId)
   if (!message) return null
 
-  const items = new Map<string, LiteratureRecommendationItem>()
-  for (const item of BatchItems.parse(input.items)) {
-    const key = arxivBaseId(item.id)
-    if (!items.has(key)) items.set(key, item)
-  }
   db.prepare(`INSERT INTO assistant_literature_batches (id,owner_id,scope_key,turn_id,message_id,input_message_id,items,created_at)
     VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(turn_id) DO NOTHING`)
-    .run(batchId, actor.id, context.scopeKey, input.turnId, input.messageId, message.input_id!, JSON.stringify([...items.values()]), message.created_at!)
+    .run(batchId, actor.id, context.scopeKey, input.turnId, input.messageId, message.input_id!, JSON.stringify(parseLiteratureBatch(input.items)), message.created_at!)
   const saved = db.prepare('SELECT items FROM assistant_literature_batches WHERE id=? AND owner_id=? AND scope_key=? AND message_id=?')
     .get(batchId, actor.id, context.scopeKey, input.messageId)
   return saved ? { batchId, items: BatchItems.parse(JSON.parse(String(saved.items))) } : null
 }
 
-function readRecommendations(db: DatabaseSync, actor: Actor): LiteratureRecommendationFeed {
-  const { source, directions, scopeKey } = resolveLiteratureDirections(db, actor)
+function readRecommendations(db: DatabaseSync, actor: Actor, { source, directions, scopeKey } = resolveLiteratureDirections(db, actor)): LiteratureRecommendationFeed {
   const items = new Map<string, LiteratureRecommendationFeed['items'][number]>()
   if (source === 'none') return { source, directions, items: [] }
   const batches = db.prepare(`SELECT b.id,b.message_id,b.created_at,b.items FROM assistant_literature_batches b
@@ -151,6 +154,28 @@ function readRecommendations(db: DatabaseSync, actor: Actor): LiteratureRecommen
   }
 }
 
+export function readWorkbenchLiterature(db: DatabaseSync, actor: Actor): WorkbenchLiteratureRecommendationFeed {
+  const context = resolveLiteratureDirections(db, actor)
+  const chat = readRecommendations(db, actor, context)
+  if (!context.scopeKey) return chat
+  const manual = db.prepare('SELECT id,items,created_at FROM workbench_literature_batches WHERE owner_id=? AND scope_key=?')
+    .get(actor.id, context.scopeKey)
+  const chatIds = new Set(chat.items.map(item => arxivBaseId(item.id)))
+  const manualBatchId = manual ? String(manual.id) : ''
+  const manualItems = manual ? BatchItems.parse(JSON.parse(String(manual.items)))
+    .filter(item => !chatIds.has(arxivBaseId(item.id))).map(item => ({ ...item, batchId: manualBatchId })) : []
+  const updatedAt = manual ? String(manual.created_at) : undefined
+  const manualIsLatest = updatedAt && (!chat.updatedAt || updatedAt >= chat.updatedAt)
+  const merged: WorkbenchLiteratureRecommendationFeed = manualIsLatest
+    ? { source: context.source, directions: context.directions, updatedAt, batchId: manualBatchId, items: [...manualItems, ...chat.items].slice(0, feedLimit) }
+    : { ...chat, items: [...chat.items, ...manualItems].slice(0, feedLimit) }
+  const failed = db.prepare(`SELECT failure_at,failure_reason FROM workbench_literature_refreshes
+    WHERE owner_id=? AND scope_key=? AND failure_reason IS NOT NULL`).get(actor.id, context.scopeKey)
+  if (!failed || (merged.updatedAt && merged.updatedAt > String(failed.failure_at))) return merged
+  const reason = failed.failure_reason as WorkbenchLiteratureRecommendationFeed['reason']
+  return merged.updatedAt ? { ...merged, stale: true, reason } : { ...merged, source: 'unavailable', reason }
+}
+
 export function publishedAssistantRecommendation(db: DatabaseSync, actor: Actor, id: string) {
   return readRecommendations(db, actor).items.find(item => item.id === id)
 }
@@ -171,12 +196,14 @@ export function runAssistantLiterature(
   db: DatabaseSync, actor: Actor, name: AssistantLiteratureCommand, request: RequestFor<AssistantLiteratureCommand>,
 ) {
   if (name === 'assistantLiteratureRecommendations') return { data: readRecommendations(db, actor) }
+  if (name === 'workbenchLiteratureRecommendations') return { data: readWorkbenchLiterature(db, actor) }
 
   const labId = 'id' in request.params ? request.params.id : null
   if (labId && !canReadLabDirections(db, actor, labId)) fail('NOT_FOUND')
   const settings = labId ? readLabDirections(db, labId) : readPersonalDirections(db, actor)
   const canEdit = !labId || !!db.prepare('SELECT 1 FROM lab_managers WHERE lab_id=? AND member_id=?').get(labId, actor.id)
   if (request.body === null) return { data: { ...settings, canEdit } }
+  if (!('expectedVersion' in request.body)) fail('VALIDATION_ERROR')
   if (!canEdit) fail('FORBIDDEN')
 
   const key = request.headers['Idempotency-Key']!

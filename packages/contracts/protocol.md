@@ -1,5 +1,12 @@
 # HTTP 协议
 
+## 工作台论文推荐
+
+- `GET /api/v1/me/literature/recommendations/workbench` 读取当前账号和方向下已保存的结果。`POST` 同一路径以 `{}` 发起检索，要求会话、同源 `Origin`、CSRF 和 `Idempotency-Key`。成功操作用同一键重放时读取当前有权查看的结果。并发刷新或在十秒内重复发起检索可能返回 `429 RATE_LIMITED`。
+- 个人研究方向优先，个人方向为空时使用当前所选且仍有访问权限的课题组方向。英文方向直接检索 arXiv，需翻译的方向由当前账号可用的模型转换为检索词。返回论文使用 arXiv ID。可以用 `https://arxiv.org/abs/{id}` 打开论文条目。
+- `source` 为 `personal` 或 `team` 时，空列表没有 `updatedAt` 表示尚无结果，空列表带 `updatedAt` 表示已检索且没有匹配。没有可用方向时返回 `none`。服务不可用且没有已保存结果时返回 `unavailable`。有已保存结果时保留原结果和时间，加 `stale: true`。`reason` 可为 `model_unavailable` 或 `search_unavailable`。
+- 工作台记录的 `batchId` 独立于聊天。合并列表按 arXiv 论文去重，聊天来源的条目保留原 `batchId` 与 `messageId`。手动检索无匹配仅清空工作台批次。旧的 `GET /api/v1/me/literature/recommendations` 继续读取聊天批次。
+
 ## Android 个人助理通知
 
 契约 0.57.0 提供 `POST /api/v1/notifications/android/bind` 与 `POST /api/v1/notifications/android/unbind`。两条接口需要 `rap_session`、精确 `Origin` 和 `X-CSRF-Token`。账号由会话决定。`installationId` 是安装时生成并保密的随机 UUIDv4。`generation` 是安装级正安全整数，跨账号持久保存。每次启动新的绑定、换令牌或解绑操作前增加代次，网络重试沿用同一个请求及代次。

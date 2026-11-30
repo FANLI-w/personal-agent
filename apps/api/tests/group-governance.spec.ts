@@ -187,7 +187,7 @@ it('upgrades a populated 034 copy twice: retires group agents, preserves message
   const count=Number(db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table'").get()!.n)
   migrate(db);migrate(db);checkDatabase(db)
   expect(db.prepare('PRAGMA foreign_keys').get()!.foreign_keys).toBe(1);expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
-  expect(db.prepare('SELECT count(*) n FROM schema_migrations').get()!.n).toBe(51)
+  expect(db.prepare('SELECT count(*) n FROM schema_migrations').get()!.n).toBe(52)
   expect(Number(db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table'").get()!.n)).toBe(count+26)
   for (const table of ['personal_research_directions', 'lab_research_directions', 'assistant_literature_batches', 'assistant_outreach_drafts', 'android_push_devices', 'android_assistant_push_jobs']) {
     expect(db.prepare(`SELECT count(*) n FROM ${table}`).get()!.n).toBe(0)

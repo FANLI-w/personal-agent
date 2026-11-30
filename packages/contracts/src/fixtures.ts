@@ -90,5 +90,9 @@ export const endpointExamples = Object.fromEntries(Object.entries(routes).map(([
     batchId: 'synthetic_batch', messageId: 'synthetic_assistant_reply',
     items: [{ id: '9999.99999v1', title: 'Synthetic paper for an interface example', authors: ['Synthetic Author'], batchId: 'synthetic_batch', messageId: 'synthetic_assistant_reply' }],
   }
+  if (name === 'workbenchLiteratureRecommendations' || name === 'refreshWorkbenchLiteratureRecommendations') (response as { data: unknown }).data = {
+    source: 'personal', directions: ['Synthetic imaging'], updatedAt: at, batchId: 'synthetic_workbench_batch',
+    items: [{ id: '9999.99999', title: 'Synthetic paper for an interface example', authors: ['Synthetic Author'], batchId: 'synthetic_workbench_batch' }],
+  }
   return [name, { contractVersion: m.contractVersion, synthetic: true, method: route.method, path: route.path, stage: route.stage, status: route.status, request: route.request.parse(request), response: route.response.parse(response) }]
 }))
