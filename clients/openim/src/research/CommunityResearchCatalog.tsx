@@ -12,7 +12,6 @@ import { communityAgentBindings } from "./community-agent-bindings";
 import { useResearchRead } from "./useResearchRead";
 import { researchApi } from "./api";
 import { useResearchStore } from "./store";
-import { assistantPageList, useReportAssistantPageContext } from "./assistant-page-context";
 
 export function CommunityResearchCatalog({
   items,
@@ -46,21 +45,6 @@ export function CommunityResearchCatalog({
   const selected = entries.find((entry) => entry.id === selectedId);
   const visibleSelection = selected;
   const candidate = candidates.find((item) => item.repository === candidateId);
-  useReportAssistantPageContext({
-    kind: "community",
-    label: "科研社区 · GitHub 发现",
-    selection: selected
-      ? { kind: "community_capability", id: selected.id, label: selected.name, revision: selected.revision }
-      : candidate ? { kind: "community_candidate", id: candidate.repository, label: candidate.name } : undefined,
-    read: async (_question, signal) => {
-      if (selected) {
-        const { data } = await researchApi("communityCatalogEntry", { params: { id: selected.id }, signal });
-        if (data.revision === selected.revision) return [{ label: data.name, text: data.summary.slice(0, 1800), citation: data.repository }];
-      }
-      if (candidate) return [{ label: candidate.name, text: (candidate.description || "仓库尚未提供用途说明。").slice(0, 1800), citation: candidate.repository }];
-      return assistantPageList("当前社区能力", items.map(item => item.kind === "reviewed" ? item.entry.name : item.candidate.name));
-    },
-  }, 2);
   const renderCandidate = (
     discovery: Extract<DiscoveryItem, { kind: "candidate" }>,
   ) => {

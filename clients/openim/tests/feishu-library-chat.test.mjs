@@ -33,13 +33,12 @@ test('caps model context, reports actual provided records and preserves the auth
  assert.equal(h.readLibraryQueryContext(JSON.stringify({collectionId:'collection_A',question:'2026年CCF A论文'})).collectionId,'collection_A');assert.equal(h.readLibraryQueryContext('{broken'),undefined);
 });
 
-test('the selected Feishu record is reauthorized and only its fresh abstract reaches page context', async () => {
+test('the Feishu page displays actual query records without staging them for assistant chat', async () => {
  const renderer = {exports:{}};
  const library = {collectionId:'collection_A',name:'论文库',version:2,tableName:'研读进度',sourceUrl:'https://synthetic.feishu.cn/base/SyntheticBase123'};
  const row = (id,title,abstract) => ({id,title,abstract,url:library.sourceUrl,authors:'Synthetic author'});
  const first = row('suggestion_A','甲','未选中的摘要');
  const second = row('suggestion_B','乙','上次读取的摘要');
- let version = library.version, reported;
  const queries = [], state = [];
  let cursor = 0;
  const jsx = (type,props) => ({type,props});
@@ -49,10 +48,9 @@ test('the selected Feishu record is reauthorized and only its fresh abstract rea
   antd:{Alert:'Alert',Button:'Button',Input:{Search:'Search'}},
   './useResearchRead':{useResearchRead:()=>({data:{data:[library]}})},
   './usePersonalOperation':{usePersonalOperation:()=>({capture:()=>({isCurrent:()=>true})})},
-  './assistant-page-context':{useReportAssistantPageContext:context=>{reported=context;}},
   './api':{researchApi:async (_route,{body})=>{
    queries.push(body);
-   return {data:{library:{...library,version},contextQuestion:body.question,scanned:2,matched:2,complete:true,state:'results',records:[first,queries.length>1?{...second,abstract:'刚核对的摘要'}:second],conditions:[],limitations:[]}};
+   return {data:{library,contextQuestion:body.question,scanned:2,matched:2,complete:true,state:'results',records:[first,second],conditions:[],limitations:[]}};
   }},
  };
  const code = ts.transpileModule(await fs.readFile(new URL('../src/research/FeishuLibrarySource.tsx',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
@@ -61,18 +59,12 @@ test('the selected Feishu record is reauthorized and only its fresh abstract rea
  const source = tree.props.children.find(element => element?.props?.library === library);
  const render = () => {cursor=0;return source.type(source.props);};
  const nodes = node => !node || typeof node!=='object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node,...nodes(node.props?.children)];
- render().props.onToggle({currentTarget:{open:true}});
  nodes(render()).find(node=>node.type==='Search').props.onSearch('2026 年论文');
  await new Promise(setImmediate);
- nodes(render()).find(node=>node.type==='Button'&&node.props.children==='乙').props.onClick();
- render();
- assert.equal(reported.selection.id,'suggestion_B');
- const read = () => reported.read('请介绍这一篇',new AbortController().signal);
- const evidence = await read();
- assert.equal(queries[1].question,'2026 年论文');
- assert.match(evidence[1].text,/刚核对的摘要/);
- assert.match(evidence[1].citation,/suggestion_B/);
- assert.doesNotMatch(JSON.stringify(evidence),/suggestion_A|feishu.cn|上次读取/);
- version++;
- await assert.rejects(read(),/已经变化/);
+ const result = nodes(render());
+ assert.equal(queries.length,1);
+ assert.equal(queries[0].question,'2026 年论文');
+ assert(result.some(node=>node.type==='strong'&&node.props.children==='乙'));
+ assert(result.some(node=>node.type==='p'&&node.props.children==='上次读取的摘要'));
+ assert(!result.some(node=>node.type==='Button'&&node.props.children==='乙'));
 });

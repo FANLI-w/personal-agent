@@ -5,7 +5,6 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import OIMAvatar from "@/research/ResearchAvatar";
 import { researchApi } from "./api";
 import { useResearchRead } from "./useResearchRead";
-import { useReportAssistantPageContext } from "./assistant-page-context";
 import { useResearchStore } from "./store";
 import { usePersonalOperation } from "./usePersonalOperation";
 import { useResearchContactChat } from "./useResearchContactChat";
@@ -68,19 +67,6 @@ export function WorkspaceContactCard({
     inFlight.current = false;
   }, [operation.scope]);
   const c = read.data?.data;
-  useReportAssistantPageContext(c ? {
-    kind: directory ? "contact" : "community",
-    label: directory ? "通讯录" : "Agent 与联系人",
-    selection: { kind: "contact", id: c.id, label: c.displayName, version: c.version },
-    read: async (_question, signal) => {
-      const { data } = await researchApi("chatContact", { params: { id: c.id }, signal });
-      const profile = data.profile;
-      return [{
-        label: data.displayName,
-        text: [profile.role, profile.introduction, profile.capabilityDescription].filter(Boolean).join("\n").slice(0, 1800),
-      }];
-    },
-  } : undefined, 2);
   const requests = usePendingContactRequests();
   const requestCache = useContactRequestCache();
   const request = c?.identity.kind !== "personal_agent" && c?.relationship.status === "pending_inbound"

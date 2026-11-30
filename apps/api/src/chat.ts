@@ -1,5 +1,6 @@
 import { enqueueFeedback } from './feedback-queue.js'
 import { validateAssistantPageReference } from './assistant-page-context.js'
+import { workbenchArtifactRequest } from './assistant-workbench-intent.js'
 import { assistantProactiveSettings } from './assistant-greetings.js'
 import { checkIntakeOutputRecovery } from './intake-output-recovery.js'
 import { checkProjectExecution,projectMessageNotice,type ProjectExecution } from './assistant-project-actions.js'
@@ -340,7 +341,7 @@ export class ChatService {
   }
   saveTurn(turn: AgentTurn) {
     const input=decode(this.db.prepare('SELECT request_json FROM chat_turns WHERE id=?').get(turn.id)!.request_json) as TurnInput
-    if(input.pageContext && ['succeeded','waiting_input','cancelled'].includes(turn.status)) input.pageContext={...input.pageContext,evidence:[]}
+    if(input.pageContext && !['queued','running'].includes(turn.status)) input.pageContext={...input.pageContext,evidence:[]}
     if(turn.fileRead)input.fileRead=turn.fileRead
     if(turn.libraryRead)input.libraryRead=turn.libraryRead
     if(turn.assistantReceipt)input.assistantReceipt=turn.assistantReceipt
@@ -524,6 +525,7 @@ export class ChatService {
     if (Number(this.db.prepare("SELECT count(*) n FROM chat_turns WHERE owner_id=? AND status IN ('queued','running')").get(this.c.actor.id)!.n) >= 5) fail('RATE_LIMITED')
     const availability = agent.availability
     const turn = AgentTurn.parse({ id: randomUUID(), conversationId: group.id, inputMessageId: message.id, agentContactId: agentId, status: availability.status === 'available' ? 'queued' : 'unavailable', failure: availability.status === 'available' ? null : 'MODEL_UNAVAILABLE', availability, outputMessageId: null, usage: null, budget: input.budget, remainingBudget: input.budget, allowedActions: [], version: 1, createdAt: instant(), updatedAt: instant() })
+    if(input.pageContext && turn.status==='unavailable')input.pageContext={...input.pageContext,evidence:[]}
     input.createdAgent=undefined;input.creationFailure=undefined;input.assistantFailure=undefined;input.assistantReceipt=undefined;input.memoryReceipt=undefined;input.followupReceipt=undefined
     this.db.prepare('INSERT INTO chat_turns(id,conversation_id,owner_id,root_id,status,request_json,document) VALUES (?,?,?,?,?,?,?)').run(turn.id, group.id, this.c.actor.id, root ?? turn.id, turn.status, encode(input), encode(legacyTurnDocument(turn)))
     this.db.prepare('INSERT INTO chat_turn_lab_contexts VALUES (?,?)').run(turn.id,this.c.labId)
@@ -580,7 +582,7 @@ export class ChatService {
       if(name==='withdrawChatMessage')return {data:chatMessageDetails(this,req.params.id!,req.params.messageId!)}
       if(name==='updateGroupLab')return {data:this.conversation(req.params.id!)}
       if(name==='withdrawGroupNotice')return handleGroupCommand(this,name,req)
-      const workspaceResponse=workspaceReplay(this,name,previous);if(workspaceResponse)return route.response.parse(workspaceResponse)
+      const workspaceResponse=workspaceReplay(this,name,previous,req);if(workspaceResponse)return route.response.parse(workspaceResponse)
       if((assistantMemoryCommands as readonly string[]).includes(name))return route.response.parse(assistantMemoryReplay(this,name,previous))
       if((assistantTopicCommands as readonly string[]).includes(name))return route.response.parse(assistantTopicReplay(this,name,previous))
       if(personalCommands.includes(name)){if(name==='updatePersonalMemorySettings')return route.response.parse({data:memorySettings(this)});if(name==='updateAssistantProactiveSettings')return route.response.parse({data:assistantProactiveSettings(this.db,this.c.actor.id)});return route.response.parse({data:name.toLowerCase().includes('followup')?followup(this,previous.data.id):memory(this,previous.data.id)})}
@@ -749,9 +751,10 @@ export class ChatService {
         turn.status='succeeded';turn.failure=null;turn.outputMessageId=response.id;turn.version++;turn.updatedAt=instant();this.saveTurn(turn);message.turnId=turn.id;this.db.prepare('UPDATE chat_messages SET document=? WHERE id=?').run(encode(legacyChatMessage(message)),message.id);return {data:{message:this.projectedMessage(message.id),turn:this.turn(turn.id)}}
       }
       const purpose=!pageContext&&name==='agentChatMessage'&&!skill&&!(b as {fileSelection?:AgentFileSelection}).fileSelection&&group.kind==='personal'&&group.ownerMemberId===this.c.actor.id&&agent?.identity.kind==='personal_agent'&&agent.identity.ownerMemberId===this.c.actor.id&&agent.profile.role==='coordinator'&&isAgentCreationCommand(input.text)?'create_agent' as const:undefined
+      const artifactRequest=name==='agentChatMessage'&&!skill&&!purpose&&!external&&group.kind==='personal'&&group.ownerMemberId===this.c.actor.id&&agent?.profile.role==='coordinator'?workbenchArtifactRequest(input.text):undefined
       // A fresh explicit creation/work imperative after small talk is a new
       // request, not permission inferred from a quoted/older first sentence.
-      if(pending){const old=decode(pending.request_json) as TurnInput;if(purpose&&old.purpose!=='create_agent'||!skill&&!purpose&&!old.assistantMode&&!old.fileSource&&group.kind==='personal'&&agent?.profile.role==='coordinator'&&personalWorkRequest(input.text)){supersedeTurn(this,String(pending.id));pending=undefined}}
+      if(pending){const old=decode(pending.request_json) as TurnInput;if(artifactRequest||purpose&&old.purpose!=='create_agent'||!skill&&!purpose&&!old.assistantMode&&!old.fileSource&&group.kind==='personal'&&agent?.profile.role==='coordinator'&&personalWorkRequest(input.text)){supersedeTurn(this,String(pending.id));pending=undefined}}
       const style=name==='agentChatMessage'&&!skill&&!purpose&&!(b as {fileSelection?:unknown}).fileSelection&&agent?agentStyleCommand(this,agent,group,message):null
       const management=!style&&name==='agentChatMessage'&&!skill&&!purpose&&!(b as {fileSelection?:unknown}).fileSelection&&agent&&ownLocalMemoryScope(this,agent,group)?{memory:memoryCommand(this,input.text,message,group.kind==='personal'&&agent.profile.role==='coordinator'),followup:followupCommand(this,input.text,message)}:null
       const limitation=!pageContext&&name==='agentChatMessage'&&!skill&&!purpose&&!(b as {fileSelection?:unknown}).fileSelection&&group.kind==='personal'&&agent?.profile.role==='coordinator'?unsupportedCollaboration(this,input.text):null
@@ -764,10 +767,10 @@ export class ChatService {
       if(fileSource){const document=fileDocument??this.fileDocument(fileSource.messageId,group.id);const questionPages=pageNumbersFromQuestion(input.text),requested=fileSource.pageNumbers??(questionPages.length?questionPages:undefined),numbers=requested?[...new Set(requested)]:undefined;if(numbers?.some(n=>!document.pages.some(page=>page.pageNumber===n)))fail('FILE_PAGE_UNAVAILABLE');fileSource={...fileSource,...(numbers?{pageNumbers:numbers}:{} )}}
       if(fileSource)input.budget=fileReadingBudget(fileDocument??this.fileDocument(fileSource.messageId,group.id),fileSource)
       const workContext=input.intent==='ask_agent'&&isSocialGroup(this,group.id)&&!isGroupAssistant(this,input.agentContactId!,group.id)?socialWorkContext(this,group.id,input.agentContactId!):{}
-      const nextInput:TurnInput={...(pageContext?{pageContext}:{}),...(skill?{skill}:{}),...workContext,budget:input.budget!,context:input.context,conversationVersion:group.version,inputSequence:message.sequence,dailyChat:!!consultation||name!=='sendChatMessage'||isSocialGroup(this,group.id)||addressedGroupChat(group,input),...(consultation?{consultationVersion:consultationPolicy(this,consultation.id).version}:{}),...(external?{externalConsent:true}:{}),...(purpose?{purpose}:{}),...(!pageContext&&name==='agentChatMessage'&&!skill&&!purpose&&!fileSource&&group.kind==='personal'&&agent?.profile.role==='coordinator'&&personalWorkRequest(input.text)?{personalAssistant:true,assistantMode:'coordinate' as const}:{}),...(fileDocument?{fileDocument}:{}),...(fileSource?{fileSource,fileRead:fileReadMetadata(fileDocument??this.fileDocument(fileSource.messageId,group.id))}:{})}
+      const nextInput:TurnInput={...(pageContext?{pageContext}:{}),...(skill?{skill}:{}),...workContext,budget:input.budget!,context:input.context,conversationVersion:group.version,inputSequence:message.sequence,dailyChat:!!consultation||name!=='sendChatMessage'||isSocialGroup(this,group.id)||addressedGroupChat(group,input),...(consultation?{consultationVersion:consultationPolicy(this,consultation.id).version}:{}),...(external?{externalConsent:true}:{}),...(purpose?{purpose}:{}),...(!pageContext&&name==='agentChatMessage'&&!skill&&!purpose&&!fileSource&&!artifactRequest&&group.kind==='personal'&&agent?.profile.role==='coordinator'&&personalWorkRequest(input.text)?{personalAssistant:true,assistantMode:'coordinate' as const}:{}),...(fileDocument?{fileDocument}:{}),...(fileSource?{fileSource,fileRead:fileReadMetadata(fileDocument??this.fileDocument(fileSource.messageId,group.id))}:{})}
       // Every current owner request reaches the model's project interpretation,
       // including attachments and wording outside the legacy work shortcut.
-      nextInput.assistantProjectEntry=!pageContext&&!skill&&!purpose&&!external&&['agentChatMessage','agentFileMessage'].includes(name)&&group.kind==='personal'&&group.ownerMemberId===this.c.actor.id&&agent?.profile.role==='coordinator'||undefined
+      nextInput.assistantProjectEntry=!skill&&!purpose&&!external&&['agentChatMessage','agentFileMessage'].includes(name)&&group.kind==='personal'&&group.ownerMemberId===this.c.actor.id&&agent?.profile.role==='coordinator'||undefined
       if(agent&&!external&&relationshipTurn(this,group,agent.id,nextInput))recordRelationshipCompletion(this,group,agent.id,message)
       // A fresh ordinary local conversation gets more room for continuity.
       // Explicit collaboration/file/external/creation/schedule budgets and all
@@ -791,7 +794,7 @@ export class ChatService {
         this.db.prepare('UPDATE chat_turns SET request_json=? WHERE id=?').run(encode(nextInput),merge.id!)
         const combined=currentTurnText(this,String(merge.id))
         nextInput.purpose=!skill&&!nextInput.continuous.structuredSuppressed&&!fileSource&&group.kind==='personal'&&agent?.profile.role==='coordinator'&&isAgentCreationCommand(combined)?'create_agent':undefined
-        nextInput.assistantMode=!skill&&!nextInput.continuous.structuredSuppressed&&!nextInput.purpose&&!fileSource&&group.kind==='personal'&&agent?.profile.role==='coordinator'&&personalWorkRequest(combined)?'coordinate':undefined
+        nextInput.assistantMode=!skill&&!nextInput.continuous.structuredSuppressed&&!nextInput.purpose&&!fileSource&&group.kind==='personal'&&agent?.profile.role==='coordinator'&&!workbenchArtifactRequest(combined)&&personalWorkRequest(combined)?'coordinate':undefined
         nextInput.assistantProjectEntry=nextInput.assistantProjectEntry&&!nextInput.purpose&&!nextInput.continuous.structuredSuppressed||undefined
         nextInput.personalAssistant=nextInput.assistantMode==='coordinate'||undefined
         const relationshipVersion=relationshipLearningVersion(this,group,input.agentContactId!,nextInput)

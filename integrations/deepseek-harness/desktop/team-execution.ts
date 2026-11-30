@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile, rename, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { DshTaskWorkspace, taskKey, type TaskTarget, type TaskContext } from './task-workspace';
+import { DshTaskWorkspace, taskKey, type TaskTarget, type TaskContext, type TaskBinding } from './task-workspace';
 import type { WorkInputs } from './work-memory';
 import type { WorkExecution } from '../../../packages/contracts/src/team-work';
 
 import { localDeviceId } from './device-identity';
-type Receipt={target:TaskTarget;execution:WorkExecution;sessionId:string;baseline:number};
+type Receipt={target:TaskTarget;execution:WorkExecution;sessionId:string;baseline:number;exactRequest?:boolean};
 type Business=(url:string,body?:unknown,key?:string)=>Promise<any>;
 const active=(e:WorkExecution|null)=>!!e&&['claimed','running','uncertain'].includes(e.phase);
 
@@ -44,7 +44,8 @@ export class TeamExecution {
     const {execution}=await this.business(this.url(target));
     if(active(execution))throw Error('已有设备执行或结果待核对，请在原设备核对本轮结果后继续。');
   }
-  async prompt(context:TaskContext,text:string,requestId:string,inputs:WorkInputs){
+  async prompt(context:TaskContext,text:string,requestId:string,inputs:WorkInputs,
+    beforeDispatch?: (binding: TaskBinding) => Promise<void>){
     // One bridge invocation per task, including claim and its local durable receipt.
     return this.store.exclusive({...context,taskId:context.taskId+'-lease'},async()=>{
       const before=await this.store.status(context);if(!before)throw Error('请先打开工作区。');
@@ -58,12 +59,13 @@ export class TeamExecution {
       if(r&&r.execution.id!==execution.id)throw Error('上一轮本机回执尚未核对。');
       if(!r){
         if(before.phase==='running')throw Error('本机会话已有运行，请先核对。');
-        r={target:{kind:context.kind,taskId:context.taskId},execution,sessionId:before.binding.sessionId,baseline:Math.max(0,...before.events.map(e=>e.seq))};
+        r={target:{kind:context.kind,taskId:context.taskId},execution,sessionId:before.binding.sessionId,
+          baseline:Math.max(0,...before.events.map(e=>e.seq)),...(beforeDispatch?{exactRequest:true}:{})};
         await this.save(r);
       }
       await this.report(r,'running');
       try{
-        await this.store.prompt(context,text,requestId,inputs);
+        await this.store.prompt(context,text,requestId,inputs,beforeDispatch);
         const b=await this.store.load(context);
         if(b&&b.sessionId!==r.sessionId){r.sessionId=b.sessionId;r.baseline=0;await this.save(r);}
       }catch(error){await this.report(r,'uncertain').catch(()=>{});throw error;}
@@ -78,7 +80,11 @@ export class TeamExecution {
         try{
           const state=await this.store.status(r.target);
           if(!state||state.binding.sessionId!==r.sessionId){await this.report(r,'uncertain');continue;}
-          const end=[...state.events].reverse().find(e=>e.type==='turn/end'&&e.seq>r.baseline);
+          const events=state.events.filter(e=>e.seq>r.baseline);
+          const input=r.exactRequest?events.find(e=>e.type==='user/message'&&e.data.source?.rpcId===r.execution.requestId):undefined;
+          const end=r.exactRequest
+            ? input&&events.find(e=>e.type==='turn/end'&&e.seq>input.seq)
+            : [...events].reverse().find(e=>e.type==='turn/end');
           // queue acceptance, idle session, or an old turn/end alone is never proof of completion.
           if(end&&state.phase!=='running'){
             const phase=end.data.reason?.kind==='completed'?'finished':end.data.reason?.kind==='aborted'?'stopped':'failed';

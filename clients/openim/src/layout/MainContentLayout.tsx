@@ -6,7 +6,7 @@ import { useEffect } from "react";
 
 import { useUserStore } from "@/store";
 
-import { DesktopAssistantArea } from "@/research/DesktopAssistantArea";
+import { AssistantWorkbenchBridge } from "@/research/AssistantWorkbenchBridge";
 import { PeerLibraryBridge } from "@/research/PeerLibraryBridge";
 
 import LeftNavBar from "./LeftNavBar";
@@ -49,14 +49,15 @@ export const MainContentLayout = () => {
     <Spin className="!max-h-none" spinning={showLockLoading} tip={loadingTip}>
       <Layout className={`h-full ${window.electronAPI ? "personal-agent-desktop" : ""}`}>
         {researchMode && <PeerLibraryBridge />}
+        {researchMode && window.electronAPI && <AssistantWorkbenchBridge />}
         <TopSearchBar />
         {researchMode && <MobileNavigation />}
         <Layout>
           <LeftNavBar />
           {researchMode && window.electronAPI ? (
-            <DesktopAssistantArea>
+            <div className="desktop-route-content">
               <Outlet />
-            </DesktopAssistantArea>
+            </div>
           ) : (
             <Outlet />
           )}

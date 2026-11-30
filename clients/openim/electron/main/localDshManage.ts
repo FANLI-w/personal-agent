@@ -140,6 +140,8 @@ export function registerLocalDshBridge() {
         const connection = await createDshRelay(next,{
           taskContext:sessionId=>taskHooks.taskContext(sessionId),
           taskFeedback:value=>taskHooks.taskFeedback(value),
+          taskSources:sessionId=>taskHooks.taskSources(sessionId),
+          taskOutput:(sessionId,document)=>taskHooks.taskOutput(sessionId,document),
         });
         if (epoch !== generation) { await connection.close(); return; }
         relay = connection; account = next;
@@ -293,7 +295,8 @@ export function registerLocalDshBridge() {
     if (!account || !view || !pageReady || runtime.state.phase !== 'running') await start(event);
     if (!account || !view || !pageReady || runtime.state.phase !== 'running') throw Error(pageError || '本地 DSH 尚未就绪。');
     await account.valid();
-    return { account, session: view.webContents.session, origin: new URL(view.webContents.getURL()).origin };
+    return { account, session: view.webContents.session, origin: new URL(view.webContents.getURL()).origin,
+      workbenchReady: relay?.workbenchReady() === true };
   },async(sessionId)=>{
     const current=view,epoch=generation;
     if(!current||!pageReady||!account)throw Error('工作台尚未连接。');

@@ -16,6 +16,7 @@
   .ant-btn-primary:disabled { background: var(--ac-soft); color: #717a80; border: 1px solid #dde1e5; cursor: not-allowed; }
   .ant-input, .ant-input-affix-wrapper, .ant-select-selector { border-radius: 14px; }
   .ant-layout { background: var(--ac-canvas); min-width: 0; }
+  .desktop-route-content { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
   .desktop-titlebar { height: 36px; min-height: 36px; position: relative; background: var(--ac-canvas); }
   .desktop-app-name { display: flex; align-items: center; gap: 8px; margin-left: 17px; font-size: 13px; font-weight: 500; color: var(--ac-text); }
   .desktop-app-name > .anticon { display: grid; place-items: center; height: 21px; width: 21px; border-radius: 7px; color: var(--ac-blue-dark); background: var(--ac-blue); font-size: 14px; }

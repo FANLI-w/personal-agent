@@ -17,7 +17,6 @@ import { ResearchLibrary } from "./ResearchLibrary";
 import { useWorkspaceAvailability } from "./useWorkspaceAvailability";
 import { WorkspaceReports } from "./WorkspaceReports";
 import { TeamLibraryWorkspace } from "./TeamLibraryWorkspace";
-import { useReportAssistantPageContext } from "./assistant-page-context";
 import "./record-workspace.scss";
 
 const librarySections = [
@@ -49,7 +48,6 @@ export function LibraryWorkspace() {
     : params.get("panel") === "collections" ? "collections"
     : mine ? "mine"
     : availability.supports(44) ? "team" : "collections";
-  useReportAssistantPageContext({ kind: "library", label: librarySections.find(section => section.key === active)?.label || "资料" });
   const openSection = (key: string) => {
     const next = new URLSearchParams();
     if (key === "mine") next.set("scope", "mine");

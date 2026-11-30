@@ -118,6 +118,17 @@ export class ResearchLibraryService {
     const collections=ids.flatMap(id=>{try{return [this.view(this.collection(id))]}catch(error){if(error instanceof ApiError&&error.code==='NOT_FOUND')return [];throw error}})
     return {agentId,version:Number(r?.version??1),collectionIds:collections.map(c=>c.id),collections}
   }
+  namedAgentOriginal(agentId:string,filename:string) {
+    const {collectionIds}=this.bindings(agentId)
+    if(!collectionIds.length)return undefined
+    const matches=this.db.prepare(`SELECT f.id,v.document FROM json_each(?) bound
+      JOIN research_files f ON f.collection_id=bound.value AND f.status='available'
+      JOIN research_file_versions v ON v.file_id=f.id AND v.version=f.version
+      WHERE json_extract(v.document,'$.filename')=? COLLATE BINARY LIMIT 2`).all(JSON.stringify(collectionIds),filename)
+    if(matches.length!==1)return undefined
+    const file=matches[0]!,metadata=ResearchFileVersion.parse(decode(file.document))
+    return {id:String(file.id),version:metadata.version,sha256:metadata.sha256}
+  }
   private search(query:string,collectionIds?:string[],limit=10,overview=false){
     const terms=queryTerms(query)
     if((!overview&&!terms.length)||collectionIds?.length===0)return []
