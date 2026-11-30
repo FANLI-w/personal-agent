@@ -35,6 +35,7 @@ import { assertRequestActive } from "./request-deadline";
 import { useWorkspaceAvailability } from "./useWorkspaceAvailability";
 import { WorkspaceUnavailable } from "./WorkspaceUnavailable";
 import { workbenchTaskPath } from "./workbench-links";
+import { ScopedMemoryPanel } from "./ScopedMemoryPanel";
 
 const statusLabels = {
   active: "生效中",
@@ -448,6 +449,9 @@ export function LabStandards() {
           </button>
         ))}
       </nav>
+      {section === "rules" && actor?.spaceKind === "laboratory" && (
+        <ScopedMemoryPanel kind="lab" scopeId={actor.member.labId} />
+      )}
       {notice && !editing && (
         <div className="record-notice" role="status">
           <span>{notice}</span>

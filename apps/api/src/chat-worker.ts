@@ -43,6 +43,7 @@ import { isDatabaseBusy, waitForWorkerDatabase } from './worker-database.js'
 import { arxivRecommendationRequest, arxivSearchTerms, searchArxiv, type ArxivSearch } from './arxiv-recommendations.js'
 import { arxivDirections, arxivTranslation, needsArxivTranslation } from './arxiv-search-translation.js'
 import { recordLiteratureRecommendations, resolveLiteratureDirections } from './assistant-literature.js'
+import { fitScopedChatMemory, scopedMemoryMessageRefs, scopedMemoryReferencesCurrent } from './scoped-memory-context.js'
 
 // Local model protocol: validated JSON, no model-side tools or business authority.
 export const ChatModelOutput = z.strictObject({
@@ -267,7 +268,7 @@ export class ChatWorker {
       // Snapshot the context and bounded message window; normal chat never creates a job.
       let remainingText=32000
       const messages = input.dailyChat?recentDialogue(s,group.id,input.inputSequence,input.continuous?.messageIds??[turn.inputMessageId],input.fileSource?.messageId):this.db.prepare('SELECT id FROM chat_messages WHERE conversation_id=? AND sequence<=? ORDER BY sequence DESC LIMIT ?').all(group.id, input.inputSequence,20).flatMap(r => {
-        try { const m = s.projectedMessage(String(r.id));if(!input.dailyChat&&(m.text?.length??0)>remainingText)return [];remainingText-=m.text?.length??0;return [{ id:m.id,sequence:m.sequence,origin: m.origin, text: m.text, senderContactId: m.senderContactId,mentions:m.mentions,resources:m.resources }] } catch { return [] }
+        try { const m = s.projectedMessage(String(r.id));if((m.text?.length??0)>remainingText||!scopedMemoryReferencesCurrent(s,scopedMemoryMessageRefs(s,m.id)))return [];remainingText-=m.text?.length??0;return [{ id:m.id,sequence:m.sequence,origin: m.origin, text: m.text, senderContactId: m.senderContactId,mentions:m.mentions,resources:m.resources }] } catch { return [] }
       }).reverse()
       let context: unknown[]
       try { context = input.context.map(ref => {
@@ -369,8 +370,11 @@ export class ChatWorker {
         }
         let read=document?fileReadMetadata(document):undefined,excerpts:unknown[]=[],desiredOutput=minimumOutput
         if(ownerDialogue){
-          const relationship=fitRelationshipContext(s,turn.agentContactId,currentTurnText(s,turn.id),system,base,input.budget.maxTokens,this.clock())
+          const query=currentTurnText(s,turn.id)
+          const relationship=fitRelationshipContext(s,turn.agentContactId,query,system,base,input.budget.maxTokens,this.clock())
           if(relationship?.hasResearchDecision)desiredOutput+=chatInputTokenBound(relationship.system,relationship.prompt)-chatInputTokenBound(system,base)
+          const scoped=fitScopedChatMemory(s,group,turn.agentContactId,{...input,relationshipMemorySources:relationship?.sources},query,system,base)
+          if(scoped)desiredOutput+=chatInputTokenBound(scoped.system,scoped.prompt)-chatInputTokenBound(system,base)
         }
         if(document){
           // Select the best authorized file content with only the complete
@@ -445,6 +449,13 @@ export class ChatWorker {
           if(fitted){prompt=fitted.prompt;system=fitted.system;input.relationshipTopicIds=[...new Set([...(input.relationshipTopicIds??[]),...fitted.entries.map(entry=>entry.id)])];console.log(`${topicIndexReceipt(fitted)} conversation=${group.id}`)}
           else console.log(`CHAT_TOPIC mode=index-skip entries=${reference.index.entries.length} budget=${input.budget.maxTokens} conversation=${group.id}`)
         }
+      }
+      if(!external){
+        const inherited=(input.dialogueSources??[]).flatMap(source=>scopedMemoryMessageRefs(s,source.id))
+        const scoped=ownerDialogue?fitScopedChatMemory(s,group,turn.agentContactId,input,currentTurnText(s,turn.id),system,prompt):undefined
+        if(scoped){system=scoped.system;prompt=scoped.prompt}
+        const references=[...new Map([...inherited,...(scoped?.refs??[])].map(ref=>[JSON.stringify(ref),ref])).values()]
+        if(references.length)input.scopedMemoryRefs=references
       }
       // Use only spare budget after selecting context and allowing the full ordinary reply.
       if(assistantStickers){

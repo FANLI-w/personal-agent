@@ -199,6 +199,7 @@ export * from './work-memory';
 
 // Bundle the canonical schema for Electron 22 CommonJS; the package exposes ESM only.
 export { WorkContext } from "../../../packages/contracts/src/work-context";
+export { ScopedMemorySnapshot } from "../../../packages/contracts/src/scoped-memory";
 
 export { TeamExecution } from './team-execution';
 export { verifiedTaskDiscussion, nativePreferenceInput } from './native-task-context';

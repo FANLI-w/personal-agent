@@ -13,6 +13,7 @@ import { curatorSystem } from './topic-curator-prompt.js'
 import { applyRelationshipCuration, expireRelationshipMemories, privateRelationshipMessage, relationshipCuratorInput, relationshipCuratorSystem, topicRelationshipSourcesCurrent, trackTopicRelationshipSources } from './assistant-relationship-memory.js'
 import { applyOutreachCuration, expireOutreachDrafts, outreachCuratorInput, outreachCuratorSystem } from './assistant-outreach.js'
 import { waitForWorkerDatabase } from './worker-database.js'
+import { syncScopedMemory } from './scoped-memory-sources.js'
 
 type Job = { id: string; owner_id: string; assistant_id: string; conversation_id: string; turn_id: string; attempts: number }
 
@@ -337,6 +338,10 @@ export class TopicCuratorWorker {
         const bytes = Buffer.byteLength(JSON.stringify(output.body ?? {}), 'utf8')
         return waitForWorkerDatabase(() => this.fail(job, 'PAYLOAD_TOO_LARGE', { action: 'over_limit', bytes }))
       })
+      // The committed, source-checked curation is the only model output used
+      // to update Markdown. A failed mirror is retried by the regular sweep.
+      await waitForWorkerDatabase(() => transaction(this.db, () => syncScopedMemory(this.db, this.config, { kind: 'personal', id: job.owner_id })))
+        .catch(() => { console.error('Scoped assistant memory reconciliation failed.') })
     } catch {
       await waitForWorkerDatabase(() => this.fail(job, phase === 'apply' ? 'CURATOR_APPLY_FAILED' : 'INVALID_MODEL_OUTPUT'))
     } finally {

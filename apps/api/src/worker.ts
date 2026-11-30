@@ -13,6 +13,7 @@ import { CommunityCatalogWorker } from './community-catalog.js'
 import { TaskInvitationWorker } from './task-invitation.js'
 import { MemoryCompressionWorker } from './memory-compression-worker.js'
 import { TopicCuratorWorker } from './topic-curator-worker.js'
+import { ScopedMemoryWorker } from './scoped-memory-worker.js'
 import { waitForWorkerDatabase, workerStep } from './worker-database.js'
 const config=readConfig()
 const releaseProcess=processGuard(config.databasePath);process.once('exit',releaseProcess)
@@ -25,6 +26,7 @@ const catalogWorker=new CommunityCatalogWorker(db,config)
 let catalogFlight:Promise<unknown>|undefined
 let memoryFlight:Promise<unknown>|undefined
 let topicFlight:Promise<unknown>|undefined
+let scopedMemoryFlight:Promise<unknown>|undefined
 let greetingFlight:Promise<boolean|void>|undefined
 let pushFlight:Promise<boolean|void>|undefined
 const feedbackWorker = new FeedbackWorker(db, config)
@@ -41,6 +43,7 @@ const projectWorker=new AssistantProjectWorker(db,config)
 const invitationWorker=new TaskInvitationWorker(db,config)
 const memoryWorker=new MemoryCompressionWorker(db,config)
 const topicWorker=new TopicCuratorWorker(db,config)
+const scopedMemoryWorker=new ScopedMemoryWorker(db,config)
 console.log('B3 worker started; task invitation notices enabled; historical notification kinds remain dormant.')
 try {
   do {
@@ -53,6 +56,9 @@ try {
     if (!topicFlight && !stopping) topicFlight = topicWorker.tick().catch(() => {
       console.error('Assistant topic curation failed; prior topics preserved.')
     }).finally(() => { topicFlight = undefined })
+    if (!scopedMemoryFlight && !stopping) scopedMemoryFlight = scopedMemoryWorker.tick().catch(() => {
+      console.error('Scoped memory reconciliation failed.')
+    }).finally(() => { scopedMemoryFlight = undefined })
     const invitation = await workerStep('INVITATION', () => invitationWorker.tick())
     const reminder = await workerStep('FOLLOWUP', () => followupWorker.tick())
     if (!greetingFlight && !stopping) greetingFlight = workerStep('GREETING', () => greetingWorker.tick()).catch(() => {
@@ -72,4 +78,4 @@ try {
     }).finally(() => { feedbackFlight = undefined })
     if (!invitation && !reminder && !project && !chat && !execution && !im) await new Promise(resolve => setTimeout(resolve, 1000))
   } while (!stopping && !process.argv.includes('--once'))
-} finally { catalogWorker.close(); await Promise.all([catalogFlight, memoryFlight, topicFlight, greetingFlight, pushFlight, feedbackFlight]); db.close() }
+} finally { catalogWorker.close(); await Promise.all([catalogFlight, memoryFlight, topicFlight, scopedMemoryFlight, greetingFlight, pushFlight, feedbackFlight]); db.close() }

@@ -2,6 +2,8 @@
 // to this renderer origin; changing it reloads the document and this module.
 // Never persist account data or use a version as an authorization decision.
 let version: string | undefined;
+let scopedMemory: boolean | undefined;
+export const scopedMemoryHeader = "X-AcceptCat-Scoped-Memory";
 const listeners = new Set<() => void>();
 export function validServiceVersion(value: unknown): value is string {
   return (
@@ -10,12 +12,16 @@ export function validServiceVersion(value: unknown): value is string {
     /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value)
   );
 }
-export function observeServiceVersion(value: unknown) {
-  if (!validServiceVersion(value) || value === version) return;
+export function observeServiceVersion(value: unknown, scopedMemoryValue?: string | null) {
+  if (!validServiceVersion(value)) return;
+  const supported = scopedMemoryValue === undefined ? scopedMemory : scopedMemoryValue === "files-v1";
+  if (value === version && supported === scopedMemory) return;
   version = value;
+  scopedMemory = supported;
   for (const listener of listeners) listener();
 }
 export const getServiceVersion = () => version;
+export const getScopedMemorySupport = () => scopedMemory;
 export function supportsCompanionMemory() {
   if (!version) return false;
   const [major, minor] = version.split(".").map(Number);

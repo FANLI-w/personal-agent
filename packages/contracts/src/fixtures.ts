@@ -79,7 +79,16 @@ export const endpointExamples = Object.fromEntries(Object.entries(routes).map(([
   if (name === 'updateAssistantProactiveSettings') (request as { body: unknown }).body = { mode: 'contextual', learnFromChat: true, expectedVersion: 1 }
   if (name === 'updateMyResearchDirections' || name === 'updateLabResearchDirections') (request as { body: unknown }).body = { directions: ['Synthetic imaging'], expectedVersion: 1 }
   if (name === 'bindAndroidPushDevice') (request as { body: { provider?: string } }).body.provider = 'fcm'
+  const memoryEntry = { title: '核对合成实验条件', text: '先集中核对合成样本，再确定对照组。', kind: 'decision', status: 'active' }
+  if (name.startsWith('save') && name.endsWith('ScopedMemory'))
+    (request as { body: unknown }).body = memoryEntry
   const response = name === 'content' || name === 'researchFileContent' ? new Uint8Array([120]) : sample(z.toJSONSchema(route.response, { unrepresentable: 'any' }) as JsonShape)
+  if (name.endsWith('ScopedMemory')) (response as { data: unknown }).data = {
+    current: `# 当前记忆\n\n## ${memoryEntry.title}\n\n${memoryEntry.text}\n`,
+    log: `# 记忆记录\n\n- ${at} 新增：${memoryEntry.title}\n`,
+    canWrite: true,
+    entries: [{ ...memoryEntry, id: 'memory_00000000-0000-4000-8000-000000000001', version: 1, editable: true }],
+  }
   if (name === 'bindAndroidPushDevice') (response as { data: { bindingId: string } }).data.bindingId = '00000000-0000-4000-8000-000000000002'
   if (name === 'assistantProactiveSettings') (response as { data: unknown }).data = { mode: 'contextual', learnFromChat: true, version: 1 }
   if (name === 'updateAssistantProactiveSettings') (response as { data: unknown }).data = { mode: 'contextual', learnFromChat: true, version: 2 }

@@ -22,6 +22,7 @@ import {
 import "./personal-memory.scss";
 import { MemoryText, memoryOrigins } from "./memory-presentation";
 import { CompanionMemoryDialog } from "./CompanionMemoryDialog";
+import { ScopedMemoryPanel } from "./ScopedMemoryPanel";
 import { subscribeServiceVersion, supportsCompanionMemory } from "./service-version";
 
 const origins = memoryOrigins;
@@ -370,6 +371,7 @@ export function PersonalMemoryPanel({
           </Button>
         </div>
       </header>
+      {active && inMyWorkspace && <ScopedMemoryPanel kind="personal" />}
       {(confirmed.error || currentList.error || settings.error || failure) && (
         <Alert
           type="error"

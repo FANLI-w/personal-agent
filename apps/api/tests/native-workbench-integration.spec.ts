@@ -13,14 +13,14 @@ import { readConfig } from '../src/config.js'
 import { migrate, openDatabase, seed } from '../src/database.js'
 import { provisionTestAccounts } from '../src/auth.js'
 import { createServer } from '../src/server.js'
-import { WorkContext } from '@research-agent-platform/contracts'
+import { ScopedMemorySnapshot, WorkContext } from '@research-agent-platform/contracts'
 
 const cleanup: Array<() => unknown | Promise<unknown>> = []
 afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn() })
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
 const client = path.join(repo, 'clients/openim')
 const loadDesktop = (name: string) => import(pathToFileURL(path.join(repo, 'integrations/deepseek-harness/desktop', name)).href)
-const nativeRuntime: any = { WorkContext,
+const nativeRuntime: any = { WorkContext, ScopedMemorySnapshot,
   ...await loadDesktop('task-workspace.ts'), ...await loadDesktop('work-memory.ts'),
   ...await loadDesktop('team-execution.ts'), ...await loadDesktop('native-task-context.ts'),
   ...await loadDesktop('native-task-context-plugin.ts'),
@@ -43,7 +43,7 @@ function nativeModule(file: string, dependencies: Record<string, unknown>, timer
   return module.exports
 }
 
-async function fixture() {
+async function fixture(advertiseScopedMemory = true) {
   const root = mkdtempSync(path.join(tmpdir(), 'native-workbench-integration-'))
   cleanup.push(() => rmSync(root, { recursive: true, force: true }))
   const master = path.join(root, 'synthetic-master.key')
@@ -85,6 +85,10 @@ async function fixture() {
   db.prepare('UPDATE personal_work_tasks SET document=? WHERE id=?').run(JSON.stringify(doc), task.id)
   expect((await call('me/memories', { topic: '汇报习惯', scope: 'general', content: 'PRIVATE APPLICABLE HABIT' })).statusCode).toBe(201)
   expect((await call('me/memories', { topic: ' unrelated-topic ', scope: 'topic', content: 'UNRELATED PRIVATE HABIT' })).statusCode).toBe(201)
+  const scoped = await app.inject({ method: 'PUT', url: '/api/v1/me/scoped-memory', headers: {
+    cookie: clients[0]!.cookie, origin: config.origin, 'x-csrf-token': clients[0]!.csrf, 'idempotency-key': randomUUID(),
+  }, payload: { title: '合成方法比较', text: 'PRIVATE SCOPED METHOD NOTE', kind: 'note', status: 'active' } })
+  expect(scoped.statusCode, scoped.body).toBe(200)
   const target = { kind: 'personal', taskId: task.id }
   const handlers = new Map<string, (...args: any[]) => Promise<any>>()
   const sessions = new Set<string>(), events: any[] = [], rpcCalls: string[] = [], businessCalls: any[] = [], selected: string[] = [], timers: ReturnType<typeof setInterval>[] = []
@@ -92,12 +96,13 @@ async function fixture() {
   const work = path.join(root, 'work'); mkdirSync(work)
   const material = path.join(root, 'selected-material.txt'); writeFileSync(material, 'VERIFIED MATERIAL CONTENT')
   let picker = [work]
-  const request = (resolve: (body: string | undefined, headers: Record<string, string>) => Promise<{ status: number; body: string }> | { status: number; body: string }) => {
+  type Reply = { status: number; body: string; headers?: Record<string, unknown> }
+  const request = (resolve: (body: string | undefined, headers: Record<string, string>) => Promise<Reply> | Reply) => {
     const req = new EventEmitter() as any, headers: Record<string, string> = {}
     req.setHeader = (key: string, value: string) => { headers[key.toLowerCase()] = value }
     req.abort = () => {}
     req.end = (body: string | undefined) => { void Promise.resolve().then(async () => {
-      try { const value = await resolve(body, headers), response = new EventEmitter() as any; response.statusCode = value.status; req.emit('response', response); response.emit('data', Buffer.from(value.body)); response.emit('end') }
+      try { const value = await resolve(body, headers), response = new EventEmitter() as any; response.statusCode = value.status; response.headers = value.headers ?? {}; req.emit('response', response); response.emit('data', Buffer.from(value.body)); response.emit('end') }
       catch (error) { req.emit('error', error) }
     }) }
     return req
@@ -108,7 +113,9 @@ async function fixture() {
     request: (url: string, method = 'GET') => request(async (body, headers) => {
       businessCalls.push({ url, method, headers, body: body ? JSON.parse(body) : undefined })
       const response = await app.inject({ method: method as any, url, headers: { ...headers, cookie: clients[currentActor]!.cookie, origin: config.origin }, ...(body ? { payload: JSON.parse(body) } : {}) })
-      return { status: response.statusCode, body: response.body }
+      const responseHeaders = { ...response.headers }
+      if (!advertiseScopedMemory) delete responseHeaders['x-acceptcat-scoped-memory']
+      return { status: response.statusCode, body: response.body, headers: responseHeaders }
     }),
   }
   const electron = {
@@ -160,6 +167,7 @@ it('automatic native attachment reaches the real pre-step hook with verified dis
   const text = await f.preStep(opened.binding.sessionId)
   expect(text).toContain('SERVER VERIFIED TASK DISCUSSION'); expect(text).not.toContain('SPOOFED RENDERER TEXT')
   expect(text).toContain('PRIVATE APPLICABLE HABIT'); expect(text).not.toContain('UNRELATED PRIVATE HABIT')
+  expect(text).toContain('PRIVATE SCOPED METHOD NOTE')
   const material = attached.binding.localMaterials.find((item: any) => item.filename === 'selected-material.txt')
   expect(material.sha256).toBe(createHash('sha256').update('VERIFIED MATERIAL CONTENT').digest('hex'))
   const entries = JSON.parse(text.split('\n')[1]!)
@@ -220,9 +228,19 @@ it('a task becoming shared drops private habits and rejects preference writes; r
   f.db.prepare("INSERT INTO personal_work_participants(task_id,contact_id,status) VALUES(?,?,'invited')").run(f.target.taskId, peer.id!)
   const text = await f.preStep(opened.binding.sessionId)
   expect(text).not.toContain('PRIVATE APPLICABLE HABIT'); expect(text).not.toContain('UNRELATED PRIVATE HABIT')
+  expect(text).not.toContain('PRIVATE SCOPED METHOD NOTE')
   await f.feedback(opened.binding.sessionId, '以后汇报先用证据表')
   expect(f.businessCalls.filter(item => item.url === '/api/v1/me/memories' && item.method === 'POST')).toEqual([])
   f.set({ valid: false })
   await expect(f.preStep(opened.binding.sessionId)).rejects.toThrow(/任务背景当前不可核验/)
   expect(f.registrations[0].text({ scope: { session: { id: opened.binding.sessionId } } })).toBe('')
+})
+
+it('uses legacy task context on a host with the same contract version without the scoped-memory capability', async () => {
+  const f = await fixture(false), opened = await f.ipc('task-dsh-open', true)
+  await f.ipc('task-dsh-attach-context')
+  const text = await f.preStep(opened.binding.sessionId)
+  expect(text).toContain('PRIVATE APPLICABLE HABIT')
+  expect(text).not.toContain('PRIVATE SCOPED METHOD NOTE')
+  expect(f.businessCalls.some(item => item.url.endsWith('/scoped-memory'))).toBe(false)
 })

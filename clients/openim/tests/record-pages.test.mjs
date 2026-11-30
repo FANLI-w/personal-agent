@@ -24,7 +24,7 @@ async function fixture(file) {
     mappings: [],
   };
   const researchState = () => ({
-    actor: { member: { id: "member_demo", labId: "lab_demo" } },
+    actor: { member: { id: "member_demo", labId: "lab_demo" }, spaceKind: "laboratory" },
     generation: 1,
     mappings: f.mappings,
   });
@@ -105,6 +105,7 @@ async function fixture(file) {
       useNavigate: () => (path) => f.opened.push(path),
     },
     "./RecordWorkspace": { RecordWorkspace: "RecordWorkspace" },
+    "./ScopedMemoryPanel": { ScopedMemoryPanel: "ScopedMemoryPanel" },
     "./library-workspace.scss": {},
     "./SafeMessageMarkdown": { default: "SafeMessageMarkdown" },
     "./assistant-page-context": {

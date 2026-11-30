@@ -1,5 +1,19 @@
 # HTTP 协议
 
+## 分域 Markdown 记忆
+
+提供分域记忆的服务在响应中携带 `X-AcceptCat-Scoped-Memory: files-v1`。契约 0.60.0 为个人、课题组、科研项目分别提供 `GET` 和 `PUT`。
+
+| 范围 | 路径 |
+| --- | --- |
+| 个人 | `/api/v1/me/scoped-memory` |
+| 课题组 | `/api/v1/labs/{labId}/scoped-memory` |
+| 项目 | `/api/v1/tasks/{taskId}/scoped-memory` |
+
+- 服务端按当前登录和实时权限读取。项目入口从获准的科研任务解析所属项目。成功返回 `{data:{current,log,canWrite,entries}}`，其中 `current` 对应 `memory_current.md`，`log` 对应 `memory_log.md`，均为 UTF-8 Markdown。每条可见记录含 `id,title,text,kind,status,version,editable`。已有偏好可显示为 `preference`，以相应旧设置为编辑入口。
+- 写入要求同源 `Origin`、`X-CSRF-Token`、`Idempotency-Key`。新增提交 `{title,text,kind,status:"active"}`。修改时提交 `id` 和条目的 `expectedVersion`。`kind` 为 `decision`、`progress`、`thread` 或 `note`。`title` 最长 120 字符，`text` 最长 1600 字符。结束条目提交 `status:"resolved"`，撤回提交 `status:"revoked"`。
+- 过时版本返回 `409 VERSION_CONFLICT`。先重读可见条目再核对。未获准的课题组或任务不返回记录和文件。路由接收业务标识，禁止传入文件路径或账号标识。
+
 ## 工作台论文推荐
 
 - `GET /api/v1/me/literature/recommendations/workbench` 读取当前账号和方向下已保存的结果。`POST` 同一路径以 `{}` 发起检索，要求会话、同源 `Origin`、CSRF 和 `Idempotency-Key`。成功操作用同一键重放时读取当前有权查看的结果。并发刷新或在十秒内重复发起检索可能返回 `429 RATE_LIMITED`。

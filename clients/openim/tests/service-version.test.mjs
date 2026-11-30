@@ -2,13 +2,14 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';import {mkdtemp,writeFile}from'node:fs/promises';import{tmpdir}from'node:os';import path from'node:path';import{fileURLToPath}from'node:url';
 const require=createRequire(import.meta.url),{build}=createRequire(require.resolve('vite/package.json'))('esbuild');
 const dir=await mkdtemp(path.join(tmpdir(),'acceptcat-service-version-')),src=fileURLToPath(new URL('../src/research/',import.meta.url));
-await writeFile(path.join(dir,'entry.ts'),`export * from ${JSON.stringify(path.join(src,'api.ts'))};export * from ${JSON.stringify(path.join(src,'service-version.ts'))};`);
+await writeFile(path.join(dir,'entry.ts'),`export * from ${JSON.stringify(path.join(src,'api.ts'))};export * from ${JSON.stringify(path.join(src,'service-version.ts'))};export * from ${JSON.stringify(path.join(src,'workspace-availability.ts'))};`);
 await build({entryPoints:[path.join(dir,'entry.ts')],outfile:path.join(dir,'entry.cjs'),bundle:true,platform:'node',format:'cjs',define:{'import.meta.env.VITE_RESEARCH_MODE':'true'},plugins:[{name:'synthetic-profile',setup(b){b.onResolve({filter:/^@\/utils\/storage$/},()=>({path:'storage',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:'export async function clearIMProfile(){}'}))}}]});
 const api=require(path.join(dir,'entry.cjs'));
 const session={data:{member:{id:'synthetic_A',labId:'synthetic_lab',displayName:'Synthetic',publicExpertise:[],availability:null,visibleCommitments:[],version:1},csrfToken:'synthetic_csrf',expiresAt:'2027-10-07T00:00:00.000Z',isLabManager:false,spaceKind:'personal'}};
 test('only a successful schema-validated API response can establish the public service version',async t=>{
  const old=globalThis.fetch,window=globalThis.window;t.after(()=>{globalThis.fetch=old;globalThis.window=window});globalThis.window={dispatchEvent(){}};
  assert.equal(api.getServiceVersion(),undefined);
+ assert.equal(api.getScopedMemorySupport(),undefined);
  assert.equal(api.supportsClosedTopicResume(),false);
  globalThis.fetch=async()=>Response.json({data:{}},{headers:{'X-Contract-Version':'0.49.0'}});
  await assert.rejects(api.researchApi('session'));assert.equal(api.getServiceVersion(),undefined);
@@ -18,6 +19,30 @@ test('only a successful schema-validated API response can establish the public s
  await assert.rejects(api.researchApi('session'));assert.equal(api.getServiceVersion(),'0.45.0');
  globalThis.fetch=async()=>Response.json(session,{headers:{'X-Contract-Version':'invalid'}});
  await api.researchApi('session');assert.equal(api.getServiceVersion(),'0.45.0');
+});
+
+test('scoped memory follows the capability advertisement across servers sharing contract 0.60.0', async t => {
+ const oldFetch = globalThis.fetch;
+ t.after(() => { globalThis.fetch = oldFetch; });
+ const versionHeaders = { 'X-Contract-Version': '0.60.0' };
+ const featureHeaders = { ...versionHeaders, [api.scopedMemoryHeader]: 'files-v1' };
+ globalThis.fetch = async () => Response.json(session, { headers: versionHeaders });
+ await api.researchApi('session');
+ assert.equal(api.getScopedMemorySupport(), false);
+
+ const seen = [];
+ const off = api.subscribeServiceVersion(() => seen.push(api.getScopedMemorySupport()));
+ t.after(off);
+ globalThis.fetch = async () => Response.json(session, { headers: featureHeaders });
+ await api.researchApi('session');
+ assert.equal(api.getScopedMemorySupport(), true);
+ globalThis.fetch = async () => Response.json({ data: {} }, { headers: versionHeaders });
+ await assert.rejects(api.researchApi('session'));
+ assert.equal(api.getScopedMemorySupport(), true);
+ globalThis.fetch = async () => Response.json({ data: { status: 'ok', contractVersion: '0.60.0' } });
+ await api.readWorkspaceAvailability();
+ assert.equal(api.getScopedMemorySupport(), false);
+ assert.deepEqual(seen, [true, false]);
 });
 test('valid version changes notify once, malformed data cannot erase compatibility and subscriptions clean up',()=>{
  const seen=[],off=api.subscribeServiceVersion(()=>seen.push(api.getServiceVersion()));
