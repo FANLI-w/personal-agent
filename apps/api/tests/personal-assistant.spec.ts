@@ -769,11 +769,22 @@ describe('model-driven project entry from the actual personal chat',{timeout:300
   expect(await s.turn(read.turn.id)).toMatchObject({status:'failed',failure:'INVALID_MODEL_OUTPUT'})
   expect(String(s.db.prepare('SELECT request_json FROM chat_turns WHERE id=?').get(read.turn.id)!.request_json)).not.toContain(promptInjection)
 
+  const scopedNote='已确认组会 PPT 的样式。SYNTHETIC_SCOPED_NOTE'
+  expect((await s.call('savePersonalScopedMemory',{title:'组会 PPT',text:scopedNote,kind:'note',status:'active'})).status).toBe(200)
+  const recall=await s.send(own.conversation.id,'你还记得组会 PPT 的样式吗？')
+  await s.tick(async input=>{
+   expect(input.prompt).toContain(scopedNote)
+   return modelResult('我们聊过组会的演示文稿。')
+  })
+  expect(await s.turn(recall.turn.id)).toMatchObject({status:'succeeded'})
+
   const explicit='用这两篇论文和组里的母版做一版组会 PPT'
   const sent=(await s.call('agentChatMessage',{text:explicit,pageContext},{id:own.conversation.id})).value.data
   await s.tick(async input=>{
    expect(JSON.parse(input.prompt).workbenchRequest).toEqual({format:'pptx'})
    expect(input.prompt).not.toContain(promptInjection)
+   expect(input.prompt).not.toContain(scopedNote)
+   expect(JSON.parse(input.prompt)).not.toHaveProperty('scopedMemory')
    return modelResult(JSON.stringify(project(explicit,sent.message.id)))
   })
   const turn=await s.turn(sent.turn.id)

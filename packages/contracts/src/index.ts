@@ -12,6 +12,7 @@ export * from './agent-connections.js'
 
 export * from './personal-assistant.js'
 export * from './assistant-memory.js'
+export * from './scoped-memory.js'
 export * from './assistant-relationship-memory.js'
 export * from './assistant-topic.js'
 export * from './assistant-literature.js'

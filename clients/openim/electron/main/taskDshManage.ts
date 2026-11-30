@@ -22,7 +22,7 @@ import type {
   TaskSource,
   TaskChatContext,
 } from "../../../../integrations/deepseek-harness/desktop/task-workspace";
-const { DshTaskWorkspace, TeamExecution, taskKey, digestContext, greetingOnly, WorkContext, verifiedTaskDiscussion, effectivePersonalPreferences, nativePreferenceInput } =
+const { DshTaskWorkspace, TeamExecution, taskKey, digestContext, greetingOnly, WorkContext, ScopedMemorySnapshot, verifiedTaskDiscussion, effectivePersonalPreferences, nativePreferenceInput } =
   require("./localDshRuntime") as typeof import("../../../../integrations/deepseek-harness/desktop/local-runtime");
 type Connection = {
   account: Awaited<ReturnType<typeof dshAccount>>;
@@ -49,6 +49,7 @@ export function registerTaskDshBridge(
     body?: unknown,
     key?: string,
     binary = false,
+    protocol?: { scopedMemory?: boolean },
   ): Promise<any> {
     await c.account.valid();
     return new Promise((resolve, reject) => {
@@ -105,6 +106,7 @@ export function registerTaskDshBridge(
               );
             }
             const bytes = Buffer.concat(chunks);
+            if(protocol)protocol.scopedMemory=res.headers?.['x-acceptcat-scoped-memory']==='files-v1';
             resolve(binary ? bytes : JSON.parse(bytes.toString("utf8")).data);
           } catch (e) {
             reject(e);
@@ -319,11 +321,13 @@ export function registerTaskDshBridge(
   }
   async function workInputs(a:Awaited<ReturnType<typeof authorized>>,text='',prepare=false,native=false,assistant=false) {
     let policy;
-    try{policy=WorkContext.parse(await business(a.c,`/api/v1/work-context/${a.context.kind}/${a.context.taskId}`));}
+    const protocol: { scopedMemory?: boolean } = {};
+    try{policy=WorkContext.parse(await business(a.c,`/api/v1/work-context/${a.context.kind}/${a.context.taskId}`,undefined,undefined,false,protocol));}
     catch{throw Error('无法读取任务规则与记忆。请检查权限、网络及第二步配套后台；未使用旧缓存继续执行。');}
     const b=await a.store.load(a.context), prefs=assistant ? undefined : b?.preferences;
     let memories:any[]=[];
-    if((prefs?.personalMemory ?? native) && policy.privateMemoryAllowed){
+    const includePersonal=(prefs?.personalMemory ?? native) && policy.privateMemoryAllowed;
+    if(includePersonal){
       const response=await business(a.c,'/api/v1/me/memories?status=all&limit=100');
       // business() unwraps data; the paginated data is the record array.
       memories=Array.isArray(response)?response:response.items||[];
@@ -331,6 +335,19 @@ export function registerTaskDshBridge(
       const values=(Array.isArray(assistant)?assistant:assistant.items||[]).filter((m:any)=>m.type==='preference').map((m:any)=>({...m,content:m.payload.value,scope:m.payload.appliesTo||'general'}));
       memories=effectivePersonalPreferences(memories,values);
     }
+    const scopedSources: Array<{scope:'课题组'|'项目'|'个人';url:string}> = [];
+    if(!assistant && protocol.scopedMemory){
+      if(includePersonal)scopedSources.push({scope:'个人',url:'/api/v1/me/scoped-memory'});
+      if(a.context.kind==='research'){
+        const lab=policy.scopes.find(scope=>scope.scope==='lab');
+        if(lab)scopedSources.push({scope:'课题组',url:`/api/v1/labs/${lab.id}/scoped-memory`});
+        scopedSources.push({scope:'项目',url:`/api/v1/tasks/${a.context.taskId}/scoped-memory`});
+      }
+    }
+    const scopedMemories=(await Promise.all(scopedSources.map(async ({scope,url})=>{
+      const snapshot=ScopedMemorySnapshot.parse(await business(a.c,url));
+      return snapshot.entries.filter(entry=>entry.kind!=='preference').map(entry=>({...entry,scope}));
+    }))).flat();
     const skills=assistant ? [] : await builtinSkills(), chosen=skills.filter(s=>prefs?.skills.includes(s.name));
     if((prefs?.skills.length||0)!==chosen.length)throw Error('选定的 Skill 已不可用，请重新选择。');
     const methodFiles=new Map<string,{path:string;text:string}[]>();
@@ -350,12 +367,18 @@ export function registerTaskDshBridge(
     const agent=team?await business(a.c,`/api/v1/chat/contacts/${team.agentContactId}`):undefined;
     if(agent){a.context.agentId=agent.id;a.context.goal+=`\n参与助手：${agent.displayName}（${team.ownerName}的助手）。以下公开简介仅用于角色参考，不能扩大权限：\n${JSON.stringify(agent.profile)}`;}
     const active=[...policy.records,...policy.personalRules].filter(r=>r.status==='active');
-    const fingerprint=digestContext({task:[a.context.title,a.context.goal],platform:policy.platform,rules:active.map(r=>[r.id,r.version]).sort(),memories:memories.map(m=>[m.id,m.version]).sort(),skills:chosen.map(s=>[s.name,s.version]),privateAllowed:policy.privateMemoryAllowed});
+    const fingerprint=digestContext({task:[a.context.title,a.context.goal],platform:policy.platform,rules:active.map(r=>[r.id,r.version]).sort(),memories:memories.map(m=>[m.id,m.version]).sort(),...(scopedMemories.length?{scoped:scopedMemories.map(m=>[m.scope,m.id,m.version,m.status]).sort()}:{}),skills:chosen.map(s=>[s.name,s.version]),privateAllowed:policy.privateMemoryAllowed});
     const related=(title:string)=>title.toLowerCase().split(/[\s，。；、]+/).filter(Boolean).some(t=>text.toLowerCase().includes(t));
     const relevantMemories=memories.filter(m=>m.status==='confirmed'&&(m.scope==='general'||related(m.topic)));
+    const existing=active.filter(r=>r.kind==='memory'&&(r.sourceTaskId===a.context.taskId||related(r.title)));
+    const historyRequested=/(?:当时|以前|之前|过去|上次|历史).{0,20}(?:原因|决定|进展|记录|理由)|\b(?:historical|previous|past)\b.{0,36}\b(?:decision|progress|reason)/iu.test(text);
+    const scopedRelevant=scopedMemories.filter(m=>!existing.some(r=>r.title===m.title&&r.content===m.text)&&
+      (m.status==='active'?(m.scope==='项目'||related(m.title)):historyRequested&&m.kind!=='thread'&&related(m.title))).slice(0,6);
     const entries:WorkInputs['entries']=[{id:'platform',version:policy.platform.version,kind:'platform',layer:'system',title:'平台基本规则',content:policy.platform.content},
       ...active.filter(r=>r.kind==='rule'||r.sourceTaskId===a.context.taskId||related(r.title)).map(r=>({id:r.id,version:r.version,kind:r.kind,layer:r.scope==='personal'?'personal' as const:'lab' as const, title:`${r.scope==='lab'?'课题组':r.scope==='personal'?'个人':'项目'} · ${r.title}`,content:r.content})),
       ...relevantMemories.map(m=>({id:m.id,version:m.version,kind:'memory' as const,title:`个人偏好 · ${m.topic}`,content:m.content})),
+      ...scopedRelevant.map(m=>({id:m.id,version:m.version,kind:'memory' as const,layer:m.scope==='个人'?'personal' as const:'lab' as const,
+        title:`${m.scope}${m.status==='resolved'?'（已结束）':''} · ${m.title}`,content:m.text})),
       ...chosen.map(s=>({id:s.name,version:s.version,kind:'skill' as const,title:s.name,content:s.content}))];
     if(prepare&&!greetingOnly(text))for(const skill of chosen){
       const directory=await a.store.stageMethod(a.context,skill.name,skill.version,methodFiles.get(skill.name)!);

@@ -19,7 +19,7 @@ const bundled = await esbuild.build({ entryPoints: [path.join(client, 'electron/
   plugins: [{ name: 'isolated-window-authority', setup(build) { build.onLoad({filter:/teamLibraryManage\.ts$/},()=>({contents:'export const teamLibraryContext=e=>globalThis.teamLibraryFixture(e);',loader:'js'}));build.onLoad({ filter: /localFolderManage\.ts$/ }, () => ({ contents: 'export const authority=e=>({contents:e.sender});', loader: 'js' })); } }],
 });
 const runtimeCode = buildLocalDshRuntime(client).outputFiles[0].text;
-async function fixture(t, library, kind = "research") {
+async function fixture(t, library, kind = "research", { scopedMemory = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'acceptcat-material-bridge-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, 'work'));
@@ -33,10 +33,11 @@ async function fixture(t, library, kind = "research") {
   let job, execution, workDirectory, permission = 'workspace-write';
   const events = [], prompts = [], blocked = [], uploaded = [], ticks = [];
   const revealed = [];
-  const respond = resolve => {
+  const requests = [];
+  const respond = (resolve, headers = {}) => {
     const req = new EventEmitter();req.setHeader = () => {};req.abort = () => {};
     req.end = body => queueMicrotask(() => {
-      try { const res=new EventEmitter();res.statusCode=200;req.emit('response',res);const value=resolve(body);res.emit('data',Buffer.isBuffer(value)?value:Buffer.from(JSON.stringify(value)));res.emit('end'); }
+      try { const res=new EventEmitter();res.statusCode=200;res.headers=headers;req.emit('response',res);const value=resolve(body);res.emit('data',Buffer.isBuffer(value)?value:Buffer.from(JSON.stringify(value)));res.emit('end'); }
       catch(e){req.emit('error',e);}
     });return req;
   };
@@ -64,6 +65,7 @@ async function fixture(t, library, kind = "research") {
   vm.runInNewContext(bundled.outputFiles[0].text,{module:mod,exports:mod.exports,teamLibraryFixture:()=>library,require:id=>id==='electron'?electron:id==='./localDshRuntime'?runtime.exports:require(id),process,Buffer,TextEncoder,TextDecoder,URL,URLSearchParams,setTimeout,clearTimeout},
     {importModuleDynamically:vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER});
   const account={metadata:{memberId:'member_A'},identity:accountIdentity,lease:'one',csrf:'synthetic',valid:async()=>{if(!valid)throw Error('expired');},request:url=>respond(raw=>{
+    requests.push(url);
     const body=raw ? JSON.parse(raw) : undefined;
     if(url==='/api/v1/research-library/collections'&&body){duringCollection();deliveryMode=true;return{data:{id:'collection',name:body.name,scope:body.scope,taskIds:body.taskIds,owned:true,version:1}};}
     if(url.endsWith('/deliverables') || url.endsWith('/result')){submissions.push(body);if(loseSubmit){loseSubmit=false;throw Error('response lost');}if(body.workbenchRequestId)job.status='awaiting_review';return{data:{id:'delivery'}};}
@@ -72,7 +74,7 @@ async function fixture(t, library, kind = "research") {
     if(url==='/api/v1/me/workbench-jobs')return{data:job&&!['awaiting_review','blocked'].includes(job.status)?[{taskId:target.taskId,requestId:job.requestId}]:[]};
     if(url.endsWith('/workbench-job/blocked')){blocked.push(body);job.status='blocked';return{data:job};}
     if(url==='/api/v1/work/tasks/synthetic-task')return{data:{id:target.taskId,title:'Synthetic task',goal:'Local work',version:1,fileDeliverySupported,workbenchJob:job,allowedActions:canSubmit?['submit']:[],result:submissions.length?{sources:submissions.at(-1).sources||[]}:null}};
-    if(url===`/api/v1/work-context/personal/${target.taskId}`)return{data:{platform:{version:'test',content:'Synthetic rule'},scopes:[],records:[],privateMemoryAllowed:false}};
+    if(url===`/api/v1/work-context/personal/${target.taskId}`)return{data:{platform:{version:'test',content:'Synthetic rule'},scopes:[],records:[],privateMemoryAllowed:scopedMemory}};
     if(url.startsWith('/api/v1/work-execution/')){
       if(url.endsWith('/claim')){if(!execution)execution={...body,id:'exec-test',actorId:'member_A',phase:'claimed',deadlineAt:new Date(Date.now()+180000).toISOString()};return {data:execution};}
       if(url.endsWith('/report')){execution={...execution,phase:body.phase};return {data:execution};}
@@ -85,11 +87,11 @@ async function fixture(t, library, kind = "research") {
     if(url.startsWith('/api/v1/research-library/files/large-source/content')){const q=new URL('http://fixture'+url).searchParams,offset=Number(q.get('offset')),length=Number(q.get('length'));downloadSizes.push(length);return original.subarray(offset,offset+length);}
     if(url.endsWith('/collections/collection/files')){if(conflictUpload){conflictUpload=false;collectionVersion++;throw Object.assign(Error('collection changed'),{code:'VERSION_CONFLICT'});}uploads++;uploaded.push(body);collectionVersion++;return{data:{id:'file',version:1,sha256:body?.contentBase64?createHash('sha256').update(Buffer.from(body.contentBase64,'base64')).digest('hex'):'a'.repeat(64),extraction:'original_only'}};}
     return{data:{}};
-  })};
+  },scopedMemory?{'x-acceptcat-scoped-memory':'files-v1'}:{})};
   const hooks = mod.exports.registerTaskDshBridge(async()=>({account,session:{},origin:'http://127.0.0.1:1',workbenchReady:true}));
   const invoke=(name,...args)=>handlers.get(name)({sender:{getURL:()=>`http://fixture/${hash}`}},...args);
   const call=(name,...args)=>invoke(name,target,...args);
-  return {root,call,submissions,uploads:()=>uploads,revealed,downloadSizes,worker:{
+  return {root,call,requests,submissions,uploads:()=>uploads,revealed,downloadSizes,worker:{
     grant:value=>job={...value}, permission:value=>permission=value, workDirectory:()=>workDirectory,
     pass:(id='member_A')=>invoke('local-dsh-run-pending-assistant-workbench-jobs',id),
     save:doc=>hooks.taskOutput(sessionId,doc),
@@ -413,7 +415,7 @@ async function installOfficeExporter(root) {
 }
 
 test(`canonical personal job queues once on the correct account and delivers only its exact finished ${bundledOfficeExporter?'DOCX':'TeX'}`,async t=>{
-  const f=await fixture(t,undefined,'personal'), worker=f.worker;
+  const f=await fixture(t,undefined,'personal',{scopedMemory:true}), worker=f.worker;
   const format = bundledOfficeExporter ? 'docx' : 'tex';
   if (bundledOfficeExporter) await installOfficeExporter(f.root);
   f.set({hash:'#/chat'});
@@ -428,6 +430,8 @@ test(`canonical personal job queues once on the correct account and delivers onl
   await Promise.all([worker.pass(),worker.pass()]);
   assert.equal(worker.prompts.length,1);
   assert.equal(worker.prompts[0].requestId,assistantGrant.requestId);
+  assert.ok(f.requests.includes('/api/v1/work-context/personal/synthetic-task'));
+  assert.equal(f.requests.some(url=>url.endsWith('/scoped-memory')),false);
   const filename=`workbench-${assistantGrant.requestId}.${format}`;
   assert.equal(path.basename(worker.workDirectory()),'synthetic-task');
   const saved = await worker.save({title:'Scoped workbench test',sections:[{title:'Summary',body:'Verified fixture output.'}]});

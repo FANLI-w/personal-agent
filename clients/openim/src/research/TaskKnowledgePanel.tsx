@@ -6,6 +6,7 @@ import type {
 } from "../../../../integrations/deepseek-harness/desktop/task-workspace";
 import { usePersonalOperation } from "./usePersonalOperation";
 import { useResearchRead } from "./useResearchRead";
+import { ScopedMemoryPanel } from "./ScopedMemoryPanel";
 
 const scopeLabel = { lab: "课题组", project: "项目", personal: "个人" };
 
@@ -125,6 +126,7 @@ export function TaskKnowledgePanel({
           </details>
         </>
       )}
+      {target.kind === "research" && <ScopedMemoryPanel kind="project" scopeId={target.taskId} />}
     </section>
   );
 }

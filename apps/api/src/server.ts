@@ -57,6 +57,7 @@ import { assistantLiteratureCommands, runAssistantLiterature, type AssistantLite
 import type { ArxivSearch } from './arxiv-recommendations.js'
 import { refreshWorkbenchLiterature } from './workbench-literature-refresh.js'
 import { registerAndroidPushDevice, unregisterAndroidPushDevice } from './android-push-devices.js'
+import { readScopedMemory, writeScopedMemory } from './scoped-memory-context.js'
 
 export function createServer(config: Config, options:{imClient?:OpenImClient;externalCall?:ExternalAgentCall;feishuTransport?:FeishuTransport;dshTransport?:DshTransport;literatureSearch?:ArxivSearch;literatureModel?:ModelCall}={}) {
   if(options.dshTransport&&config.mode!=='test')throw new Error('Injected DSH transport is test-only')
@@ -79,7 +80,12 @@ export function createServer(config: Config, options:{imClient?:OpenImClient;ext
   }
   app.addHook('onClose', async () => { db?.close() })
   registerLocalDsh(app, database, config, options.dshTransport)
-  app.addHook('onSend', async (_request, reply) => { reply.header('Cache-Control', 'no-store'); reply.header('X-Contract-Version', contractVersion); reply.header('X-Content-Type-Options', 'nosniff') })
+  app.addHook('onSend', async (_request, reply) => {
+    reply.header('Cache-Control', 'no-store')
+    reply.header('X-Contract-Version', contractVersion)
+    reply.header('X-AcceptCat-Scoped-Memory', 'files-v1')
+    reply.header('X-Content-Type-Options', 'nosniff')
+  })
   const authValidationMessages={username:'用户名只能使用字母、数字、下划线或短横线，长度为 1 到 100 个字符。',password:'密码至少需要 8 个字符。',inviteCode:'请输入有效的邀请码。',displayName:'请输入 1 到 200 个字符的显示名称。'} satisfies Record<AuthValidationField,string>
   function error(code: keyof typeof errorStatus, requestId: string, field?:AuthValidationField) {
     const fileErrors:Partial<Record<keyof typeof errorStatus,string>>={EXTERNAL_CONSENT_REQUIRED:'请明确同意将本条文字发送至该 Agent 的外部服务。',EXTERNAL_FILES_UNSUPPORTED:'外部 Agent 暂不支持附件读取，请仅发送本条文字。',EXTERNAL_SCOPE_UNSUPPORTED:'外部 Agent 仅支持文字私聊，不支持任务安排。',EXTERNAL_ENDPOINT_UNSAFE:'外部服务须为公开 HTTPS 地址，不允许内部地址、重定向或 URL 凭据。',FILE_UNSUPPORTED:'仅支持 PDF、UTF8 txt、md 或 csv 文件。',FILE_TOO_LARGE:'文件不能超过 10 MiB。',FILE_INVALID_ENCODING:'文本文件必须为有效的 UTF8 编码。',FILE_ENCRYPTED:'无法读取加密 PDF，请解密后重新发送。',FILE_NO_TEXT:'文件没有可提取的文字；扫描 PDF 需要先做 OCR。',FILE_PARSE_FAILED:'文件损坏或无法解析，请换一个文件。',FILE_PARSE_TIMEOUT:'文件解析超时，请减少页数后重试。',FILE_EXTRACTION_LIMIT:'文件超过 200 页、20 万字符或解析资源上限。',FILE_PAGE_UNAVAILABLE:'选择的页码不在这个附件中。'}
@@ -264,6 +270,34 @@ export function createServer(config: Config, options:{imClient?:OpenImClient;ext
         const actor = authenticate(connection, token)
         if (route.method !== 'GET') requireCsrf(actor, request.headers['x-csrf-token'])
         if (name === 'session') return routes.session.response.parse({ data: { member: new Collaboration(connection, actor).member(actor.id), csrfToken: csrfToken(connection, token), expiresAt: actor.expiresAt, isLabManager:isLabManager(connection,actor), spaceKind:connection.prepare('SELECT 1 FROM personal_spaces WHERE lab_id=?').get(teamLabId(actor))?'personal':'laboratory' } })
+        if (route.stage === 'MEMORY1') {
+          const chat = new ChatService(new Collaboration(connection, actor, config.blobRoot), config)
+          switch (name) {
+            case 'personalScopedMemory':
+              return routes.personalScopedMemory.response.parse({ data: readScopedMemory(chat, 'personal') })
+            case 'labScopedMemory': {
+              const { params } = parsed.data as RequestFor<'labScopedMemory'>
+              return routes.labScopedMemory.response.parse({ data: readScopedMemory(chat, 'lab', params.labId) })
+            }
+            case 'projectScopedMemory': {
+              const { params } = parsed.data as RequestFor<'projectScopedMemory'>
+              return routes.projectScopedMemory.response.parse({ data: readScopedMemory(chat, 'project', params.taskId) })
+            }
+            case 'savePersonalScopedMemory': {
+              const { body, headers } = parsed.data as RequestFor<'savePersonalScopedMemory'>
+              return routes.savePersonalScopedMemory.response.parse({ data: writeScopedMemory(chat, 'personal', undefined, body, headers['Idempotency-Key']!) })
+            }
+            case 'saveLabScopedMemory': {
+              const { params, body, headers } = parsed.data as RequestFor<'saveLabScopedMemory'>
+              return routes.saveLabScopedMemory.response.parse({ data: writeScopedMemory(chat, 'lab', params.labId, body, headers['Idempotency-Key']!) })
+            }
+            case 'saveProjectScopedMemory': {
+              const { params, body, headers } = parsed.data as RequestFor<'saveProjectScopedMemory'>
+              return routes.saveProjectScopedMemory.response.parse({ data: writeScopedMemory(chat, 'project', params.taskId, body, headers['Idempotency-Key']!) })
+            }
+            default: fail('NOT_IMPLEMENTED')
+          }
+        }
         if (assistantLiteratureCommands.has(name)) return route.response.parse(runAssistantLiterature(connection, actor, name as AssistantLiteratureCommand, parsed.data as RequestFor<AssistantLiteratureCommand>))
         if((labMembershipCommands as readonly string[]).includes(name))return runLabMembership(connection,actor,name as LabMembershipCommand,parsed.data as RequestFor<LabMembershipCommand>)
         if(route.stage==='PEER1')return route.response.parse(new PeerLibraryService(connection,actor,actor.csrfHash,config).run(name as keyof typeof import('@research-agent-platform/contracts').peerLibraryRoutes,parsed.data as RequestFor<keyof typeof import('@research-agent-platform/contracts').peerLibraryRoutes>))

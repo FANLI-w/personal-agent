@@ -1,0 +1,64 @@
+.scoped-memory {
+  min-width: 0;
+  margin-block: 12px;
+
+  > summary {
+    width: fit-content;
+    cursor: pointer;
+    font-weight: 600;
+  }
+}
+
+.scoped-memory-content,
+.scoped-memory-form {
+  display: grid;
+  gap: 10px;
+
+  p {
+    margin: 0;
+  }
+}
+
+.scoped-memory-content {
+  margin-top: 10px;
+}
+
+.scoped-memory-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.scoped-memory-entries,
+.scoped-memory-content > pre {
+  max-height: 320px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid #dce5ec;
+  border-radius: 8px;
+}
+
+.scoped-memory-entries > article {
+  display: grid;
+  gap: 4px;
+  padding: 8px 0;
+}
+
+.scoped-memory-entries > article + article {
+  border-top: 1px solid #dce5ec;
+}
+
+.scoped-memory-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.scoped-memory-form {
+  margin-block: 12px;
+
+  label {
+    display: grid;
+    gap: 4px;
+  }
+}

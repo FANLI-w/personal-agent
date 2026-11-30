@@ -18,7 +18,7 @@ import { randomUUID, createHmac } from 'node:crypto'
 import { z } from 'zod'
 import { Contact, Conversation, ConversationMember, ConversationViewerState, ChatMessage, ChatAction, ChatActionPayload, AgentTurn, SendChatMessage, ChatResource, routes, chatRoutes, agentIntegrationRoutes, personalAssistantRoutes, assistantMemoryRoutes, assistantRelationshipMemoryRoutes, assistantTopicRoutes, workspaceRoutes } from '@research-agent-platform/contracts'
 import { assistantMemoryCommands, assistantMemoryReplay, authorizeAssistantMemory, handleAssistantMemory } from './assistant-memories.js'
-import { listRelationshipMemories, recordRelationshipCompletion, relationshipLearningVersion, relationshipMemoryReceipt, relationshipSourcesCurrent, relationshipTurn, topicRelationshipSourcesCurrent, updateRelationshipMemory } from './assistant-relationship-memory.js'
+import { listRelationshipMemories, recordRelationshipCompletion, relationshipLearningVersion, relationshipMemoryReceipt, relationshipSourcesCurrent, relationshipTurn, topicPromptSourcesCurrent, updateRelationshipMemory } from './assistant-relationship-memory.js'
 import { assistantTopicCommands, assistantTopicReplay, authorizeAssistantTopic, handleAssistantTopic } from './assistant-topics.js'
 import type { RequestFor } from '@research-agent-platform/contracts'
 import { Collaboration } from './collaboration.js'
@@ -44,6 +44,7 @@ import { isAgentCreationCommand, legacyTurnDocument } from './agent-creation.js'
 import { startContinuous,extendContinuous,currentTurnText,supersedeTurn,turnProgress,abortChatCall } from './continuous-chat.js'
 import type { ContinuousInput } from './continuous-chat.js'
 import {dialogueSourcesCurrent,taskSourcesCurrent,type DialogueSelection} from './dialogue-context.js'
+import { scopedMemoryReferencesCurrent } from './scoped-memory-context.js'
 import {workspaceCommands,workspaceAuthorize,workspaceHandle,workspaceReplay,isSocialGroup,socialContactAllowed,checkWorkTurn,personalWork,socialWorkContext,recordSocialWorkTurn} from './workspace.js'
 
 export type ChatCommand = keyof typeof chatRoutes | keyof typeof agentIntegrationRoutes | keyof typeof personalAssistantRoutes | keyof typeof assistantMemoryRoutes | keyof typeof assistantRelationshipMemoryRoutes | keyof typeof assistantTopicRoutes | keyof typeof workspaceRoutes | 'imCreateGroup' | 'imInviteContact'
@@ -259,7 +260,8 @@ export class ChatService {
     if(exact&&input.dialogueSources&&!dialogueSourcesCurrent(this,input.dialogueSources))fail('VERSION_CONFLICT')
     if(exact&&input.dialogueTaskSources&&!taskSourcesCurrent(this,input.dialogueTaskSources))fail('VERSION_CONFLICT')
     if(exact&&input.relationshipMemorySources&&!relationshipSourcesCurrent(this,input.relationshipMemorySources))fail('VERSION_CONFLICT')
-    if(exact&&input.relationshipTopicIds?.some(id=>!topicRelationshipSourcesCurrent(this,id)))fail('VERSION_CONFLICT')
+    if(exact&&input.relationshipTopicIds?.some(id=>!topicPromptSourcesCurrent(this,id)))fail('VERSION_CONFLICT')
+    if(exact&&input.scopedMemoryRefs?.length&&!scopedMemoryReferencesCurrent(this,input.scopedMemoryRefs))fail('VERSION_CONFLICT')
     checkWorkTurn(this,input,exact)
     checkProjectExecution(this,turnId,input,exact)
     checkIntakeOutputRecovery(this,turnId,input)
@@ -840,7 +842,8 @@ export class ChatService {
       for (const ref of input.context) this.checkResource(ref, group.id, true)
       const projected=this.turn(id);if(!projected.allowedActions.includes('retry'))fail('INVALID_STATE')
       const message = this.projectedMessage(turn.inputMessageId)
-      const retried=this.newTurn(group,message,turn.agentContactId,{...input,budget:body.budget,conversationVersion:group.version},String(row.root_id))
+      const {scopedMemoryRefs,...previous}=input
+      const retried=this.newTurn(group,message,turn.agentContactId,{...previous,budget:body.budget,conversationVersion:group.version},String(row.root_id))
       message.turnId=retried.id;this.db.prepare('UPDATE chat_messages SET document=? WHERE id=?').run(encode(legacyChatMessage(message)),message.id)
       return { data: retried }
     }

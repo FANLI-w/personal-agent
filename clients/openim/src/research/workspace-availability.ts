@@ -1,5 +1,5 @@
-import { withRequestDeadline } from "./request-deadline";
-import { observeServiceVersion, validServiceVersion } from "./service-version";
+import { assertRequestActive, withRequestDeadline } from "./request-deadline";
+import { observeServiceVersion, scopedMemoryHeader, validServiceVersion } from "./service-version";
 
 export function workspaceAvailability(value: unknown, minimumMinor = 21) {
   const data = (value as { data?: { status?: unknown; contractVersion?: unknown } })
@@ -30,7 +30,8 @@ function readAvailability(minimumMinor: number, callerSignal?: AbortSignal) {
         throw new Error("服务返回的状态无法确认，请稍后重新检查。");
       }
       const result = workspaceAvailability(value, minimumMinor);
-      observeServiceVersion(result.version);
+      assertRequestActive(signal);
+      observeServiceVersion(result.version, response.headers?.get?.(scopedMemoryHeader));
       return result;
     },
     10000,

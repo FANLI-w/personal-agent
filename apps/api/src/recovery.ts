@@ -5,10 +5,22 @@ import { z } from 'zod'
 import { contractVersion } from '@research-agent-platform/contracts'
 import { openDatabase, checkDatabase, checkMigrationHistory, migrate, transaction } from './database.js'
 import { processGuard } from './process-guard.js'
+import { listMemoryDocuments, memoryDocumentNames, memoryScopeKinds, scopedMemoryDirectoryName } from './scoped-memory-store.js'
 import type { Config } from './config.js'
 const sha=(path:string)=>createHash('sha256').update(readFileSync(path)).digest('hex')
 const digest=z.string().regex(/^[a-f0-9]{64}$/)
-const Manifest=z.object({format:z.literal(1),at:z.string(),operator:z.string(),releaseSha:z.string().regex(/^[a-f0-9]{40}$/),configRevision:z.string(),contractVersion:z.string(),config:z.object({origin:z.string(),mode:z.string(),model:z.string(),aiEnabled:z.boolean()}),databaseSha256:digest,files:z.array(z.object({key:z.string().regex(/^[a-f0-9-]+\.blob$/),sha256:digest,size:z.number().int().nonnegative()})),migrations:z.array(z.object({version:z.number(),checksum:z.string(),applied_at:z.string()}))})
+const MemoryFile=z.strictObject({
+ kind:z.enum(memoryScopeKinds),scopeHash:digest,name:z.enum(memoryDocumentNames),sha256:digest,size:z.int().positive(),
+})
+type MemoryFile=z.infer<typeof MemoryFile>
+const Manifest=z.object({
+ format:z.literal(1),at:z.string(),operator:z.string(),releaseSha:z.string().regex(/^[a-f0-9]{40}$/),configRevision:z.string(),contractVersion:z.string(),
+ config:z.object({origin:z.string(),mode:z.string(),model:z.string(),aiEnabled:z.boolean()}),
+ databaseSha256:digest,
+ files:z.array(z.object({key:z.string().regex(/^[a-f0-9-]+\.blob$/),sha256:digest,size:z.number().int().nonnegative()})),
+ memoryFiles:z.array(MemoryFile).optional(),
+ migrations:z.array(z.object({version:z.number(),checksum:z.string(),applied_at:z.string()})),
+})
 function flush(path:string){const fd=openSync(path,'r+');try{fsyncSync(fd)}finally{closeSync(fd)}}
 function regular(path:string){if(!lstatSync(path).isFile()||lstatSync(path).isSymbolicLink())throw new Error('REGULAR_FILE_REQUIRED')}
 function separate(parent:string,child:string){const r=relative(parent,child);if(!r||(!r.startsWith('..')&&!isAbsolute(r)))throw new Error('PATHS_MUST_BE_SEPARATE')}
@@ -22,6 +34,38 @@ function validateBlobs(db:ReturnType<typeof openDatabase>,root:string){
   return {key,sha256:doc.sha256,size:doc.size}
  })
 }
+
+const memoryFileKey=({kind,scopeHash,name}:Pick<MemoryFile,'kind'|'scopeHash'|'name'>)=>`${kind}/${scopeHash}/${name}`
+function validateMemoryPairs(files:readonly MemoryFile[]){
+ const keys=new Set(files.map(memoryFileKey))
+ if(keys.size!==files.length||files.some(file=>memoryDocumentNames.some(name=>!keys.has(memoryFileKey({...file,name})))))throw new Error('MEMORY_FILE_MANIFEST_MISMATCH')
+}
+function describeMemoryFiles(root:string,repair=false){
+ const documents=listMemoryDocuments({blobRoot:root},repair)
+ const files=documents.map(({path,...file})=>({...file,sha256:sha(path),size:lstatSync(path).size}))
+ validateMemoryPairs(files)
+ return files
+}
+function verifyMemoryFiles(root:string,expected:readonly MemoryFile[]){
+ validateMemoryPairs(expected)
+ const actual=describeMemoryFiles(root)
+ const index=new Map(expected.map(file=>[memoryFileKey(file),file]))
+ if(actual.length!==expected.length||actual.some(file=>{
+  const reference=index.get(memoryFileKey(file))
+  return !reference||reference.sha256!==file.sha256||reference.size!==file.size
+ }))throw new Error('BACKUP_MEMORY_INTEGRITY_FAILED')
+}
+function copyMemoryFiles(source:string,destination:string,files:readonly MemoryFile[]){
+ for(const file of files){
+  const directoryParts=[scopedMemoryDirectoryName,file.kind,file.scopeHash]
+  const directory=join(destination,...directoryParts)
+  mkdirSync(directory,{recursive:true,mode:0o700})
+  const target=join(directory,file.name)
+  copyFileSync(join(source,...directoryParts,file.name),target);flush(target)
+ }
+ verifyMemoryFiles(destination,files)
+}
+
 export function backup(config:Config,destination:string,operator:string,releaseSha:string,configRevision:string){
  if(!/^[a-f0-9]{40}$/.test(releaseSha)||!configRevision||!operator)throw new Error('BACKUP_METADATA_REQUIRED')
  const target=resolve(destination);separate(realpathSync(config.blobRoot),target);separate(target,resolve(config.databasePath))
@@ -33,11 +77,18 @@ export function backup(config:Config,destination:string,operator:string,releaseS
    const history=checkMigrationHistory(db,false)
    if(history.length<7)throw new Error('BACKUP_REQUIRES_B4A_OR_LATER')
    const files=validateBlobs(db,config.blobRoot)
+   const memoryFiles=describeMemoryFiles(config.blobRoot,true)
    mkdirSync(target,{recursive:false,mode:0o700});mkdirSync(join(target,'blobs'),{mode:0o700})
    // SQLite takes a logical snapshot including WAL; never copy only the live main file.
    db.prepare('VACUUM INTO ?').run(join(target,'database.sqlite'))
    for(const file of files){copyFileSync(join(config.blobRoot,file.key),join(target,'blobs',file.key));flush(join(target,'blobs',file.key))}
-   const manifest=Manifest.parse({format:1,at:new Date().toISOString(),operator,releaseSha,configRevision,contractVersion,config:{origin:config.origin,mode:config.mode,model:config.model,aiEnabled:config.aiEnabled},databaseSha256:sha(join(target,'database.sqlite')),files,migrations:db.prepare('SELECT * FROM schema_migrations ORDER BY version').all()})
+   copyMemoryFiles(config.blobRoot,join(target,'blobs'),memoryFiles)
+   const manifest=Manifest.parse({
+    format:1,at:new Date().toISOString(),operator,releaseSha,configRevision,contractVersion,
+    config:{origin:config.origin,mode:config.mode,model:config.model,aiEnabled:config.aiEnabled},
+    databaseSha256:sha(join(target,'database.sqlite')),files,...(memoryFiles.length?{memoryFiles}:{}),
+    migrations:db.prepare('SELECT * FROM schema_migrations ORDER BY version').all(),
+   })
    writeFileSync(join(target,'manifest.json'),JSON.stringify(manifest,null,2),{flag:'wx',mode:0o600});flush(join(target,'manifest.json'))
    return {completed:true,artifacts:files.length,contractVersion}
   } finally {db.close()}
@@ -52,10 +103,12 @@ export function restore(source:string,destination:string,operator:string){
  if(m.contractVersion!==contractVersion)throw new Error('RESTORE_MATCHING_RELEASE_FIRST')
  if(sha(join(from,'database.sqlite'))!==m.databaseSha256)throw new Error('BACKUP_INTEGRITY_FAILED')
  for(const file of m.files){const path=join(from,'blobs',file.key);regular(path);if(sha(path)!==file.sha256||lstatSync(path).size!==file.size)throw new Error('BACKUP_INTEGRITY_FAILED')}
+ verifyMemoryFiles(join(from,'blobs'),m.memoryFiles??[])
  // New isolated root only. A failure keeps evidence and requires another fresh destination.
  mkdirSync(target,{recursive:false,mode:0o700});mkdirSync(join(target,'blobs'),{mode:0o700})
  copyFileSync(join(from,'database.sqlite'),join(target,'platform.sqlite'))
  for(const file of m.files)copyFileSync(join(from,'blobs',file.key),join(target,'blobs',file.key))
+ copyMemoryFiles(join(from,'blobs'),join(target,'blobs'),m.memoryFiles??[])
  const release=processGuard(join(target,'platform.sqlite'),true)
  try{
   const db=openDatabase(join(target,'platform.sqlite'))

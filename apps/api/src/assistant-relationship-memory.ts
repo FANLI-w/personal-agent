@@ -63,6 +63,11 @@ export function topicRelationshipSourcesCurrent(s: ChatService, topicId: string)
     LIMIT 1`).get(s.c.actor.id, topicId)
 }
 
+export function topicPromptSourcesCurrent(s: ChatService, topicId: string) {
+  return !!s.db.prepare("SELECT 1 FROM assistant_topics WHERE id=? AND owner_id=? AND state!='closed'").get(topicId, s.c.actor.id) &&
+    topicRelationshipSourcesCurrent(s, topicId)
+}
+
 export function trackTopicRelationshipSources(s: ChatService, topicId: string, ids: string[]) {
   const attach = s.db.prepare('INSERT INTO assistant_topic_memory_sources VALUES (?,?) ON CONFLICT DO NOTHING')
   // A prior reply can carry source context from outside the curator's window.
@@ -191,7 +196,7 @@ export function privateRelationshipMessage(s: ChatService, message: ChatMessage,
       if (input.memoryReceipt || input.followupReceipt || input.scheduledFollowupId || input.externalAgent || input.consultationVersion !== undefined ||
         input.fileSource || input.fileDocument || (message.origin === 'model' && input.librarySnapshot) || input.context?.length || input.skill || input.purpose ||
         input.delegatedByTurnId || input.projectExecution || input.intakeOutputLimitRecovery || input.workTaskId) return false
-      if (message.origin === 'model' && !relationshipDerivedContextCurrent(s, input)) return false
+      if (message.origin === 'model' && (input.scopedMemoryRefs?.length || !relationshipDerivedContextCurrent(s, input))) return false
     }
   }
   return true
@@ -253,7 +258,7 @@ function groundedDecision(quote: string, subject: string) {
     (explicitReason || clauses.slice(index + 1).some(next => impliedReason.test(next))))
 }
 
-function isResearchDecision(value: Row) {
+export function isResearchDecision(value: { kind: unknown; subject: string | null; text: string | null }) {
   return value.kind === 'open_thread' && !!value.subject && !!value.text && groundedDecision(value.text, value.subject)
 }
 
@@ -422,7 +427,7 @@ export function relationshipDerivedContextCurrent(s: ChatService, input: TurnInp
     .get(JSON.stringify(input.dialogueSources.map(source => source.id)), s.c.actor.id)
   return !suppressed &&
     (!input.relationshipMemorySources || relationshipSourcesCurrent(s, input.relationshipMemorySources)) &&
-    !input.relationshipTopicIds?.some(id => !topicRelationshipSourcesCurrent(s, id))
+    !input.relationshipTopicIds?.some(id => !topicPromptSourcesCurrent(s, id))
 }
 
 const recallOpenThreads = /(?:还有|最近|上次).{0,12}(?:什么|哪些).{0,10}(?:跟进|没做完|没完成)|\b(?:any|which|what)\b.{0,24}\b(?:open threads|pending follow-ups)\b/i
