@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { open, readFile } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
 import path from "node:path";
 import { BrowserWindow } from "electron";
 import { researchPlugin } from "../utils/dshPlugin";
@@ -66,6 +65,11 @@ type OfficeExporters = {
   makePptx: (doc: { title: string; slides: (Section & { layout: string })[] }) => Buffer;
   zipEntries: (entries: Record<string, string>) => Buffer;
 };
+// package/lib/workbench/office.js in the verified dsh-research-workbench 0.7.2 bundle.
+const officeExporter = {
+  byteLength: 17709,
+  sha256: 'b1188859fce3bf4fb85104207b8861061cce5a836715ff906978ade318267a99',
+};
 const markup = (value: string) => value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
   .replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!);
 
@@ -74,7 +78,18 @@ async function officeExporters(home: string) {
   const manifest = JSON.parse(await readFile(path.join(directory, 'package.json'), 'utf8'));
   if (manifest.name !== researchPlugin.name || manifest.version !== researchPlugin.version)
     throw Error('当前科研插件导出版本无法核验，请在工作台手动生成。');
-  return await import(pathToFileURL(path.join(directory, 'lib', 'workbench', 'office.js')).href) as OfficeExporters;
+  const handle = await open(path.join(directory, 'lib', 'workbench', 'office.js'), 'r');
+  const integrityError = '科研插件导出模块未通过完整性校验，请重新安装内置版本。';
+  const bytes = Buffer.alloc(officeExporter.byteLength);
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size !== bytes.length) throw Error(integrityError);
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    if (bytesRead !== bytes.length || createHash('sha256').update(bytes).digest('hex') !== officeExporter.sha256)
+      throw Error(integrityError);
+  } finally { await handle.close(); }
+  // The profile is writable. Execute the verified snapshot rather than reopening its path.
+  return await import(`data:text/javascript;base64,${bytes.toString('base64')}`) as OfficeExporters;
 }
 
 function spreadsheet(rows: string[][], zip: OfficeExporters['zipEntries']) {

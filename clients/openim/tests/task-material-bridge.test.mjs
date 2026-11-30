@@ -395,37 +395,31 @@ function fixtureDocx(body = 'Scoped workbench delivery fixture.') {
   return zip.toBuffer();
 }
 
-async function installOfficeExporter(root) {
+const officeArchive = path.join(client,'tools','plugins','dsh-research-workbench-0.7.2.tgz');
+const bundledOfficeExporter = await fs.stat(officeArchive).then(stat=>stat.isFile(),()=>false);
+
+async function officeExporterDirectory(root) {
   const dir = path.join(root,'local-dsh','accounts',accountIdentity,'profiles','web','node_modules','dsh-research-workbench');
   await fs.mkdir(path.join(dir,'lib','workbench'),{recursive:true});
-  const archive = path.join(client,'tools','plugins','dsh-research-workbench-0.7.2.tgz');
-  const bundled = await fs.stat(archive).then(stat=>stat.isFile(),()=>false);
-  if (!bundled) {
-    await fs.writeFile(path.join(dir,'package.json'),JSON.stringify({type:'module',name:'dsh-research-workbench',version:'0.7.2'}));
-    const encoded = fixtureDocx('Verified fixture output.').toString('base64');
-    const zip = new (require('adm-zip'))();
-    zip.addFile('[Content_Types].xml',Buffer.from('<Types/>'));
-    zip.addFile('ppt/presentation.xml',Buffer.from('<presentation/>'));
-    zip.addFile('ppt/slides/slide1.xml',Buffer.from('<slide>Evidence overview</slide>'));
-    zip.addFile('ppt/slides/slide2.xml',Buffer.from('<slide>Next experiments</slide>'));
-    const pptx = zip.toBuffer().toString('base64');
-    await fs.writeFile(path.join(dir,'lib','workbench','office.js'),
-      `export function makeDocx(){return Buffer.from(${JSON.stringify(encoded)},'base64');}\nexport function makePptx(){return Buffer.from(${JSON.stringify(pptx)},'base64');}`);
-    return;
-  }
+  return dir;
+}
+
+async function installOfficeExporter(root) {
+  const dir = await officeExporterDirectory(root);
   for (const name of ['package.json','lib/workbench/office.js']) {
-    const bytes = execFileSync('tar',['-xOf',archive,`package/${name}`]);
+    const bytes = execFileSync('tar',['-xOf',officeArchive,`package/${name}`]);
     await fs.writeFile(path.join(dir,name),bytes);
   }
 }
 
-test('canonical personal job queues once on the correct account and delivers only its exact finished DOCX',async t=>{
+test(`canonical personal job queues once on the correct account and delivers only its exact finished ${bundledOfficeExporter?'DOCX':'TeX'}`,async t=>{
   const f=await fixture(t,undefined,'personal'), worker=f.worker;
-  await installOfficeExporter(f.root);
+  const format = bundledOfficeExporter ? 'docx' : 'tex';
+  if (bundledOfficeExporter) await installOfficeExporter(f.root);
   f.set({hash:'#/chat'});
   await worker.pass();
   assert.equal(worker.prompts.length,0);
-  worker.grant(assistantGrant);
+  worker.grant({...assistantGrant,format,acceptanceCriteria:`One readable ${format.toUpperCase()}.`});
   f.set({hash:'#/workbench?task=synthetic-task&taskKind=personal'});
   await assert.rejects(f.call('task-dsh-prompt','Renderer provided alternate text',assistantGrant.requestId),/由工作台领取/);
   f.set({hash:'#/chat'});
@@ -434,12 +428,13 @@ test('canonical personal job queues once on the correct account and delivers onl
   await Promise.all([worker.pass(),worker.pass()]);
   assert.equal(worker.prompts.length,1);
   assert.equal(worker.prompts[0].requestId,assistantGrant.requestId);
-  const filename=`workbench-${assistantGrant.requestId}.docx`;
+  const filename=`workbench-${assistantGrant.requestId}.${format}`;
   assert.equal(path.basename(worker.workDirectory()),'synthetic-task');
   const saved = await worker.save({title:'Scoped workbench test',sections:[{title:'Summary',body:'Verified fixture output.'}]});
   assert.equal(saved.filename,filename);
   const bytes = await fs.readFile(path.join(worker.workDirectory(),filename));
-  assert.match(new (require('adm-zip'))(bytes).readAsText('word/document.xml'),/Verified fixture output/);
+  const text = bundledOfficeExporter ? new (require('adm-zip'))(bytes).readAsText('word/document.xml') : bytes.toString('utf8');
+  assert.match(text,/Verified fixture output/);
   await fs.writeFile(path.join(worker.workDirectory(),'unrelated.docx'),fixtureDocx());
   await worker.pass();
   assert.equal(f.submissions.length,0);
@@ -483,7 +478,8 @@ test('assistant job skips unconfined permissions and a completed turn without th
   assert.equal(worker.uploaded.length,0);
 });
 
-test('workbench PPTX delivery preserves both generated slides after an authorized download',async t=>{
+test('workbench PPTX delivery preserves both generated slides after an authorized download',
+  {skip: !bundledOfficeExporter && 'Pinned Office exporter bundle has not been prepared'},async t=>{
   const f=await fixture(t,undefined,'personal'), worker=f.worker;
   await installOfficeExporter(f.root);
   worker.grant({...assistantGrant,format:'pptx'});
@@ -501,4 +497,18 @@ test('workbench PPTX delivery preserves both generated slides after an authorize
   const opened=new (require('adm-zip'))(await fs.readFile(path.join(f.root,'saved.pptx')));
   assert.match(opened.readAsText('ppt/slides/slide1.xml'),/Evidence overview/);
   assert.match(opened.readAsText('ppt/slides/slide2.xml'),/Next experiments/);
+});
+
+test('the expected manifest and byte length cannot authorize a modified Office exporter',async t=>{
+  const f=await fixture(t,undefined,'personal'), worker=f.worker;
+  const dir=await officeExporterDirectory(f.root);
+  await fs.writeFile(path.join(dir,'package.json'),JSON.stringify({type:'module',name:'dsh-research-workbench',version:'0.7.2'}));
+  const replacement=Buffer.alloc(17709,0x20);
+  replacement.write('throw Error("unverified exporter was executed");');
+  await fs.writeFile(path.join(dir,'lib','workbench','office.js'),replacement);
+  worker.grant(assistantGrant);
+  await worker.pass();
+  await assert.rejects(worker.save({title:'Synthetic',sections:[{title:'Summary',body:'Fixture'}]}),/完整性校验/);
+  assert.deepEqual(await fs.readdir(worker.workDirectory()),[]);
+  assert.equal(f.submissions.length,0);
 });
