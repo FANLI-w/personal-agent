@@ -61833,7 +61833,7 @@
     "/api/v1/chat/contacts/{id}/consultation": {
       "get": {
         "operationId": "agentConsultation",
-        "description": "Current personal Agent consultation policy. The default is closed; a free consultation creates no friendship, group or private owner access.",
+        "description": "Current personal Agent consultation policy. With no saved setting, the account’s personal assistant defaults to free and a specialist defaults to closed. Text consultation requires the visitor’s own model and grants no friendship, group access or private owner access.",
         "x-stage": "CHAT1",
         "x-implemented": true,
         "security": [
