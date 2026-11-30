@@ -1,5 +1,8 @@
 /** Use only when simulating a historical schema from a fully migrated fixture. */
 export const rewindCompanionMigrations = `
+  DROP TABLE literature_arxiv_request_gate;
+  DROP TABLE workbench_literature_refreshes;
+  DROP TABLE workbench_literature_batches;
   DROP TABLE android_assistant_push_jobs;
   DROP TRIGGER android_push_devices_revoke_session;
   DROP TABLE android_push_devices;

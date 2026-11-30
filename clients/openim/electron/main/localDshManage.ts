@@ -260,7 +260,7 @@ export function registerLocalDshBridge() {
     return { account: currentAccount, hostEvent: currentHost.event, contents, valid, revoke, signal: currentHost.lifetime.signal };
   }
   registerDshWorkbenchMaterialBridge((event) => workbenchConnection(event, true));
-  registerDshWorkbenchLiteratureBridge((event) => workbenchConnection(event, false));
+  registerDshWorkbenchLiteratureBridge(workbenchConnection);
   ipcMain.handle("dsh-workbench-panel-report", async (event, value: unknown) => {
     if (event.sender !== view?.webContents || event.senderFrame !== view.webContents.mainFrame)
       throw Error("科研工具页面已变化。");

@@ -23,8 +23,9 @@ if (process.isMainFrame && location.protocol === "http:" && location.hostname ==
   };
   contextBridge.exposeInMainWorld("__DSH_WORKBENCH_MATERIALS__", materials);
   const literature: WorkbenchLiteratureBridge = {
-    // Both initial load and explicit refresh read the current saved feed.
-    listRecommendations: () => ipcRenderer.invoke("dsh-workbench-literature-recommendations"),
+    canRefresh: true,
+    listRecommendations: (options) =>
+      ipcRenderer.invoke("dsh-workbench-literature-recommendations", options?.refresh === true),
   };
   contextBridge.exposeInMainWorld("__DSH_WORKBENCH_LITERATURE__", literature);
   contextBridge.exposeInMainWorld("__DSH_WORKBENCH_PANEL__", {

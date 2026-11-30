@@ -1,4 +1,6 @@
 import { parseXml, XmlElement, XmlDocumentType } from '@rgrove/parse-xml'
+import { randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { LiteratureRecommendationItem } from '@research-agent-platform/contracts'
 
@@ -58,26 +60,41 @@ export function parseArxivRecommendations(body: string): LiteratureRecommendatio
   return [...records.values()]
 }
 
-export type ArxivSearch = (directions: string[], options: { recent: boolean; signal: AbortSignal }) => Promise<LiteratureRecommendationItem[]>
+export type ArxivSearch = (directions: string[], options: {
+  recent: boolean; signal: AbortSignal; db: DatabaseSync; authorize?: () => void
+}) => Promise<LiteratureRecommendationItem[]>
 
-// Production has a single chat worker. Serialize calls in the worker and
-// space starts even when the previous call failed.
-let currentRequest = Promise.resolve()
-let nextRequestAt = 0
+// The API and chat worker share this gate. An expired lease recovers after a
+// process exit. Its duration exceeds the fetch deadline below.
+async function acquireRequest(db: DatabaseSync, signal: AbortSignal, authorize?: () => void) {
+  const id = randomUUID()
+  for (;;) {
+    signal.throwIfAborted()
+    const now = Date.now()
+    const current = db.prepare('SELECT lease_until,next_start_at FROM literature_arxiv_request_gate WHERE id=1').get()
+    if (!current || Math.max(Number(current.lease_until), Number(current.next_start_at)) <= now) {
+      authorize?.()
+      if (db.prepare(`INSERT INTO literature_arxiv_request_gate VALUES (1,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until,next_start_at=excluded.next_start_at
+          WHERE lease_until<=? AND next_start_at<=?`).run(id, now + 15_000, now + 3000, now, now).changes) return id
+    }
+    await delay(250, undefined, { signal })
+  }
+}
 
-export const searchArxiv: ArxivSearch = (directions, { recent, signal }) => {
+export const searchArxiv: ArxivSearch = async (directions, { recent, signal, db, authorize }) => {
   const clauses = directions.map(arxivSearchTerms).filter(words => words.length).map(words =>
     '(' + words.map(word => '(ti:' + word + ' OR abs:' + word + ')').join(' AND ') + ')')
-  if (!clauses.length) return Promise.reject(new Error('No arXiv search terms'))
+  if (!clauses.length) throw new Error('No arXiv search terms')
   const url = new URL(endpoint)
   url.searchParams.set('search_query', [...new Set(clauses)].join(' OR '))
   url.searchParams.set('sortBy', recent ? 'submittedDate' : 'relevance')
   url.searchParams.set('sortOrder', 'descending')
   url.searchParams.set('max_results', '10')
-  const request = currentRequest.then(async () => {
+  const lease = await acquireRequest(db, signal, authorize)
+  try {
     signal.throwIfAborted()
-    if (nextRequestAt > Date.now()) await delay(nextRequestAt - Date.now(), undefined, { signal })
-    nextRequestAt = Date.now() + 3000
+    authorize?.()
     const response = await fetch(url, {
       headers: { Accept: 'application/atom+xml', 'User-Agent': 'DeepChat paper recommendations (https://github.com/luoyan96/personal-agent)' },
       redirect: 'error',
@@ -100,7 +117,7 @@ export const searchArxiv: ArxivSearch = (directions, { recent, signal }) => {
       }
       return parseArxivRecommendations(body + decoder.decode())
     } finally { await reader.cancel() }
-  })
-  currentRequest = request.then(() => undefined, () => undefined)
-  return request
+  } finally {
+    db.prepare('UPDATE literature_arxiv_request_gate SET lease_until=0 WHERE id=1 AND lease_id=?').run(lease)
+  }
 }

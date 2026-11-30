@@ -25,9 +25,16 @@ export const LiteratureRecommendationFeed = z.strictObject({
   batchId: Id.optional(),
   messageId: Id.optional(),
 })
+export const WorkbenchLiteratureRecommendationFeed = LiteratureRecommendationFeed.extend({
+  source: z.enum(['personal', 'team', 'none', 'unavailable']),
+  items: z.array(LiteratureRecommendationItem.extend({ batchId: Id, messageId: Id.optional() })).max(50),
+  stale: z.literal(true).optional(),
+  reason: z.enum(['model_unavailable', 'search_unavailable']).optional(),
+})
 export type ResearchDirectionSettings = z.infer<typeof ResearchDirectionSettings>
 export type LiteratureRecommendationItem = z.infer<typeof LiteratureRecommendationItem>
 export type LiteratureRecommendationFeed = z.infer<typeof LiteratureRecommendationFeed>
+export type WorkbenchLiteratureRecommendationFeed = z.infer<typeof WorkbenchLiteratureRecommendationFeed>
 
 const empty = z.strictObject({})
 const lab = z.strictObject({ id: Id })
@@ -48,6 +55,10 @@ function route<P extends z.ZodType, B extends z.ZodType, R extends z.ZodType>(
 export const assistantLiteratureRoutes = {
   assistantLiteratureRecommendations: route('GET', '/me/literature/recommendations', empty, z.null(), LiteratureRecommendationFeed,
     'Current account only. Read recorded arXiv recommendations from the current personal direction or, if unset, the selected authorized research group. No generation on read.'),
+  workbenchLiteratureRecommendations: route('GET', '/me/literature/recommendations/workbench', empty, z.null(), WorkbenchLiteratureRecommendationFeed,
+    'Current account only. Read current-direction arXiv recommendations from the workbench and assistant chat. No generation on read.'),
+  refreshWorkbenchLiteratureRecommendations: route('POST', '/me/literature/recommendations/workbench', empty, empty, WorkbenchLiteratureRecommendationFeed,
+    'Current account only. Refresh arXiv recommendations for current personal or authorized selected group directions. Duplicate successful requests read the current scoped feed. Provider failures preserve the last valid batch. Concurrent requests and repeat attempts may be limited.'),
   myResearchDirections: route('GET', '/me/research-directions', empty, z.null(), ResearchDirectionSettings,
     'Read the current account paper recommendation directions. Unset settings may project explicitly labeled legacy profile directions.'),
   updateMyResearchDirections: route('POST', '/me/research-directions', empty, change, ResearchDirectionSettings,

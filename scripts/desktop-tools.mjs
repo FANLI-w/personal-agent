@@ -26,12 +26,12 @@ export const tools = [
   },
   {
     name: 'dsh-research-workbench',
-    version: '0.7.1',
+    version: '0.7.2',
     archive: 'tgz',
-    url: 'https://codeload.github.com/luoyan96/dsh-research-workbench/tar.gz/1452359497de4c93348f3f14247f63f32e53d2cf',
-    sourceDigest: '536ff03da4c20f7d37520a1d012dd182819f158c4226179c2b42fa70dab82e81',
-    sha256: '5e3523bd3e5842133e8f6589b6cef2238081ec2b94a4341c7cb5075fdcbc5689',
-    member: 'dsh-research-workbench-0.7.1.tgz',
+    url: 'https://codeload.github.com/luoyan96/dsh-research-workbench/tar.gz/377ae6e14856bec73b203c991512f32239d5568f',
+    sourceDigest: 'ebb6f53bcb9b6ce9b287e857dfa08c7f6ec0aaba255cbe3693f83ee1c8c22f34',
+    sha256: 'f92a792906757682b76cfa51369079329381eaa63ce2679d445719c975a00f11',
+    member: 'dsh-research-workbench-0.7.2.tgz',
     target: 'tools/plugins',
   },
 ];
