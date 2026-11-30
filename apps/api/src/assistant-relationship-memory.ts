@@ -36,7 +36,7 @@ function privateAssistant(s: ChatService, conversation: Conversation, assistantI
 }
 
 export function relationshipTurn(s: ChatService, conversation: Conversation, assistantId: string, input: TurnInput) {
-  return input.dailyChat && !input.externalAgent && !input.externalConsent && !input.consultationVersion &&
+  return input.dailyChat && !input.externalAgent && !input.externalConsent && input.consultationVersion === undefined &&
     !input.delegatedByTurnId && !input.fileSource && !input.fileDocument && !input.context?.length &&
     !input.skill && !input.purpose && !input.scheduledFollowupId && !input.assistantMode && !input.workTaskId &&
     !input.projectExecution && !input.intakeOutputLimitRecovery && !input.memoryReceipt && !input.followupReceipt &&
@@ -186,7 +186,7 @@ export function privateRelationshipMessage(s: ChatService, message: ChatMessage)
     const receipt = s.db.prepare('SELECT request_json FROM chat_turns WHERE id=?').get(message.turnId)
     if (receipt) {
       const input = JSON.parse(String(receipt.request_json)) as TurnInput
-      if (input.memoryReceipt || input.followupReceipt || input.scheduledFollowupId || input.externalAgent || input.consultationVersion ||
+      if (input.memoryReceipt || input.followupReceipt || input.scheduledFollowupId || input.externalAgent || input.consultationVersion !== undefined ||
         input.fileSource || input.fileDocument || (message.origin === 'model' && input.librarySnapshot) || input.context?.length || input.skill || input.purpose ||
         input.delegatedByTurnId || input.projectExecution || input.intakeOutputLimitRecovery || input.workTaskId) return false
       if (message.origin === 'model' && !relationshipDerivedContextCurrent(s, input)) return false
