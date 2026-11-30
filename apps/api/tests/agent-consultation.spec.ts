@@ -8,6 +8,7 @@ import { routes, type Contact, type RouteName } from '@research-agent-platform/c
 import { authenticate, hash } from '../src/auth.js'
 import { ChatWorker } from '../src/chat-worker.js'
 import { readConfig } from '../src/config.js'
+import { conversationDialoguePolicy } from '../src/conversation-policy.js'
 import { migrate, openDatabase } from '../src/database.js'
 import { personalModelRuntime } from '../src/personal-models.js'
 import { OpenImBridge } from '../src/openim-bridge.js'
@@ -75,15 +76,13 @@ async function setup() {
 describe('Agent consultation access', { timeout: 20000 }, () => {
   it('keeps policies owner-only, versioned, and independent for coordinator and specialist', async () => {
     const s = await setup(), id = s.owner.id
-    expect((await s.call('agentConsultation', null, { id })).body.data).toEqual({ contactId: id, mode: 'closed', version: 0, canEdit: true, canChat: false })
-    expect((await s.call('agentConsultation', null, { id }, 1)).body.data).toMatchObject({ canEdit: false, canChat: false })
+    expect((await s.call('agentConsultation', null, { id })).body.data).toEqual({ contactId: id, mode: 'free', version: 0, canEdit: true, canChat: false })
+    expect((await s.call('agentConsultation', null, { id }, 1)).body.data).toMatchObject({ mode: 'free', version: 0, canEdit: false, canChat: true })
     expect((await s.call('requestContact', {}, { id }, 1)).status).toBe(403)
     expect((await s.call('updateAgentConsultation', { expectedVersion: 0, mode: 'free' }, { id }, 1)).status).toBe(403)
     expect((await s.call('updateAgentConsultation', { expectedVersion: 0, mode: 'paid' }, { id })).status).toBe(400)
-    expect((await s.call('createDirectConversation', { contactId: id }, {}, 1)).status).toBe(403)
-    expect((await s.update(id, 'free', 0)).body.data.version).toBe(1)
-    expect((await s.update(id, 'closed', 0)).status).toBe(409)
     expect((await s.call('agentConsultation', null, { id: s.specialist.id }, 1)).body.data.mode).toBe('closed')
+    expect((await s.call('createDirectConversation', { contactId: s.specialist.id }, {}, 1)).status).toBe(403)
 
     const discovered = await s.call('chatContacts', null, {}, 1, '?scope=global&search=consult_owner')
     const ownerHuman = (discovered.body.data as Contact[]).find(contact => contact.identity.kind === 'human')!
@@ -93,6 +92,7 @@ describe('Agent consultation access', { timeout: 20000 }, () => {
     const key = randomUUID(), direct = await s.call('createDirectConversation', { contactId: id }, {}, 1, '', key)
     expect(direct.status).toBe(200)
     expect(direct.body.data).toMatchObject({ kind: 'direct', ownerMemberId: s.users[1]!.id })
+    expect(s.db.prepare('SELECT count(*) AS n FROM agent_consultations').get()!.n).toBe(0)
     expect((await s.call('chatConversation', null, { id: direct.body.data.id })).status).toBe(404)
     expect((await s.call('chatConversation', null, { id: direct.body.data.id }, 2)).status).toBe(404)
     expect((await s.call('chatContacts', null, {}, 1, '?view=mine')).body.data).not.toEqual(expect.arrayContaining([expect.objectContaining({ id })]))
@@ -100,19 +100,22 @@ describe('Agent consultation access', { timeout: 20000 }, () => {
     expect(friend.body.data.relationship.status).toBe('pending_outbound')
     expect((await s.call('decideContactRequest', { decision: 'accept', expectedVersion: friend.body.data.relationship.version }, { id: friend.body.data.relationship.requestId })).body.data.status).toBe('accepted')
     expect((await s.call('createDirectConversation', { contactId: ownerHuman.id }, {}, 1)).status).toBe(200)
+    expect((await s.update(id, 'free', 0)).body.data.version).toBe(1)
+    expect((await s.update(id, 'closed', 0)).status).toBe(409)
     expect((await s.update(id, 'closed', 1)).body.data.version).toBe(2)
     expect((await s.call('createDirectConversation', { contactId: id }, {}, 1, '', key)).status).toBe(403)
     expect((await s.call('chatConversation', null, { id: direct.body.data.id }, 1)).body.data.allowedActions).toEqual([])
   })
 
-  it('requires the visitor’s own model and rejects native friend, native message and extra context paths', async () => {
-    const s = await setup(), contactId = s.specialist.id
+  it.each(['coordinator', 'specialist'] as const)('requires the visitor’s own model and rejects native friend, native message and extra context paths (%s)', async role => {
+    const s = await setup(), contactId = role === 'coordinator' ? s.owner.id : s.specialist.id
     const labSettings = await s.call('updateLabAiSettings', {
       expectedVersion: 0, enabled: true, model: 'deepseek-flash', apiKey: 'sk-synthetic-lab-key',
     }, { id: s.actor(1).labId })
     expect(labSettings.status).toBe(200)
     expect(personalModelRuntime(s.db, s.actor(1), s.config)).toMatchObject({ source: 'legacy_lab', enabled: true })
-    expect((await s.update(contactId, 'free', 0)).status).toBe(200)
+    if (role === 'specialist') expect((await s.update(contactId, 'free', 0)).status).toBe(200)
+    expect((await s.call('chatContact', null, { id: contactId }, 1)).body.data.availability).toEqual({ status: 'unavailable', reason: 'missing_credentials' })
     const direct = await s.call('createDirectConversation', { contactId }, {}, 1)
     expect(direct.status).toBe(200)
     const id = direct.body.data.id
@@ -124,6 +127,7 @@ describe('Agent consultation access', { timeout: 20000 }, () => {
     expect(called).toBe(false)
     expect((await s.call('sendChatMessage', { text: 'native fallback' }, { id }, 1)).status).toBe(403)
     expect((await s.call('agentChatMessage', { text: 'consult', skill: { id: 'unrelated_skill', version: 1, referencePaths: [], acceptLimitations: true } }, { id }, 1)).status).toBe(403)
+    expect((await s.call('agentChatMessage', { text: 'consult', pageContext: { label: 'private page', evidence: [] } }, { id }, 1)).status).toBe(403)
     expect((await s.call('agentFileMessage', { filename: 'synthetic.txt', mediaType: 'text/plain', contentBase64: 'eA==' }, { id }, 1)).status).toBe(403)
     expect((await s.call('createChatMemory', { scope: 'conversation', scopeId: id, content: 'persistent text', source: null }, {}, 1)).status).toBe(403)
 
@@ -147,6 +151,70 @@ describe('Agent consultation access', { timeout: 20000 }, () => {
     }
     expect(() => callback.before('callbackBeforeSendSingleMsgCommand', pointer, admin)).not.toThrow()
     expect(() => callback.before('callbackBeforeSendSingleMsgCommand', { ...pointer, recvID: other.userID }, admin)).toThrow()
+  })
+
+  it('keeps version-zero consultations scoped to the visitor and fences both close and reopen', async () => {
+    const s = await setup(), contactId = s.owner.id
+    for (const [viewer, apiKey] of [[0, 'synthetic-owner-key'], [1, 'synthetic-visitor-key']] as const) {
+      expect((await s.call('createPersonalModel', { name: 'Synthetic model', provider: 'deepseek', model: 'deepseek-flash', enabled: true, apiKey }, {}, viewer)).status).toBe(201)
+    }
+    expect((await s.call('createChatMemory', { scope: 'private_agent', scopeId: contactId, content: 'OWNER_AGENT_PRIVATE', source: null })).status).toBe(201)
+    expect((await s.call('createPersonalMemory', { topic: '交流与工作习惯', content: 'VISITOR_PRIVATE_HABIT', scope: 'general' }, {}, 1)).status).toBe(201)
+    const personal = (await s.call('personalConversation', {})).body.data.conversation.id
+    expect((await s.call('sendChatMessage', { text: 'OWNER_PRIVATE_TRANSCRIPT' }, { id: personal })).status).toBe(201)
+
+    const direct = await s.call('createDirectConversation', { contactId }, {}, 1)
+    expect(direct.status).toBe(200)
+    const id = direct.body.data.id
+    expect((await s.call('chatMessages', null, { id: personal }, 1)).status).toBe(404)
+    expect((await s.call('chatMessages', null, { id })).status).toBe(404)
+    const task = await s.call('createPersonalWorkTask', { title: 'VISITOR_TASK_CONTEXT', goal: 'Private task state', contactIds: [] }, {}, 1)
+    expect(task.status).toBe(201)
+    s.db.prepare('UPDATE personal_work_tasks SET conversation_id=? WHERE id=?').run(id, task.body.data.id)
+
+    const sent = await s.call('agentChatMessage', { text: '请解释这个公开方法' }, { id }, 1)
+    expect(sent.status).toBe(201)
+    const turn = sent.body.data.turn.id
+    const input = (turnId: string) => JSON.parse(String(s.db.prepare('SELECT request_json FROM chat_turns WHERE id=?').get(turnId)!.request_json))
+    expect(input(turn)).toMatchObject({ consultationVersion: 0 })
+    expect(await new ChatWorker(s.db, s.config, async (request, _signal, credential) => {
+      expect(credential.apiKey).toBe('synthetic-visitor-key')
+      expect(request.system).toContain(conversationDialoguePolicy.consultation)
+      expect(request.system).not.toContain(conversationDialoguePolicy.owner)
+      expect(request.prompt).toContain('请解释这个公开方法')
+      expect(request.prompt).not.toMatch(/OWNER_AGENT_PRIVATE|OWNER_PRIVATE_TRANSCRIPT|VISITOR_PRIVATE_HABIT|VISITOR_TASK_CONTEXT/)
+      return { text: '合成咨询回复', failure: null, inputTokens: 20, outputTokens: 8, elapsedMs: 5 }
+    }).tick()).toBe(true)
+    expect((await s.call('chatTurn', null, { id: turn }, 1)).body.data.status).toBe('succeeded')
+    expect(input(turn)).toMatchObject({ consultationVersion: 0, memoryContextSources: [], dialogueTaskSources: [] })
+    expect(input(turn)).not.toHaveProperty('relationshipLearningVersion')
+
+    const late = await s.call('agentChatMessage', { text: '这次等回复期间关闭再开启' }, { id }, 1)
+    const lateId = late.body.data.turn.id
+    expect(input(lateId).consultationVersion).toBe(0)
+    let started!: () => void, resume!: () => void
+    const ready = new Promise<void>(resolve => { started = resolve }), hold = new Promise<void>(resolve => { resume = resolve })
+    const working = new ChatWorker(s.db, s.config, async () => {
+      started(); await hold
+      return { text: '过期的合成回复', failure: null, inputTokens: 22, outputTokens: 9, elapsedMs: 5 }
+    }).tick()
+    await Promise.race([ready, working.then(() => { throw new Error('The queued consultation did not reach the model') })])
+    try {
+      expect((await s.update(contactId, 'closed', 0)).body.data).toMatchObject({ mode: 'closed', version: 1, canChat: false })
+      expect((await s.call('agentConsultation', null, { id: contactId }, 2)).body.data).toMatchObject({ mode: 'closed', version: 1, canChat: false })
+      expect((await s.call('createDirectConversation', { contactId }, {}, 2)).status).toBe(403)
+      expect((await s.call('agentChatMessage', { text: '关闭期间无法发消息' }, { id }, 1)).status).toBe(403)
+      expect((await s.call('chatMessages', null, { id }, 1)).body.data).toContainEqual(expect.objectContaining({ text: '合成咨询回复' }))
+      expect((await s.update(contactId, 'free', 1)).body.data).toMatchObject({ mode: 'free', version: 2 })
+    } finally { resume(); await working }
+    const cancelled = (await s.call('chatTurn', null, { id: lateId }, 1)).body.data
+    expect(cancelled).toMatchObject({ status: 'cancelled', failure: 'AUTHORITY_CHANGED', outputMessageId: null, allowedActions: [] })
+    expect((await s.call('chatMessages', null, { id }, 1)).body.data).not.toContainEqual(expect.objectContaining({ text: '过期的合成回复' }))
+    expect((await s.call('retryChatTurn', { expectedVersion: cancelled.version, budget: { maxTokens: 4000, maxSeconds: 30 } }, { id: lateId }, 1)).body.error.code).toBe('INVALID_STATE')
+    expect((await s.call('createDirectConversation', { contactId }, {}, 1)).body.data.id).toBe(id)
+    const reopened = await s.call('agentChatMessage', { text: '重新开放后的新消息' }, { id }, 1)
+    expect(reopened.status).toBe(201)
+    expect(input(reopened.body.data.turn.id).consultationVersion).toBe(2)
   })
 
   it('migrates old Agent relationships without granting consultation or removing visitor history', async () => {

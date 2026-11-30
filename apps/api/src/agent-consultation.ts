@@ -18,7 +18,13 @@ export function consultationAgent(chat: ChatService, conversation: Conversation)
 }
 
 export function consultationPolicy(chat: ChatService, contactId: string) {
-  const row = chat.db.prepare('SELECT mode,version FROM agent_consultations WHERE contact_id=?').get(contactId)
+  const row = chat.db.prepare(`SELECT policy.version,
+      COALESCE(policy.mode, CASE
+        WHEN contact.kind='personal_agent' AND contact.principal=contact.owner_id THEN 'free'
+        ELSE 'closed'
+      END) AS mode
+    FROM chat_contacts contact LEFT JOIN agent_consultations policy ON policy.contact_id=contact.id
+    WHERE contact.id=?`).get(contactId)
   return { mode: row?.mode === 'free' ? 'free' as const : 'closed' as const, version: Number(row?.version ?? 0) }
 }
 
@@ -41,7 +47,9 @@ export function updateAgentConsultation(chat: ChatService, contactId: string, bo
   consultationContact(chat, contactId, true)
   const policy = consultationPolicy(chat, contactId)
   chat.c.checkVersion(policy.version, body.expectedVersion)
-  if (policy.mode !== body.mode) {
+  // An explicit open preserves the existing versioned write even when an
+  // untouched coordinator already projects as free.
+  if (policy.mode !== body.mode || (policy.version === 0 && body.mode === 'free')) {
     chat.db.prepare(`INSERT INTO agent_consultations VALUES (?,?,1)
       ON CONFLICT(contact_id) DO UPDATE SET mode=excluded.mode, version=agent_consultations.version+1`).run(contactId, body.mode)
   }
