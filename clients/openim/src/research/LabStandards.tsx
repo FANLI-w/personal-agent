@@ -26,12 +26,6 @@ import {
 import { useResearchStore } from "./store";
 import { usePersonalOperation } from "./usePersonalOperation";
 import { useResearchRead } from "./useResearchRead";
-import {
-  assistantPageList,
-  assistantTextExcerpt,
-  useReportAssistantPageContext,
-} from "./assistant-page-context";
-import { assertRequestActive } from "./request-deadline";
 import { useWorkspaceAvailability } from "./useWorkspaceAvailability";
 import { WorkspaceUnavailable } from "./WorkspaceUnavailable";
 import { workbenchTaskPath } from "./workbench-links";
@@ -306,51 +300,6 @@ export function LabStandards() {
       : section === "platform"
       ? "平台基本规则"
       : "课题组规范";
-  useReportAssistantPageContext(supported && data && !read.error ? {
-    kind: "library",
-    label: tabName,
-    selection: section === "platform"
-      ? { kind: "platform_rule", id: "platform", label: tabName,
-          revision: `${data.platform.version}:${platformOpen}` }
-      : selected ? { kind: "work_rule", id: selected.id, label: displayTitle(selected), version: selected.version }
-      : undefined,
-    read: async (question, signal) => {
-      const captured = operation.capture();
-      const current = (await researchApi("labWorkRules", { signal })).data;
-      assertRequestActive(signal);
-      if (!captured.isCurrent()) throw Error("页面已切换，请重新核对规范。");
-      if (section === "platform") {
-        if (current.platform.version !== data.platform.version)
-          throw Error("平台规则的版本已变化，请刷新页面后重试。");
-        const evidence = [{ label: `${tabName} · v${current.platform.version}`, text: `${platformSummary}\n${platformScope}` }];
-        const excerpt = platformOpen && assistantTextExcerpt(current.platform.content, question, 1700);
-        return excerpt && excerpt.text.trim()
-          ? [...evidence, { label: "已展开的平台规则", text: excerpt.text, citation: excerpt.range }]
-          : evidence;
-      }
-      if (!selected) {
-        const versions = new Map(current.records.map((record) => [record.id, record.version]));
-        return assistantPageList(tabName, visible
-          .filter((record) => versions.get(record.id) === record.version)
-          .map((record) => `${displayTitle(record)} · ${statusLabels[record.status]} · v${record.version}`));
-      }
-      const record = current.records.find((record) => record.id === selected.id && record.version === selected.version);
-      if (!record) throw Error("当前记录或版本已变化，请刷新页面后重试。");
-      const label = displayTitle(record);
-      const evidence = [{
-        label,
-        text: `${statusLabels[record.status]} · v${record.version} · ${record.authorName} · ${new Date(record.updatedAt).toLocaleString("zh-CN")}`,
-      }];
-      const content = displayContent(record).trim();
-      const excerpt = content && content !== label.trim() ? assistantTextExcerpt(content, question, 1700) : undefined;
-      const files = section === "templates" ? parsePptTemplate(record.title, record.content).files : [];
-      return [
-        ...evidence,
-        ...(excerpt ? [{ label, text: excerpt.text, citation: excerpt.range }] : []),
-        ...assistantPageList("要准备的文件", files, 20),
-      ];
-    },
-  } : undefined, 1);
   const groupedNavigation = availability.supports(44);
   const tabs = groupedNavigation
     ? section === "templates" || section === "methods"

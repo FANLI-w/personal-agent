@@ -7,6 +7,7 @@ import { researchApi } from "./api";
 import { NativeWorkbenchTaskButton } from "./NativeWorkbenchTaskButton";
 import SafeMessageMarkdown from "./SafeMessageMarkdown";
 import { useResearchRead } from "./useResearchRead";
+import { workbenchJobLabel } from "./workbench-job-status";
 import { workbenchTaskPath } from "./workbench-links";
 import "./chat-project-delivery.scss";
 
@@ -30,7 +31,11 @@ export function ChatProjectDelivery({
     (signal) => researchApi("personalWorkTask", { params: { id: taskId }, signal }),
     `project-delivery:${taskId}`,
     true,
-    { poll: false },
+    {
+      poll: (value) =>
+        kind === "receipt" &&
+        (!value || ["pending_device", "running"].includes(value.data.workbenchJob?.status ?? "")),
+    },
   );
   const task = read.data?.data.id === taskId ? read.data.data : undefined;
   const result = task?.result?.messageId === messageId ? task.result : undefined;
@@ -55,6 +60,9 @@ export function ChatProjectDelivery({
   return (
     <article className="chat-project-delivery" aria-label={label}>
       <h3>{task?.title || label}</h3>
+      {kind === "receipt" && task?.workbenchJob && (
+        <p role="status">{workbenchJobLabel(task.workbenchJob)}</p>
+      )}
       {body.trim() && <SafeMessageMarkdown text={body} />}
       {source && !source.withdrawn && (
         <button

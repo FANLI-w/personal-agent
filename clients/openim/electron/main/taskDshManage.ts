@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { readFile, readdir, unlink, open, writeFile, mkdtemp, rm, mkdir, copyFile, rename } from 'node:fs/promises';
+import { readFile, readdir, unlink, open, writeFile, mkdtemp, rm, mkdir, copyFile, rename, realpath, lstat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -14,9 +14,11 @@ import { randomUUID } from "node:crypto";
 import { authority } from "./localFolderManage";
 import { localLibraryPaths, personalLibraryPaths } from "../utils/localLibrary";
 import type { dshAccount } from "./localDshAccount";
+import { isAssistantWorkbenchFormat, renderAssistantWorkbenchOutput, verifyAssistantWorkbenchOutput } from "./assistantWorkbenchOutput";
 import type {
   TaskContext,
   TaskTarget,
+  TaskBinding,
   TaskSource,
   TaskChatContext,
 } from "../../../../integrations/deepseek-harness/desktop/task-workspace";
@@ -26,7 +28,10 @@ type Connection = {
   account: Awaited<ReturnType<typeof dshAccount>>;
   session: Electron.Session;
   origin: string;
+  workbenchReady?: boolean;
 };
+const workId = /^[A-Za-z0-9_-]{1,128}$/;
+const executionInProgress = (phase?: string) => phase === 'claimed' || phase === 'running' || phase === 'uncertain';
 
 /** Fixed business operations only: neither arbitrary URLs nor credentials cross IPC. */
 export function registerTaskDshBridge(
@@ -35,7 +40,9 @@ export function registerTaskDshBridge(
 ) {
   const coordinators = new Map<string, InstanceType<typeof TeamExecution>>();
   const stores = new Map<string, InstanceType<typeof DshTaskWorkspace>>();
+  const startingStores = new Map<string, Promise<{ store: InstanceType<typeof DshTaskWorkspace>; coordinator: InstanceType<typeof TeamExecution> }>>();
   const nativeBindings=new Map<string,{event:Electron.IpcMainInvokeEvent;target:TaskTarget;identity:string;lease:string}>();
+  const assistantBindings = new Map<string, { event: Electron.IpcMainInvokeEvent; target: TaskTarget; identity: string; lease: string; requestId: string }>();
   async function business(
     c: Connection,
     url: string,
@@ -49,6 +56,7 @@ export function registerTaskDshBridge(
       req.setHeader('X-AcceptCat-Originals','chunked-v1');
       req.setHeader('X-AcceptCat-Work-Rules','layers-v1');
       req.setHeader('X-AcceptCat-Task-Files','files-v1');
+      req.setHeader('X-AcceptCat-Workbench-Jobs','jobs-v1');
       if (body !== undefined) {
         req.setHeader("Content-Type", "application/json");
         req.setHeader("X-CSRF-Token", c.account.csrf);
@@ -174,7 +182,10 @@ export function registerTaskDshBridge(
     const key = c.account.identity + ":" + c.account.lease + ":" + c.origin;
     let store = stores.get(key);
     if (!store) {
-      store = new DshTaskWorkspace(
+      let startup = startingStores.get(key);
+      if (!startup) {
+        startup = (async () => {
+        const workspace = new DshTaskWorkspace(
         path.join(app.getPath("userData"), "task-workspaces", c.account.identity),
         async (method, request) => {
           await c.account.valid();
@@ -236,14 +247,28 @@ export function registerTaskDshBridge(
         },
         c.account.valid,
       );
-      // Old account leases can never be reused; retain only the current connection.
-      for(const coordinator of coordinators.values())coordinator.dispose();
-      coordinators.clear();
-      nativeBindings.clear();
-      const coordinator=new TeamExecution(store,(url,body,key)=>business(c,url,body,key),c.account.valid);
-      await coordinator.start();coordinators.set(key,coordinator);
-      stores.clear();
-      stores.set(key, store);
+        const coordinator = new TeamExecution(workspace, (url, body, requestId) => business(c, url, body, requestId), c.account.valid);
+        try {
+          await coordinator.start();
+          await c.account.valid();
+        } catch (error) {
+          coordinator.dispose();
+          throw error;
+        }
+        // Old account leases can never be reused; retain only the current connection.
+        for (const previous of coordinators.values()) previous.dispose();
+        coordinators.clear();
+        nativeBindings.clear();
+        assistantBindings.clear();
+        coordinators.set(key, coordinator);
+        stores.clear();
+        stores.set(key, workspace);
+        return { store: workspace, coordinator };
+        })().finally(() => startingStores.delete(key));
+        startingStores.set(key, startup);
+      }
+      const started = await startup;
+      return { c, store: started.store, context, task, data, coordinator: started.coordinator };
     }
     return { c, store, context, task, data, coordinator:coordinators.get(key)! };
   }
@@ -277,6 +302,7 @@ export function registerTaskDshBridge(
     return {
       metadata: version,
       url: `/api/v1/research-library/files/${selected.id}/content?version=${selected.version}`,
+      preview: detail.preview,
     };
   }
   async function builtinSkills() {
@@ -291,11 +317,11 @@ export function registerTaskDshBridge(
       return {name:e.name,description:String(meta.description),content:meta.instructions,version:digestContext(text)};
     }));
   }
-  async function workInputs(a:Awaited<ReturnType<typeof authorized>>,text='',prepare=false,native=false) {
+  async function workInputs(a:Awaited<ReturnType<typeof authorized>>,text='',prepare=false,native=false,assistant=false) {
     let policy;
     try{policy=WorkContext.parse(await business(a.c,`/api/v1/work-context/${a.context.kind}/${a.context.taskId}`));}
     catch{throw Error('无法读取任务规则与记忆。请检查权限、网络及第二步配套后台；未使用旧缓存继续执行。');}
-    const b=await a.store.load(a.context), prefs=b?.preferences;
+    const b=await a.store.load(a.context), prefs=assistant ? undefined : b?.preferences;
     let memories:any[]=[];
     if((prefs?.personalMemory ?? native) && policy.privateMemoryAllowed){
       const response=await business(a.c,'/api/v1/me/memories?status=all&limit=100');
@@ -305,7 +331,7 @@ export function registerTaskDshBridge(
       const values=(Array.isArray(assistant)?assistant:assistant.items||[]).filter((m:any)=>m.type==='preference').map((m:any)=>({...m,content:m.payload.value,scope:m.payload.appliesTo||'general'}));
       memories=effectivePersonalPreferences(memories,values);
     }
-    const skills=await builtinSkills(), chosen=skills.filter(s=>prefs?.skills.includes(s.name));
+    const skills=assistant ? [] : await builtinSkills(), chosen=skills.filter(s=>prefs?.skills.includes(s.name));
     if((prefs?.skills.length||0)!==chosen.length)throw Error('选定的 Skill 已不可用，请重新选择。');
     const methodFiles=new Map<string,{path:string;text:string}[]>();
     for(const skill of chosen){
@@ -342,21 +368,27 @@ export function registerTaskDshBridge(
     event: Electron.IpcMainInvokeEvent, target: TaskTarget,
     selected: Pick<TaskSource, "kind" | "id" | "version">,
   ) {
-      const a = await authorized(event, target, true),
-        s = await source(a.c, selected, target);
+      const check = () => authorized(event, target, true);
+      return importTaskSource(await check(), selected, check);
+  }
+  async function importTaskSource(a: Awaited<ReturnType<typeof authorized>>,
+    selected: Pick<TaskSource, "kind" | "id" | "version">, check: () => Promise<unknown>, expectedSha?: string) {
+      const target = a.context;
+      const s = await source(a.c, selected, target);
+      if (expectedSha && s.metadata.sha256 !== expectedSha) throw Error("任务资料版本的校验值已变化。");
       await a.coordinator.idle(target);
       if(s.metadata.byteLength>10485760) {
         await requireLargeOriginals(a.c);
         const temporary=path.join(a.store.root,randomUUID()+'.download');
         try {
           await downloadOriginal(a.c,s.url,temporary,s.metadata.byteLength);
-          await source(a.c,selected,target);await authorized(event,target,true);await a.coordinator.idle(target);
+          await source(a.c,selected,target);await check();await a.coordinator.idle(target);
           return await a.store.importOriginal(target,{...selected,sha256:s.metadata.sha256,filename:s.metadata.filename},temporary);
         } finally {await unlink(temporary).catch(()=>{});}
       }
       const bytes = await business(a.c, s.url, undefined, undefined, true);
       await source(a.c, selected, target);
-      await authorized(event, target, true);
+      await check();
       return a.store.importSource(
         target,
         { ...selected, sha256: s.metadata.sha256, filename: s.metadata.filename },
@@ -393,6 +425,10 @@ export function registerTaskDshBridge(
     const a=await authorized(event,target,true);
     try{
       const before=await a.store.status(target);
+      if (before && before.phase !== 'running' && assistantBindings.has(before.binding.sessionId)) {
+        const current = await business(a.c, `/api/v1/work-execution/${target.kind}/${target.taskId}`);
+        if (!executionInProgress(current.execution?.phase)) assistantBindings.delete(before.binding.sessionId);
+      }
       if(before?.phase!=='running'&&!before?.binding.pending&&target.kind==='research'){
         // Task-authorized originals already belong to this task. Restore their
         // exact immutable versions once; no library-wide search or upload.
@@ -434,8 +470,8 @@ export function registerTaskDshBridge(
   });
   ipcMain.handle("task-dsh-open", async (event, target: TaskTarget, pick = false) => {
     const a = await authorized(event, target, true);
-    let directory: string | undefined;
-    if (pick && !(await a.store.load(target))) {
+    let directory = a.task.workbenchJob ? assistantDirectory(a) : undefined;
+    if (pick && !directory && !(await a.store.load(target))) {
       const result = await dialog.showOpenDialog(
         BrowserWindow.fromWebContents(event.sender)!,
         {
@@ -447,13 +483,160 @@ export function registerTaskDshBridge(
       directory = result.filePaths[0];
     }
     await authorized(event, target, true);
-    const binding=await a.store.open(a.context, directory);
+    const binding=await a.store.open(a.context, directory, Boolean(a.task.workbenchJob));
     await selectSession(binding.sessionId);
     return a.store.status(target);
   });
   ipcMain.handle("task-dsh-status", async (event, target: TaskTarget) => {
     const a = await authorized(event, target);
     return a.store.status(target);
+  });
+
+  type Authorized = Awaited<ReturnType<typeof authorized>>;
+  type RunnerScope = { event: Electron.IpcMainInvokeEvent; target: TaskTarget; identity: string; lease: string; requestId: string };
+  function assistantDirectory(a: Authorized) {
+    return path.join(a.store.root, 'assistant-jobs', a.context.taskId);
+  }
+  async function readAssistantGrant(scope: RunnerScope) {
+    const a = await authorized(scope.event, scope.target, false, true);
+    if (a.c.account.identity !== scope.identity || a.c.account.lease !== scope.lease) throw Error('工作台账号已变化。');
+    const job = a.task.workbenchJob;
+    if (a.task.id !== scope.target.taskId || !a.task.fileDeliverySupported ||
+      job?.requestId !== scope.requestId || !['pending_device', 'running'].includes(job.status) ||
+      !isAssistantWorkbenchFormat(job.format) || typeof job.instructions !== 'string' || !job.instructions.trim() ||
+      typeof job.acceptanceCriteria !== 'string') throw Error('当前任务没有有效的助理工作授权。');
+    const sources: { id: string; version: number; sha256: string }[] = job.sourceFiles ?? [];
+    if (!Array.isArray(sources) || sources.length > 5 || sources.some(item => !item || typeof item.id !== 'string' ||
+      !workId.test(item.id) || !Number.isSafeInteger(item.version) || item.version < 1 || !/^[a-f0-9]{64}$/.test(item.sha256)))
+      throw Error('助理任务的资料范围无效。');
+    return { ...a, job, sources, format: job.format };
+  }
+  async function verifyAssistantDirectory(a: Authorized, binding: TaskBinding) {
+    const root = await realpath(a.store.root);
+    const canonical = await realpath(binding.directory);
+    if (path.relative(root, canonical) !== path.join('assistant-jobs', a.context.taskId))
+      throw Error('助理任务需要使用本账号为此任务建立的工作目录。可在任务工作台手动处理。');
+  }
+  async function currentAssistantSession(sessionId: string) {
+    const scope = assistantBindings.get(sessionId);
+    if (!scope) throw Error('助理任务会话已变化。');
+    const a = await readAssistantGrant(scope);
+    const binding = await a.store.load(scope.target);
+    if (!binding || binding.sessionId !== sessionId || !a.c.workbenchReady) throw Error('助理任务会话已变化。');
+    await verifyAssistantDirectory(a, binding);
+    await a.store.verifyAssistantPermissions(binding);
+    return { a, binding, scope };
+  }
+  function outputName(requestId: string, format: string) {
+    return `workbench-${requestId}.${format}`;
+  }
+  const jobFlights = new Set<string>();
+  async function runAssistantWorkbenchJob(scope: RunnerScope) {
+    const a = await readAssistantGrant(scope);
+    const executionUrl = `/api/v1/work-execution/personal/${scope.target.taskId}`;
+    const latest = await business(a.c, executionUrl);
+    const execution = latest?.execution;
+    // Only the installation that claimed this generation may resume or return its output.
+    const previous = await a.store.load(a.context);
+    if (execution?.requestId === scope.requestId && (!previous || execution.deviceId !== previous.deviceId ||
+      execution.actorId !== a.c.account.metadata.memberId)) return false;
+    if (execution?.requestId !== scope.requestId && executionInProgress(execution?.phase)) return false;
+    if (execution?.requestId === scope.requestId && ['failed', 'stopped'].includes(execution.phase)) return false;
+
+    const name = outputName(scope.requestId, a.format);
+    const binding = await a.store.open(a.context, assistantDirectory(a), true);
+    await verifyAssistantDirectory(a, binding);
+    if (execution?.requestId === scope.requestId && execution.phase === 'finished') {
+      const state = await a.store.status(a.context);
+      const input = state?.events.find(event => event.type === 'user/message' && event.data.source?.rpcId === scope.requestId);
+      const ended = state?.events.filter(event => event.type === 'turn/end').at(-1);
+      if (!input || !ended || ended.seq <= input.seq || ended.data.reason?.kind !== 'completed' || state?.phase !== 'finished' ||
+        (binding.lastRequestId !== scope.requestId && binding.pending?.requestId !== scope.requestId) ||
+        state.events.some(event => event.type === 'user/message' && event.seq > input.seq && event.data.source?.rpcId !== scope.requestId)) return false;
+      assistantBindings.delete(binding.sessionId);
+      let digest: string | undefined;
+      let failure = 'invalid_output';
+      try {
+        const file = await a.store.filePath(binding, name);
+        const receipt = binding.assistantOutput;
+        if (receipt?.requestId === scope.requestId && receipt.name === name)
+          digest = await verifyAssistantWorkbenchOutput(file, a.format, receipt.sha256);
+      }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') failure = 'missing_output'; else throw error; }
+      if (!digest) {
+        await readAssistantGrant(scope);
+        await business(a.c, `/api/v1/work/tasks/${scope.target.taskId}/workbench-job/blocked`, {
+          workbenchRequestId: scope.requestId, reason: failure,
+        }, `${scope.requestId}-blocked`);
+        return true;
+      }
+      const summary = `工作台已生成并交回 ${a.format.toUpperCase()} 成果，等待你核对。`;
+      await submitSelected(scope.event, scope.target, summary, [name], digest, scope);
+      return true;
+    }
+    if (!a.c.workbenchReady) throw Error('本机工作台的助理执行工具尚未就绪，请重新连接。');
+    const check = () => readAssistantGrant(scope);
+    await a.store.verifyAssistantPermissions(binding);
+    if (binding.lastRequestId === scope.requestId) {
+      if (execution?.requestId === scope.requestId && executionInProgress(execution.phase)) assistantBindings.set(binding.sessionId, scope);
+      return true;
+    }
+    if (!binding.pending) {
+      const output = await a.store.filePath(binding, name, true);
+      if (await lstat(output).then(() => true, (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return false;
+      })) throw Error('本轮成果路径已有文件，请打开工作台核对。');
+      for (const item of a.sources) {
+        if (binding.sources.some(source => source.kind === 'library' && source.id === item.id &&
+          source.version === item.version && source.sha256 === item.sha256)) continue;
+        await importTaskSource(a, { kind: 'library', id: item.id, version: item.version }, check, item.sha256);
+      }
+    }
+    const inputs = await workInputs(a, a.job.instructions, false, false, true);
+    inputs.inputs.fingerprint = digestContext({ base: inputs.inputs.fingerprint, requestId: scope.requestId, sources: a.sources });
+    const latestGrant = await check();
+    if (latestGrant.context.version !== a.context.version) return false;
+    const text = [
+      `请完成实际可打开的 ${a.format.toUpperCase()} 成果。先用 acceptcat_workbench_sources 读取已授权资料，再调用 acceptcat_workbench_write 保存 ${name}。
+生成 XLSX 时传 rows 表格，其余格式传 sections，其中 PPTX 每节为一张幻灯片。`,
+      '只用已带入的任务资料和下方要求。请勿读取任务目录以外的用户文件、联网、联系其他人员、扩大权限或覆盖已有文件。',
+      '交回前检查文件能正常打开、内容满足验收要求。若受限或无法生成，请如实说明，不要用其他格式冒充。',
+      `已授权的工作：\n${a.job.instructions}`,
+      `验收要求：\n${a.job.acceptanceCriteria}`,
+    ].join('\n\n');
+    await a.coordinator.prompt(a.context, text, scope.requestId, inputs.inputs, async current => {
+      const verified = await check();
+      if (!verified.c.workbenchReady || verified.context.version !== a.context.version) throw Error('任务已变化，请重新连接工作台。');
+      await verifyAssistantDirectory(a, current);
+      await a.store.verifyAssistantPermissions(current);
+      assistantBindings.set(current.sessionId, scope);
+    });
+    return true;
+  }
+
+  ipcMain.handle('local-dsh-run-pending-assistant-workbench-jobs', async (event, expectedMemberId: unknown) => {
+    authority(event);
+    if (typeof expectedMemberId !== 'string' || !workId.test(expectedMemberId)) return;
+    const c = await connect(event);
+    if (c.account.metadata.memberId !== expectedMemberId) return;
+    const key = `${c.account.identity}:${c.account.lease}`;
+    if (jobFlights.has(key)) return;
+    jobFlights.add(key);
+    try {
+      const jobs = await business(c, '/api/v1/me/workbench-jobs');
+      if (!Array.isArray(jobs)) return;
+      for (const job of jobs.slice(0, 20)) {
+        if (!job || typeof job.taskId !== 'string' || !workId.test(job.taskId) ||
+          typeof job.requestId !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(job.requestId)) continue;
+        const target = { kind: 'personal' as const, taskId: job.taskId };
+        const scope = { event, target, identity: c.account.identity, lease: c.account.lease, requestId: job.requestId };
+        if (await runAssistantWorkbenchJob(scope)) return;
+      }
+    } catch (error) {
+      if ((error as { status?: number }).status !== 404) throw error;
+      // Older business servers have no jobs endpoint.
+    } finally { jobFlights.delete(key); }
   });
   ipcMain.handle("task-dsh-import-team-papers", async (
     event, target: TaskTarget, selections: (TeamLibraryPathSelection & { repository: string })[], memberId: string,
@@ -467,9 +650,10 @@ export function registerTaskDshBridge(
       const view = params.get("view");
       const matchingTask = selected === target.taskId && (params.get("taskKind") || "personal") === target.kind;
       const taskList = [null, "tasks"].includes(view) || (view === "team" && target.kind === "research");
+      if (route === "/library" && !params.has("panel") && params.get("scope") !== "mine") return;
       if (route === "/workbench" && taskList && !params.has("plan") && !params.has("planning") && (!selected || matchingTask)) return;
       if (route === "/dsh" && matchingTask) return;
-      throw Error("请在对应任务页加入论文。");
+      throw Error("请在团队资料或对应任务页加入论文。");
     };
     taskKey(target);
     routeAllowsTarget();
@@ -626,6 +810,9 @@ export function registerTaskDshBridge(
     async (event, target: TaskTarget, text: string, requestId: string) => {
       const a = await authorized(event, target, true),
         b = await a.store.load(target);
+      const job = a.task.workbenchJob;
+      if (job && (job.requestId === requestId || ['pending_device', 'running'].includes(job.status)))
+        throw Error('个人助理委托由工作台领取，请在任务中查看进度。');
       for (const s of b?.sources || []) await source(a.c, s, target);
       const work=await workInputs(a,text,true);
       await authorized(event,target,true);
@@ -738,11 +925,13 @@ export function registerTaskDshBridge(
     };
   });
   const deliveryFlights = new Set<string>();
-  async function submitSelected(event: Electron.IpcMainInvokeEvent, target: TaskTarget, summary: string, names: string[], expectedDigest?: string) {
+  async function submitSelected(event: Electron.IpcMainInvokeEvent, target: TaskTarget, summary: string, names: string[],
+    expectedDigest?: string, assistantScope?: RunnerScope) {
     if (expectedDigest !== undefined && (typeof expectedDigest !== "string" ||
         !/^[a-f0-9]{64}$/.test(expectedDigest) || !Array.isArray(names) || names.length !== 1))
       throw Error("待交文稿版本无效，请刷新后重新提交。");
-    const a = await authorized(event, target);
+    const authorizeSubmission = () => assistantScope ? readAssistantGrant(assistantScope) : authorized(event, target);
+    const a = await authorizeSubmission();
     const b = target.kind === "personal" && a.task.allowedActions.includes("submit")
       ? await a.store.prepareDelivery(a.context) : await a.store.load(target);
     const replay = b?.delivery && b.delivery.summary === summary && JSON.stringify(b.delivery.names) === JSON.stringify(names)
@@ -788,16 +977,16 @@ export function registerTaskDshBridge(
         scope: "task_scoped", expectedCollectionVersion: collection.version, names,
       };
       const checkCollection = async () => {
-        await authorized(event, target);
+        await authorizeSubmission();
         const latest = await readCollection();
         if (!latest.owned || latest.scope !== "task_scoped" || (latest.taskIds.length !== 1 || latest.taskIds[0] !== target.taskId)) throw Error("交付文件的任务访问范围已变化，请核对后重试。");
       };
       await a.store.archive(target, selection, checkCollection,
         async (url, body, key) => { if (url.endsWith("/uploads")) await requireLargeOriginals(a.c); return business(a.c, url, body, key); }, Boolean(same && current?.versionConflict), selectedHashes);
     }
-    const latest = await authorized(event, target);
+    const latest = await authorizeSubmission();
     return await latest.store.deliver(latest.context, summary, names,
-      (url, body, key) => business(latest.c, url, body, key), latest.task.allowedActions.includes("submit"));
+      (url, body, key) => business(latest.c, url, body, key), latest.task.allowedActions.includes("submit"), assistantScope?.requestId);
     } finally { deliveryFlights.delete(flightKey); }
   }
   ipcMain.handle("task-dsh-stage-delivery", async (event, target: TaskTarget, paths?: string[]) => {
@@ -816,7 +1005,8 @@ export function registerTaskDshBridge(
     await authorized(event, target, true);
     return a.store.stageDelivery(a.context, selected);
   });
-  ipcMain.handle("task-dsh-submit", submitSelected);
+  ipcMain.handle("task-dsh-submit", (event, target, summary, names, expectedDigest) =>
+    submitSelected(event, target, summary, names, expectedDigest));
   ipcMain.handle("task-dsh-download-delivery", async (event, target: TaskTarget, locator: string) => {
     const a = await authorized(event, target);
     const match = typeof locator === "string" && /^research-library:([A-Za-z0-9_-]+):v([1-9][0-9]*):([a-f0-9]{64})$/.exec(locator);
@@ -846,6 +1036,10 @@ export function registerTaskDshBridge(
   });
   return {
     taskContext:async(sessionId:string)=>{
+      if (sessionId.startsWith('acceptcat-job-')) {
+        const { a } = await currentAssistantSession(sessionId);
+        return { content: '', workbenchFormat: a.format };
+      }
       const entry=nativeBindings.get(sessionId);if(!entry)return {content:''};
       const a=await authorized(entry.event,entry.target,true,true);
       if(a.c.account.identity!==entry.identity||a.c.account.lease!==entry.lease)throw Error('工作台账号已变化。');
@@ -857,6 +1051,7 @@ export function registerTaskDshBridge(
       }catch(error){await a.store.invalidateContext(entry.target).catch(()=>{});throw error;}
     },
     taskFeedback:async(value:{sessionId:string;seq:number;messageId:string;text:string})=>{
+      if (value.sessionId.startsWith('acceptcat-job-')) return {saved:false};
       const entry=nativeBindings.get(value.sessionId);if(!entry)return {saved:false};
       const a=await authorized(entry.event,entry.target,true,true);
       if(a.c.account.identity!==entry.identity||a.c.account.lease!==entry.lease)throw Error('工作台账号已变化。');
@@ -866,6 +1061,34 @@ export function registerTaskDshBridge(
       await a.store.verifyNativeFeedback(entry.target,value);
       await business(a.c,'/api/v1/me/memories',input,digestContext({sessionId:value.sessionId,messageId:value.messageId,text:value.text}));
       return {saved:true};
+    },
+    taskSources: async (sessionId: string) => {
+      const { a, scope } = await currentAssistantSession(sessionId);
+      const files = [];
+      for (const item of a.sources.slice(0, 5)) {
+        const verified = await source(a.c, { kind: 'library', id: item.id, version: item.version }, scope.target);
+        if (verified.metadata.sha256 !== item.sha256) throw Error('任务资料版本的校验值已变化。');
+        const info = { id: item.id, version: item.version, filename: verified.metadata.filename };
+        const excerpts = ('preview' in verified && Array.isArray(verified.preview) ? verified.preview : []).flatMap(excerpt =>
+          excerpt.citation?.sourceId === item.id && excerpt.citation.version === item.version && excerpt.citation.sha256 === item.sha256 &&
+          typeof excerpt.text === 'string' ? [{ pageNumber: excerpt.citation.pageNumber, text: excerpt.text.slice(0, 1000) }] : []).slice(0, 3);
+        files.push(excerpts.length ? { ...info, excerpts } : { ...info, excerpts: [], note: '原件已保留，当前没有可读取的提取文本。' });
+      }
+      await currentAssistantSession(sessionId);
+      return { files };
+    },
+    taskOutput: async (sessionId: string, document: unknown) => {
+      const { a, scope } = await currentAssistantSession(sessionId);
+      const home = path.join(app.getPath('userData'), 'local-dsh', 'accounts', a.c.account.identity);
+      const bytes = await renderAssistantWorkbenchOutput(a.format, document, home);
+      if (!bytes.length || bytes.length > 32 * 1024 * 1024) throw Error('成果文件超过本次任务的大小限制。');
+      const name = outputName(scope.requestId, a.format);
+      await a.store.recordAssistantOutput(scope.target, sessionId, scope.requestId, name, bytes, async current => {
+        const authorized = await currentAssistantSession(sessionId);
+        if (authorized.a.format !== a.format) throw Error('成果格式已变化。');
+        await verifyAssistantDirectory(a, current);
+      });
+      return { filename: name };
     },
   };
 }

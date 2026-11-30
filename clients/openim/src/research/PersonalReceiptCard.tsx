@@ -9,6 +9,7 @@ import { PersonalAssistantPanel } from "./PersonalAssistantPanel";
 import { personalDueLabel } from "./personal-time";
 import { CreatedAgentChatButton } from "./CreatedAgentChatButton";
 import { AssistantWorkTaskButton } from "./AssistantWorkTaskButton";
+import { workbenchJobLabel } from "./workbench-job-status";
 import { workbenchTaskPath } from "./workbench-links";
 import { NativeWorkbenchTaskButton } from "./NativeWorkbenchTaskButton";
 
@@ -35,7 +36,7 @@ export function WorkTaskReceipt({ taskId, poll = true }: { taskId: string; poll?
   const status = task && ({ proposed: "待你确认安排", ready: "等待成员参与", running: "正在处理", blocked: "需要处理的问题", awaiting_review: "结果已准备，待你确认", completed: "已验收完成", cancelled: "已结束" }[task.status]);
   return <div className="space-y-2 rounded-md border border-gray-200 bg-gray-50 p-3 text-sm">
     <strong>{task?.title || "协作任务安排"}</strong>
-    <p className="text-xs text-gray-500">{read.error || status || "正在读取任务安排…"}</p>
+    <p className="text-xs text-gray-500">{read.error || (task?.workbenchJob ? workbenchJobLabel(task.workbenchJob) : status) || "正在读取任务安排…"}</p>
     {task?.status === "proposed" && <p className="text-xs text-gray-500">查看目标和成员，确认后建立协作群。受邀成员自行决定是否参与。</p>}
     <Button size="small" onClick={() => navigate(workbenchTaskPath(taskId))}>查看任务安排</Button>
     {task && !task.summaryOnly && <NativeWorkbenchTaskButton target={{ taskId, kind: "personal" }} />}

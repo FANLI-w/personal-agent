@@ -23,7 +23,6 @@ import { readCombinedDirectoryPage, sortDirectoryContacts, type DirectoryCursor 
 import { useContactStars } from "./useContactStars";
 import { usePersonalOperation } from "./usePersonalOperation";
 import { WorkspaceContactCard } from "./WorkspaceContactCard";
-import { assistantPageList, useReportAssistantPageContext } from "./assistant-page-context";
 import { pendingFriendRequestColor, pendingFriendRequestLabel, usePendingContactRequests } from "./contact-requests";
 import "./workspace.scss";
 import "./contact-directory.scss";
@@ -112,11 +111,6 @@ export function ResearchContacts() {
     setSelected(id); profile.current?.openOverlay();
   };
   const filtered = sortDirectoryContacts(data?.data || [], stars.ids);
-  useReportAssistantPageContext({
-    kind: "contact",
-    label: library ? "通讯录 · 技能库" : "通讯录",
-    read: library ? undefined : async () => assistantPageList("当前联系人", filtered.map(contact => contact.displayName)),
-  });
   const openSkills = (skillId?: string, agentId?: string) => {
     setAdding(false);
     const next = new URLSearchParams({ kind: "agents", panel: "skills" });

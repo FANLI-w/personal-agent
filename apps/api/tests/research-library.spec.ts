@@ -196,12 +196,40 @@ describe('research library actual HTTP, SQLite and original storage',{timeout:30
     }
     expect(JSON.parse(pageInput.prompt).requestedAgent).toEqual(JSON.parse(directInput.prompt).requestedAgent)
     expect(JSON.parse(pageInput.prompt).messages.flat()).toContain(directReply)
-    expect(JSON.parse(pageInput.prompt)).not.toHaveProperty('projectEntrySources')
+    expect(JSON.parse(pageInput.prompt).projectEntrySources.currentMessageIds).toEqual([fromPage.message.id])
+    expect(s.db.prepare('SELECT 1 FROM assistant_projects').get()).toBeUndefined()
     for (const turnId of [direct.turn.id, fromPage.turn.id]) {
       expect(await s.ok('chatTurn', null, { id: turnId })).toMatchObject({
         status: 'succeeded', conversationId: id, agentContactId: assistantId, allowedActions: [],
       })
     }
+  })
+
+  it('fences a running page project when the selected library file is withdrawn', async () => {
+    const s = await setup(), own = await s.ok('personalConversation', {})
+    await s.ok('createPersonalModel', { name: 'Synthetic revocation model', provider: 'deepseek', model: 'deepseek-flash', enabled: true, apiKey: 'synthetic-revocation-key' })
+    const collection = await s.create(), file = await s.upload(collection.id)
+    const text = '这份资料的核对交给你持续推进，结果整理好给我。'
+    const pageContext = { label: '资料', reference: { kind: 'research_file', id: file.id, version: file.version }, evidence: [{ label: '临时摘录', text: 'ONE_TURN_ONLY_REVOKED_TEXT' }] }
+    const sent = await s.ok('agentChatMessage', { text, pageContext }, { id: own.conversation.id })
+    let onStart!: () => void, finish!: (result: Awaited<ReturnType<ModelCall>>) => void
+    const started = new Promise<void>(resolve => { onStart = resolve })
+    const result = new Promise<Awaited<ReturnType<ModelCall>>>(resolve => { finish = resolve })
+    const work = new ChatWorker(s.db, s.config, async input => {
+      expect(input.prompt).toContain('ONE_TURN_ONLY_REVOKED_TEXT')
+      onStart()
+      return result
+    }).tick()
+    await started
+    await s.ok('withdrawResearchFile', { expectedVersion: file.version }, { id: file.id })
+    finish({ text: JSON.stringify({ kind: 'project', project: {
+      title: '核对资料', goal: '整理核对结论', authorizationEvidence: text, timeZone: 'Asia/Shanghai', dueAt: null,
+      commitments: [{ title: '整理核对结论', contactId: null, kind: 'agent', instructions: '明确待核对事项', acceptanceCriteria: '列明事实与缺口', dueAt: null }],
+    } }), failure: null, inputTokens: 100, outputTokens: 100, elapsedMs: 10 })
+    expect(await work).toBe(true)
+    expect(await s.ok('chatTurn', null, { id: sent.turn.id })).toMatchObject({ status: 'cancelled', failure: 'AUTHORITY_CHANGED', outputMessageId: null })
+    expect(s.db.prepare('SELECT 1 FROM assistant_projects').get()).toBeUndefined()
+    expect(String(s.db.prepare('SELECT request_json FROM chat_turns WHERE id=?').get(sent.turn.id)!.request_json)).not.toContain('ONE_TURN_ONLY_REVOKED_TEXT')
   })
 
   it('keeps private collections and originals invisible before search/page and across accounts, restart and idempotent replay',async()=>{

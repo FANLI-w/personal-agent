@@ -12,7 +12,6 @@ import {
 } from "./workbench-links";
 import { researchApi } from "./api";
 import { useResearchStore } from "./store";
-import { assistantPageList, useReportAssistantPageContext } from "./assistant-page-context";
 import { selectedTeamEntryIds } from "./team-material-selection";
 import {
   clearNativeWorkbenchHandoff,
@@ -27,7 +26,6 @@ import {
   workbenchInstructionKey,
 } from "./local-dsh-context";
 import type { LocalDshSnapshot } from "@/types/localDsh";
-import { workbenchPanelLabels, type WorkbenchPanelSnapshot } from "../../../../integrations/deepseek-harness/desktop/workbench-panel";
 import type {
   DshTaskState,
   TaskTarget,
@@ -116,7 +114,6 @@ export function LocalDshPage() {
     labId = actor?.member.labId;
   const seat = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<LocalDshSnapshot>();
-  const [panelUpdate, setPanelUpdate] = useState<WorkbenchPanelSnapshot>();
   const [workspace, setWorkspace] = useState<DshTaskState>();
   const [briefRecord, setBrief] = useState<TaskBrief & { scope: string }>();
   const [error, setError] = useState("");
@@ -148,7 +145,6 @@ export function LocalDshPage() {
     task.valid && task.id
       ? { taskId: task.id, kind: task.kind as TaskTarget["kind"] }
       : undefined;
-  const contextKind = target?.kind === "personal" ? "personal_task" : "research_task";
   const materialIds = selectedTeamEntryIds(params),
     materialId = materialIds.join(",");
   const materialRevision = params.get("teamRevision"),
@@ -441,20 +437,6 @@ export function LocalDshPage() {
     (selectedView === "files" || selectedView !== "assistant" && params.get("mode") !== "assistant" &&
       !instruction && (!brief?.revision || !brief.canWork) && connected.phase !== "running" &&
       (connected.files.length > 0 || !brief?.canWork));
-  useEffect(() => bridge?.onWorkbenchPanel?.(panel => {
-    setPanelUpdate(previous => !previous || panel.revision > previous.revision ? panel : previous);
-  }), [bridge]);
-  const reportedPanel = (panelUpdate?.revision ?? -1) > (state?.workbenchPanel?.revision ?? -1)
-    ? panelUpdate : state?.workbenchPanel;
-  const panelId = state?.pageReady && reportedPanel?.accountId === memberId && (!target || connected)
-    ? reportedPanel?.panelId : undefined;
-  useReportAssistantPageContext({
-    kind: "workbench",
-    label: fileView ? "科研工作台 · 任务文件" : panelId ? `科研工作台 · ${workbenchPanelLabels[panelId]}` : "科研工作台",
-    selection: target && brief ? { kind: contextKind, id: target.taskId, label: brief.title, version: brief.version } : undefined,
-    reference: target && brief ? { kind: contextKind, id: target.taskId, version: brief.version } : undefined,
-    read: fileView && connected ? async () => assistantPageList("当前任务文件", connected.files.map(file => file.name.split(/[\\/]/).at(-1)!)) : undefined,
-  });
   useEffect(() => {
     if (fileView && !selectedView) setView({ scope: viewScope, mode: "files" });
   }, [fileView, selectedView, viewScope]);

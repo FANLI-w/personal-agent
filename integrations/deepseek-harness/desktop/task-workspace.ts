@@ -37,6 +37,8 @@ export type TaskSource = {
 export type TaskBinding = TaskTarget & {
   submissionOnly?: boolean;
   sessionId: string;
+  assistantManaged?: boolean;
+  assistantOutput?: { requestId: string; name: string; sha256: string };
   sessionTitle?: string;
   sessionHistory?: {sessionId:string;title:string;at:string}[];
   contextFingerprint?: string;
@@ -213,7 +215,7 @@ export class DshTaskWorkspace {
       if (this.queues.get(key) === next) this.queues.delete(key);
     }
   }
-  async open(context: TaskContext, selectedDirectory?: string) {
+  async open(context: TaskContext, selectedDirectory?: string, assistantManaged = false) {
     return this.exclusive(context, async () => {
       let b = await this.load(context);
       if (!b) {
@@ -223,7 +225,8 @@ export class DshTaskWorkspace {
         b = {
           kind: context.kind,
           taskId: context.taskId,
-          sessionId: "acceptcat-" + randomUUID(),
+          sessionId: (assistantManaged ? "acceptcat-job-" : "acceptcat-") + randomUUID(),
+          ...(assistantManaged ? { assistantManaged } : {}),
           sessionTitle: `${context.title.slice(
             0,
             150
@@ -269,7 +272,7 @@ export class DshTaskWorkspace {
     if(b.pending || state?.phase==='running')throw Error('请先结束本轮并核对未确认请求，再切换会话。');
     if((b.sessionHistory?.length||0)>=50)throw Error('本任务已保留 50 个历史会话，请归档任务后继续。');
     b.sessionHistory=[...(b.sessionHistory||[]),{sessionId:b.sessionId,title:b.sessionTitle||context.title,at:new Date().toISOString()}];
-    b.sessionId='acceptcat-'+randomUUID();
+    b.sessionId=(b.assistantManaged?'acceptcat-job-':'acceptcat-')+randomUUID();
     b.sessionTitle=`${context.title.slice(0,120)} · ${context.taskId.slice(0,8)} · ${b.sessionHistory.length+1}`;
     delete b.lastRequestId;
     await this.save(b);
@@ -406,7 +409,38 @@ export class DshTaskWorkspace {
     if (!b) throw Error("请先打开任务。");
     await this.rpc("session/cancel", { sessionId: b.sessionId });
   }
-  async prompt(context: TaskContext, text: string, requestId: string, inputs?: WorkInputs) {
+  async verifyAssistantPermissions(binding: TaskBinding) {
+    const projection = await this.rpc("session/projections", { sessionId: binding.sessionId });
+    if (!binding.assistantManaged || !binding.sessionId.startsWith('acceptcat-job-') ||
+        projection?.kind !== "sequenced" || projection.values?.permissions?.currentValue !== "workspace-write")
+      throw Error("助理任务要求 DSH 使用工作目录写入权限，请检查此任务的权限模式。");
+  }
+  async recordAssistantOutput(target: TaskTarget, sessionId: string, requestId: string, name: string, bytes: Buffer,
+    reauthorize: (binding: TaskBinding) => Promise<void>) {
+    return this.exclusive(target, async () => {
+      const b = await this.load(target);
+      if (!b || b.sessionId !== sessionId || !b.assistantManaged ||
+        (b.lastRequestId !== requestId && b.pending?.requestId !== requestId)) throw Error('工作台执行会话已变化。');
+      await reauthorize(b);
+      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      if (b.assistantOutput?.requestId === requestId) {
+        if (b.assistantOutput.sha256 === sha256) return;
+        throw Error('本轮成果已保存。');
+      }
+      const destination = await this.filePath(b, name, true);
+      await this.valid();
+      await writeFile(destination, bytes, { flag: 'wx', mode: 0o600 });
+      try {
+        b.assistantOutput = { requestId, name, sha256 };
+        await this.save(b, () => reauthorize(b));
+      } catch (error) {
+        await unlink(destination).catch(() => {});
+        throw error;
+      }
+    });
+  }
+  async prompt(context: TaskContext, text: string, requestId: string, inputs?: WorkInputs,
+    beforeDispatch?: (binding: TaskBinding) => Promise<void>) {
     if (
       typeof text !== "string" ||
       !text.trim() ||
@@ -429,11 +463,15 @@ export class DshTaskWorkspace {
         b.contextFingerprint=inputs.fingerprint;
       }
       await this.ensureSession(b,context);
-      const materialGuide = '本机工作文件夹是主要材料来源。先列出目录并按需读取用户指定文件；资料清单和记忆不是文件正文。共享资料是选定版本的本地副本，保留出处；生成成果留在本机，由用户选择提交或归档，不自行上传或声明已验收。';
-      const packed=inputs?packWorkContext(text,inputs,{id:context.taskId,version:context.version,kind:'task',title:context.title,content:context.goal+'\n'+materialGuide},b.handoffs?.at(-1),[
+      const materialGuide = beforeDispatch
+        ? '本轮只使用助理工作台资料工具返回的获准片段。使用指定成果工具写入一份文件，交付与验收以实际任务记录为准。'
+        : '本机工作文件夹是主要材料来源。先列出目录并按需读取用户指定文件；资料清单和记忆不是文件正文。共享资料是选定版本的本地副本，保留出处；生成成果留在本机，由用户选择提交或归档，不自行上传或声明已验收。';
+      const workspaceSources = beforeDispatch ? [] : [
         ...b.sources.map(s=>({id:s.id,version:s.version,kind:'source' as const,title:s.filename,content:JSON.stringify(s)})),
         ...(b.localMaterials||[]).map(s=>({id:s.sha256,version:1,kind:'source' as const,title:s.filename,content:JSON.stringify({...s,origin:'local',note:'仅本机素材，sha256为选入时校验；读取当前内容后再作结论。'})})),
-      ]):undefined;
+      ];
+      const packed=inputs?packWorkContext(text,inputs,{id:context.taskId,version:context.version,kind:'task',title:context.title,content:context.goal+'\n'+materialGuide},
+        beforeDispatch ? undefined : b.handoffs?.at(-1), workspaceSources):undefined;
       const legacyMessage = `任务：${context.title}\n任务 ID：${
         context.taskId
       }（版本 ${context.version}）\n目标：${
@@ -447,6 +485,7 @@ export class DshTaskWorkspace {
         await this.save(b);
       }
       await this.valid();
+      if (beforeDispatch) await beforeDispatch(b);
       await this.rpc("session/prompt", {
         sessionId: b.sessionId,
         requestId,
@@ -864,7 +903,8 @@ export class DshTaskWorkspace {
     summary: string,
     names: string[],
     post: (url: string, body: unknown, key: string) => Promise<any>,
-    maySubmit: boolean
+    maySubmit: boolean,
+    workbenchRequestId?: string,
   ) {
     if (
       typeof summary !== "string" ||
@@ -893,6 +933,8 @@ export class DshTaskWorkspace {
         delivery = JSON.parse(await readFile(receipt, "utf8"));
         if (delivery.id !== b.delivery.id)
           throw Error("成果记录不一致，请保留记录并核对。");
+        if (workbenchRequestId && delivery.workbenchRequestId !== workbenchRequestId)
+          throw Error("待提交回执不属于本轮助理任务，请先核对原回执。");
         if (delivery.done) {
           b.delivery.status = "submitted";
           await this.save(b);
@@ -925,6 +967,7 @@ export class DshTaskWorkspace {
         }
         delivery = {
           id: randomUUID(),
+          ...(workbenchRequestId ? { workbenchRequestId } : {}),
           summary,
           names,
           files,
@@ -976,7 +1019,8 @@ export class DshTaskWorkspace {
           context.kind === "personal"
             ? await post(
                 `/api/v1/work/tasks/${context.taskId}/result`,
-                { expectedVersion: delivery.version, text: delivery.summary, ...(delivery.names.length ? { sources: (delivery.personalSources || []) } : {}) },
+                { expectedVersion: delivery.version, text: delivery.summary, ...(delivery.names.length ? { sources: (delivery.personalSources || []) } : {}),
+                  ...(delivery.workbenchRequestId ? { workbenchRequestId: delivery.workbenchRequestId } : {}) },
                 delivery.id
               )
             : await post(

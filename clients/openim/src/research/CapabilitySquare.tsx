@@ -8,7 +8,6 @@ import OIMAvatar from "@/components/OIMAvatar";
 import { researchApi } from "./api";
 import { squareEnabled } from "./square-feature";
 import { useResearchRead } from "./useResearchRead";
-import { useReportAssistantPageContext } from "./assistant-page-context";
 import { useResearchStore } from "./store";
 import { usePersonalOperation } from "./usePersonalOperation";
 import { WorkspaceContactCard } from "./WorkspaceContactCard";
@@ -159,10 +158,6 @@ function CapabilityBrowser({
     `square-selected-contact:${selectedContact}`,
     !!selectedContact && supported,
   );
-  useReportAssistantPageContext({
-    kind: "community",
-    label: view === "mine" ? "我的 Agent" : view === "lab" ? "课题组能力" : "科研社区",
-  }, 1);
   const profile = useRef<OverlayVisibleHandle>(null);
   const [publishing, setPublishing] = useState(false),
     [contactId, setContactId] = useState(""),

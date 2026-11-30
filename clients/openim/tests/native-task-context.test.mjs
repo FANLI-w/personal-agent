@@ -39,6 +39,40 @@ const task = {
   version: 2,
 };
 
+test('the native task plugin denies arbitrary tools in managed jobs and only exposes the scoped writer and sources', async () => {
+  const events = new Map(), registered = new Map(), requests = [], cleanup = [], masks = [];
+  let guard;
+  const ctx = {
+    tools: {
+      guard: callback => { guard = callback; return () => {}; },
+      register: definition => { registered.set(definition.name, definition); return () => {}; },
+    },
+    systemPrompt: { context: () => () => {} },
+    inject: (_services, apply) => apply(ctx),
+    effect: apply => cleanup.push(apply()),
+    on: (name, callback) => events.set(name, callback),
+  };
+  const fetch = async (url, request) => {
+    requests.push({ url, body: JSON.parse(request.body) });
+    return { ok: true, json: async () => url.endsWith('task-context') ? { workbenchFormat: 'docx' } : {} };
+  };
+  const code = nativeTaskContextPlugin.replace(/export (const|function)/g, '$1');
+  vm.runInNewContext(code + "\napply(ctx,{baseURL:'http://test'});", { ctx, fetch, process, AbortSignal, setTimeout, clearTimeout });
+  const agent = { session: { id: 'acceptcat-job-fixture' }, ctx: { tools: { restrict: mask => masks.push(mask) } } };
+  try {
+    assert.ok(guard({ agent, name: 'acceptcat_workbench_write' }));
+    await events.get('agent/pre-step')({ agent }, async () => {});
+    assert.deepEqual(Array.from(masks[0].allow), ['acceptcat_workbench_sources', 'acceptcat_workbench_write']);
+    for (const name of ['bash', 'pwsh', 'read', 'write', 'fetch', 'run_code', 'research_artifact_read', 'spawn_agent'])
+      assert.ok(guard({ agent, name }));
+    assert.equal(guard({ agent, name: 'acceptcat_workbench_write' }), undefined);
+    assert.ok(guard({ agent: { session: { id: 'manual-session' } }, name: 'acceptcat_workbench_write' }));
+    const signal = new AbortController().signal;
+    await registered.get('acceptcat_workbench_write').execute({ title: 'Synthetic' }, { agent, signal });
+    assert.deepEqual(requests.at(-1).body, { sessionId: agent.session.id, document: { title: 'Synthetic' } });
+  } finally { cleanup.forEach(dispose => dispose?.()); }
+});
+
 test("discussion follows exact authorized task references and ignores renderer-provided text", async () => {
   const detail = {
     version: 2,
@@ -254,11 +288,13 @@ test("official hook only supplies the exact session and refreshes after native u
     },
   });
   const ctx = {
-    inject: (_services, callback) =>
+    inject: (services, callback) => {
+      if (services.includes('tools')) return;
       callback({
         effect: (callback) => callback(),
         systemPrompt: { context: (value) => registrations.push(value) },
-      }),
+      });
+    },
     on: (name, callback) => {
       listeners[name] = callback;
     },

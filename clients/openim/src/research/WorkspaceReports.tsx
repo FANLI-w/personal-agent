@@ -2,15 +2,12 @@ import { Alert, Button } from "antd";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { DesktopReportArtifact } from "@/types/desktopWork";
-import { researchApi } from "./api";
-import { assertRequestActive } from "./request-deadline";
 import { useResearchRead } from "./useResearchRead";
 import { useResearchStore } from "./store";
 import { usePersonalOperation } from "./usePersonalOperation";
 import { useWorkspaceConversation } from "./workspace-api";
 import DesktopWorkCard from "./DesktopWorkCard";
 import { useDesktopWork } from "./desktop-work";
-import { assistantPageList, useReportAssistantPageContext } from "./assistant-page-context";
 
 const reportDate = (report: DesktopReportArtifact) =>
   new Date(report.createdAt).toLocaleString("zh-CN");
@@ -24,7 +21,6 @@ export function WorkspaceReports({ active }: { active: boolean }) {
   const jobs = useDesktopWork((s) => s.jobs);
   const operation = usePersonalOperation(active, "workspace-reports"),
     openConversation = useWorkspaceConversation();
-  const [selection, setSelection] = useState<{ scope: string; id: string }>();
   const [feedback, setFeedback] = useState<{ scope: string; message: string }>();
   const ids = mappings.map((m) => m.researchConversationId).sort();
   const activeJobScopes = [
@@ -71,42 +67,6 @@ export function WorkspaceReports({ active }: { active: boolean }) {
     active && available,
   );
   const reports = read.data?.filter((report) => ids.includes(report.conversationId));
-  const selected =
-    (selection?.scope === operation.scope
-      ? reports?.find((report) => reportId(report) === selection.id)
-      : undefined) ?? (reports?.length === 1 ? reports[0] : undefined);
-  useReportAssistantPageContext(active && available && reports && !read.error ? {
-    kind: "library",
-    label: "本机报告",
-    selection: selected ? { kind: "desktop_report", id: reportId(selected), label: selected.title } : undefined,
-    read: async (_question, signal) => {
-      if (!selected)
-        return assistantPageList("报告目录（仅标题和保存时间）", reports
-          .map((report) => `${report.title} · ${reportDate(report)}`));
-      const captured = operation.capture();
-      const stillAuthorized = () =>
-        captured.isCurrent() &&
-        useResearchStore.getState().mappings.some((item) => item.researchConversationId === selected.conversationId);
-      if (!actorId || !stillAuthorized()) throw Error("当前报告已不可用。");
-      const { data } = await researchApi("chatConversation", {
-        params: { id: selected.conversationId },
-        signal,
-      });
-      assertRequestActive(signal);
-      if (data.id !== selected.conversationId || !stillAuthorized())
-        throw Error("当前报告已不可用。");
-      const list = await window.electronAPI!.listDesktopReports({
-        actorId, conversationId: selected.conversationId,
-      });
-      assertRequestActive(signal);
-      const report = list.find((item) => item.id === selected.id && item.title === selected.title && item.createdAt === selected.createdAt);
-      if (!report || !stillAuthorized()) throw Error("报告已变化，请刷新页面后重试。");
-      return [{
-        label: report.title,
-        text: `保存时间 ${reportDate(report)}。助理只收到标题和保存时间；正文可通过“打开报告”查看。`,
-      }];
-    },
-  } : undefined, 1);
   const act = async (
     report: DesktopReportArtifact & { conversationId: string },
     action: "open" | "chat",
@@ -120,7 +80,6 @@ export function WorkspaceReports({ active }: { active: boolean }) {
     if (!authorized() || !actorId) return;
     try {
       if (action === "open") {
-        setSelection({ scope: operation.scope, id: reportId(report) });
         await window.electronAPI!.openDesktopReport(
           { actorId, conversationId: report.conversationId },
           report.id,
@@ -140,7 +99,7 @@ export function WorkspaceReports({ active }: { active: boolean }) {
   return (
     <section className="workspace-reports">
       <h2>本机报告</h2>
-      <p className="workspace-muted">仅显示当前获准聊天中保存在这台电脑上的报告。助理可查看所选报告的标题和保存时间。</p>
+      <p className="workspace-muted">仅显示当前获准聊天中保存在这台电脑上的报告。</p>
       {!supported && (
         <p className="workspace-muted mt-6">
           Windows 桌面客户端可以在这里查看本机报告。
@@ -180,10 +139,6 @@ export function WorkspaceReports({ active }: { active: boolean }) {
             <p>{reportDate(report)}</p>
           </div>
           <Button onClick={() => void act(report, "open")}>打开报告</Button>
-          <Button type="text" aria-pressed={selected && reportId(selected) === reportId(report)}
-            onClick={() => setSelection({ scope: operation.scope, id: reportId(report) })}>
-            {selected && reportId(selected) === reportId(report) ? "已选供助理参考" : "供助理参考"}
-          </Button>
           <Button type="text" onClick={() => void act(report, "chat")}>
             返回聊天
           </Button>

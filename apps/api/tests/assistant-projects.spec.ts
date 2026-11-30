@@ -20,8 +20,8 @@ async function fixture(){
  const config=readConfig({NODE_ENV:'test',DATABASE_PATH:join(folder,'db.sqlite'),BLOB_ROOT:join(folder,'blobs'),APP_ORIGIN:'http://127.0.0.1:4317',B3_AI_ENABLED:'1',LAB_CREDENTIAL_KEY_FILE:master})
  mkdirSync(config.blobRoot);const db=openDatabase(config.databasePath,true);cleanup.push(()=>db.close());migrate(db)
  const app=createServer(config);cleanup.push(()=>app.close());let cookie='',csrf=''
- const call=async(name:RouteName,body:unknown=null,params:Record<string,string>={})=>{
-  const route=routes[name],response=await app.inject({method:route.method,url:route.path.replace(/\{(\w+)\}/g,(_,key:string)=>params[key]!),headers:{origin:config.origin,'content-type':'application/json','idempotency-key':randomUUID(),cookie,'x-csrf-token':csrf},...(route.method==='GET'?{}:{payload:JSON.stringify(body)})})
+ const call=async(name:RouteName,body:unknown=null,params:Record<string,string>={},headers:Record<string,string>={})=>{
+  const route=routes[name],response=await app.inject({method:route.method,url:route.path.replace(/\{(\w+)\}/g,(_,key:string)=>params[key]!),headers:{origin:config.origin,'content-type':'application/json','idempotency-key':randomUUID(),cookie,'x-csrf-token':csrf,...headers},...(route.method==='GET'?{}:{payload:JSON.stringify(body)})})
   return {status:response.statusCode,value:response.json(),cookie:String(response.headers['set-cookie']??'').split(';')[0]!}
  }
  const username='core_'+randomUUID().slice(0,8),password='12345678'
@@ -41,6 +41,144 @@ async function fixture(){
 }
 
 describe('durable assistant project coordination; synthetic local inputs',()=>{
+ it('hands off one exact desktop request and accepts only its canonically submitted real file',async()=>{
+  const t=await fixture(),text='请制作一个关于本轮合成实验的 PPTX 文件，做完再告诉我。'
+  const source=(await t.call('agentChatMessage',{text},{id:t.own.conversation.id})).value.data
+  const input={...t.input,authorizationEvidence:text,commitments:[],workbench:{format:'pptx',instructions:'Synthetic planner instructions must not become authority.',acceptanceCriteria:'提交可打开的 PPTX，素材只来自本次明确授权。'}}
+  const add=()=>createAssistantProject(t.s,input,{turnId:source.turn.id,messageId:source.message.id,conversationId:t.own.conversation.id},t.now())
+  const project=transaction(t.db,add),id=project.workTaskId,task={id},target={kind:'personal',id},headers={'x-acceptcat-task-files':'files-v1','x-acceptcat-workbench-jobs':'jobs-v1'}
+  const job=project.workbenchJob!, deviceId=randomUUID()
+  expect(transaction(t.db,add).workbenchJob?.requestId).toBe(job.requestId)
+  expect(job).toMatchObject({status:'pending_device',instructions:text,format:'pptx'})
+  expect((await t.call('assistantWorkbenchJobs')).value.data).toEqual([{taskId:id,requestId:job.requestId}])
+  expect((await t.call('personalWorkTask',null,task,{'x-acceptcat-task-files':'files-v1'})).value.data.workbenchJob).toBeUndefined()
+  expect((await t.call('personalWorkTask',null,task,headers)).value.data.workbenchJob).toEqual(job)
+  await t.tick()
+  expect(t.db.prepare('SELECT count(*) n FROM assistant_project_commitments WHERE project_id=?').get(project.id)!.n).toBe(0)
+  expect((await t.call('personalWorkTask',null,task,headers)).value.data.result).toBeNull()
+  const foreignUsername='other_'+randomUUID().slice(0,8),password='12345678'
+  expect((await t.call('register',{username:foreignUsername,password,displayName:'Other account'})).status).toBe(201)
+  const foreign=(await t.call('login',{username:foreignUsername,password},{},{cookie:''})).cookie
+  expect((await t.call('assistantWorkbenchJobs',null,{}, {cookie:foreign})).value.data).toEqual([])
+  expect((await t.call('personalWorkTask',null,task,{...headers,cookie:foreign})).status).toBe(404)
+  expect((await t.call('claimWorkExecution',{deviceId,requestId:randomUUID()},target)).status).toBe(403)
+  const claim=await t.call('claimWorkExecution',{deviceId,requestId:job.requestId},target)
+  expect(claim.status).toBe(200)
+  const execution={executionId:claim.value.data.id,deviceId,requestId:job.requestId}
+  expect((await t.call('reportWorkExecution',{...execution,phase:'running'},target)).status).toBe(200)
+  expect((await t.call('personalWorkTask',null,task,headers)).value.data.workbenchJob.status).toBe('running')
+  const collection=(await t.call('createResearchCollection',{name:'Synthetic task delivery',scope:'task_scoped',taskIds:[id]})).value.data
+  const file=(await t.call('importResearchFile',{expectedCollectionVersion:collection.version,filename:'experiment.pptx',mediaType:'application/vnd.openxmlformats-officedocument.presentationml.presentation',contentBase64:Buffer.from('synthetic file delivery fixture').toString('base64')},{id:collection.id})).value.data
+  const sourceRef={kind:'note',locator:`research-library:${file.id}:v1:${file.sha256}`,label:file.filename}
+  const version=(await t.call('personalWorkTask',null,task,headers)).value.data.version,submit={expectedVersion:version,text:'Synthetic output report',sources:[sourceRef],workbenchRequestId:job.requestId}
+  expect((await t.call('submitPersonalWorkResult',submit,task,headers)).value.error.code).toBe('INVALID_STATE')
+  expect((await t.call('reportWorkExecution',{...execution,phase:'finished'},target)).status).toBe(200)
+  expect((await t.call('submitPersonalWorkResult',{...submit,sources:[]},task,headers)).value.error.code).toBe('VALIDATION_ERROR')
+  expect((await t.call('submitPersonalWorkResult',{...submit,workbenchRequestId:randomUUID()},task,headers)).status).toBe(403)
+  const submitted=await t.call('submitPersonalWorkResult',submit,task,headers)
+  expect(submitted.status).toBe(200)
+  const result=submitted.value.data.result
+  expect(submitted.value.data).toMatchObject({id,status:'awaiting_review',workbenchJob:{status:'awaiting_review'},result:{accepted:false,sources:[sourceRef]}})
+  expect(t.s.projectedMessage(result.messageId)).toMatchObject({origin:'service',conversationId:t.own.conversation.id})
+  expect(t.s.projectedMessage(result.messageId).text).toContain(`「${project.title}」的 PPTX 做好了`)
+  expect((await t.call('assistantWorkbenchJobs')).value.data).toEqual([])
+  t.advance();await t.tick()
+  expect((await t.call('personalWorkTask',null,task,headers)).value.data.result.messageId).toBe(result.messageId)
+  const accepted=await t.call('reviewPersonalWorkResult',{expectedVersion:submitted.value.data.version,messageId:result.messageId,decision:'accept'},task,headers)
+  expect(accepted.value.data).toMatchObject({status:'completed',workbenchJob:{status:'completed'},result:{messageId:result.messageId,accepted:true}})
+ })
+
+ it('keeps unresolved workspace materials and withdrawn instructions out of desktop discovery',async()=>{
+  const t=await fixture(),text='请参考这两篇论文和课题组母版，制作一个 PPTX 文件。'
+  const source=(await t.call('agentChatMessage',{text},{id:t.own.conversation.id})).value.data
+  const project=transaction(t.db,()=>createAssistantProject(t.s,{...t.input,authorizationEvidence:text,commitments:[],workbench:{format:'pptx',instructions:text,acceptanceCriteria:'提交 PPTX。'}},{turnId:source.turn.id,messageId:source.message.id,conversationId:t.own.conversation.id},t.now()))
+  expect(project.workbenchJob).toMatchObject({status:'blocked',failure:'missing_input'})
+  expect((await t.call('assistantWorkbenchJobs')).value.data).toEqual([])
+  const denied=await t.call('claimWorkExecution',{deviceId:randomUUID(),requestId:project.workbenchJob!.requestId},{kind:'personal',id:project.workTaskId})
+  expect(denied.value.error.code).toBe('INVALID_STATE')
+  t.advance();await t.tick()
+  expect(assistantProject(t.s,project.id).status).toBe('blocked')
+  expect(t.db.prepare("SELECT count(*) n FROM assistant_project_events WHERE project_id=? AND event_key LIKE 'ready:%'").get(project.id)!.n).toBe(0)
+  const withdrawn=await t.call('withdrawChatMessage',{expectedVersion:1},{id:t.own.conversation.id,messageId:source.message.id})
+  expect(withdrawn.status).toBe(200)
+  expect(assistantProject(t.s,project.id).workbenchJob).toMatchObject({status:'blocked',failure:'authority_changed'})
+  expect((await t.call('assistantWorkbenchJobs')).value.data).toEqual([])
+ })
+
+ it('pins only the exact named canonical source and rechecks access before device claim',async()=>{
+  const t=await fixture()
+  const collection=(await t.call('createResearchCollection',{name:'Synthetic source',scope:'owner_private'})).value.data
+  const file=(await t.call('importResearchFile',{expectedCollectionVersion:collection.version,filename:'Alpha.docx',mediaType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',contentBase64:Buffer.from('synthetic original').toString('base64')},{id:collection.id})).value.data
+  const start=async(filename:string)=>{
+   const text=`请用 ${filename} 制作一个 PPTX 文件。`
+   const source=(await t.call('agentChatMessage',{text,pageContext:{label:'当前源文件',evidence:[{label:'Renderer-only evidence',text:'NEVER_PIN_THIS_TEXT'}],reference:{kind:'research_file',id:file.id,version:file.version}}},{id:t.own.conversation.id})).value.data
+   return transaction(t.db,()=>createAssistantProject(t.s,{...t.input,authorizationEvidence:text,commitments:[],workbench:{format:'pptx',instructions:text,acceptanceCriteria:'提交 PPTX。'}},{turnId:source.turn.id,messageId:source.message.id,conversationId:t.own.conversation.id},t.now()))
+  }
+  const mismatch=await start('Other.docx'),pinned=await start(file.filename)
+  expect(mismatch.workbenchJob).toMatchObject({status:'blocked',failure:'missing_input'})
+  expect(mismatch.workbenchJob?.sourceFiles).toBeUndefined()
+  expect(pinned.workbenchJob?.sourceFiles).toEqual([{id:file.id,version:file.version,sha256:file.sha256}])
+  expect(JSON.stringify(pinned.workbenchJob)).not.toContain('NEVER_PIN_THIS_TEXT')
+  expect((await t.call('withdrawResearchCollection',{expectedVersion:collection.version+1},{id:collection.id})).status).toBe(200)
+  expect((await t.call('assistantWorkbenchJobs')).value.data).toEqual([])
+  const denied=await t.call('claimWorkExecution',{deviceId:randomUUID(),requestId:pinned.workbenchJob!.requestId},{kind:'personal',id:pinned.workTaskId})
+  expect(denied.status).toBe(403)
+  expect(assistantProject(t.s,pinned.id).workbenchJob).toMatchObject({status:'blocked',failure:'authority_changed'})
+  expect(assistantProject(t.s,pinned.id).workbenchJob?.sourceFiles).toBeUndefined()
+ })
+
+ it('uses a uniquely named bound original from ordinary private chat and fences unbound or ambiguous sources',async()=>{
+  const t=await fixture(),agent={id:t.own.agent.id},format='application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  const collection=async(name:string)=>(await t.call('createResearchCollection',{name,scope:'owner_private'})).value.data
+  const importFile=async(id:string,filename:string,version:number,body:string,previous?:{id:string;version:number})=>(await t.call('importResearchFile',{
+   filename,mediaType:format,expectedCollectionVersion:version,contentBase64:Buffer.from(body).toString('base64'),...(previous?{fileId:previous.id,expectedVersion:previous.version}:{}),
+  },{id})).value.data
+  const bound=await collection('Synthetic bound originals'),other=await collection('Synthetic unbound originals')
+  const first=await importFile(bound.id,'Alpha.docx',bound.version,'Original first version')
+  const latest=await importFile(bound.id,'Alpha.docx',bound.version+1,'Original second version',first)
+  await importFile(bound.id,'Notes.txt',bound.version+2,'Different file with the chat attachment basename')
+  const duplicate=await importFile(other.id,'Alpha.docx',other.version,'Unbound file with the same name')
+  await importFile(other.id,'Other.docx',other.version+1,'Unbound unique file')
+  const bind=async(collectionIds:string[],expectedVersion:number)=>{
+   const body=await t.call('bindAgentResearchCollections',{collectionIds,expectedVersion},agent)
+   expect(body.status).toBe(200)
+   return body.value.data.version
+  }
+  const initialBinding=(await t.call('agentResearchCollections',null,agent)).value.data.version
+  let bindingVersion=await bind([bound.id],initialBinding)
+  const start=async(filename:string,attachment?:string)=>{
+   const text=`请用 ${filename} 制作一个 PPTX 文件。`,result=(await t.call('agentChatMessage',{text,...(attachment?{fileSelection:{messageId:attachment}}:{})},{id:t.own.conversation.id})).value.data
+   const plan={kind:'project',project:{...t.input,authorizationEvidence:text,commitments:[],workbench:{format:'pptx',instructions:text,acceptanceCriteria:'提交 PPTX。'}}}
+   await new ChatWorker(t.db,t.config,async()=>({text:JSON.stringify(plan),failure:null,inputTokens:100,outputTokens:100,elapsedMs:10})).tick()
+   const turn=t.s.turn(result.turn.id)
+   expect(turn.assistantReceipt?.kind).toBe('work_task')
+   if(turn.assistantReceipt?.kind!=='work_task')throw Error('Missing canonical task receipt')
+   const taskId=turn.assistantReceipt.taskId, task=(await t.call('personalWorkTask',null,{id:taskId},{'x-acceptcat-workbench-jobs':'jobs-v1'})).value.data
+   return {taskId,job:task.workbenchJob}
+  }
+  const pinned=await start('Alpha.docx')
+  expect(pinned.job).toMatchObject({status:'pending_device',sourceFiles:[{id:latest.id,version:latest.version,sha256:latest.sha256}]})
+  expect(pinned.job.sourceFiles[0].sha256).not.toBe(duplicate.sha256)
+  for(const reference of ['Other.docx','alpha.docx','C:\\external\\Alpha.docx']){
+   const missing=await start(reference)
+   expect(missing.job).toMatchObject({status:'blocked',failure:'missing_input'})
+   expect(missing.job.sourceFiles).toBeUndefined()
+  }
+  const attachment=await t.call('agentFileMessage',{filename:'Notes.txt',mediaType:'text/plain',contentBase64:Buffer.from('Own chat attachment bytes').toString('base64')},{id:t.own.conversation.id})
+  expect(attachment.status).toBe(201)
+  if(attachment.value.data.turn)await new ChatWorker(t.db,t.config,async()=>({text:'已读取这份聊天附件。',failure:null,inputTokens:100,outputTokens:100,elapsedMs:10})).tick()
+  const selectedAttachment=await start('Notes.txt',attachment.value.data.message.id)
+  expect(selectedAttachment.job).toMatchObject({status:'blocked',failure:'missing_input'})
+  expect(selectedAttachment.job.sourceFiles).toBeUndefined()
+  bindingVersion=await bind([bound.id,other.id],bindingVersion)
+  const ambiguous=await start('Alpha.docx')
+  expect(ambiguous.job).toMatchObject({status:'blocked',failure:'missing_input'})
+  expect(ambiguous.job.sourceFiles).toBeUndefined()
+  await bind([other.id],bindingVersion)
+  expect((await t.call('assistantWorkbenchJobs')).value.data).toEqual([])
+  expect((await t.call('claimWorkExecution',{deviceId:randomUUID(),requestId:pinned.job.requestId},{kind:'personal',id:pinned.taskId})).status).toBe(403)
+ })
+
  it('writes the natural reply from a null-plan envelope without creating work',async()=>{
   const t=await fixture(),answer='我是你的个人助理，负责跟进科研任务。'
   const sent=(await t.call('agentChatMessage',{text:'你是谁？'},{id:t.own.conversation.id})).value.data

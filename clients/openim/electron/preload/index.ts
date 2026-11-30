@@ -204,6 +204,7 @@ const Api: IElectronAPI = {
   },
   localDsh: {
       onWorkbenchPanel: callback => subscribe("dsh-workbench-panel-changed", callback),
+      runPendingAssistantWorkbenchJobs: memberId => ipcRenderer.invoke('local-dsh-run-pending-assistant-workbench-jobs', memberId),
       taskAddLocal: target => ipcRenderer.invoke('task-dsh-add-local', target),
       taskImportLibrary: (target, rels) => ipcRenderer.invoke('task-dsh-import-library', target, rels),
       taskImportPersonalLibrary: (target, rels) => ipcRenderer.invoke('task-dsh-import-personal-library', target, rels),

@@ -15,6 +15,10 @@ const code = ts.transpileModule(source, {
     jsx: ts.JsxEmit.ReactJSX,
   },
 }).outputText;
+const papersModule = { exports: {} };
+vm.runInNewContext(ts.transpileModule(await readFile(new URL("../src/research/assistant-task-paper.ts", import.meta.url), "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText, { module: papersModule, exports: papersModule.exports });
 const nodes = (node) =>
   !node || typeof node !== "object"
     ? []
@@ -96,7 +100,6 @@ function fixture(initial = snapshot()) {
     next: initial,
     previews: [],
     paths: [],
-    page: undefined,
     textReads: [],
     navigation: [],
     workbench: [],
@@ -189,13 +192,8 @@ function fixture(initial = snapshot()) {
     "./LibraryIndexPage": {},
     "./SafeMessageMarkdown": { default: "Markdown" },
     "./TeamLibraryFileImport": {},
-    "./assistant-page-context": {
-      useReportAssistantPageContext: (context) => { f.page = context; },
-      assistantPageList: (label, entries) => [{ label, text: entries.join("\n") }],
-      assistantTextExcerpt: (text) => ({ text, range: "actual excerpt" }),
-      pageQuestionTerms: (question) => question.toLowerCase().split(/\s+/),
-    },
-    "./request-deadline": { assertRequestActive: signal => signal.throwIfAborted() },
+    "./assistant-task-paper": papersModule.exports,
+    "./AssistantTaskPaperAction": { AssistantTaskPaperAction: "AssistantTaskPaperAction" },
     "./team-library.scss": {},
   };
   const module = { exports: {} };
@@ -210,6 +208,7 @@ function fixture(initial = snapshot()) {
     URLSearchParams,
     window: {
       electronAPI: {
+        localDsh: { taskImportTeamPapers: () => { throw Error("Unconfirmed import"); } },
         teamLibrary: {
           cached: () => f.cached(),
           sync: () => f.sync(),
@@ -258,7 +257,7 @@ function fixture(initial = snapshot()) {
   return f;
 }
 
-test("the active Git directory marks two pinned papers and reads their real text on demand", async () => {
+test("the active Git directory passes two pinned papers to the explicit task materials confirmation", async () => {
   const current = snapshot();
   current.tree.push({ path: "docs/alpha.pdf", kind: "file" }, { path: "docs/beta.pdf", kind: "file" });
   const f = fixture(current);
@@ -268,26 +267,24 @@ test("the active Git directory marks two pinned papers and reads their real text
   assert.doesNotMatch(textOf(f.tree), /和个人助理讨论/);
   await f.rows().find((row) => textOf(row).includes("docs文件夹")).props.onClick();
   await f.settle();
-  assert.equal(f.page.selection.id, "docs");
-  const question = "这里哪两篇适合组会讲";
-  const read = () => f.page.read(question, new AbortController().signal);
-  assert.match((await read())[0].text, /alpha\.pdf/);
-  assert.equal(f.textReads.length, 2);
   for (const name of ["alpha.pdf", "beta.pdf"]) {
     f.rows().find((row) => textOf(row).includes(name)).props.onClick();
     await f.settle();
     await f.click("选择论文");
   }
-  assert.deepEqual([...f.page.selections].map(paper => [paper.id, paper.revision, paper.repository]), [
+  assert.equal(nodes(f.tree).find((node) => node.type === "AssistantTaskPaperAction"), undefined);
+  await f.click("加入任务资料");
+  const confirmation = nodes(f.tree).find((node) => node.type === "AssistantTaskPaperAction");
+  assert.deepEqual(Array.from(confirmation.props.papers, paper => [paper.path, paper.revision, paper.repository]), [
     ["docs/alpha.pdf", f.next.revision, binding.url],
     ["docs/beta.pdf", f.next.revision, binding.url],
   ]);
-  const evidence = await read();
-  assert.match(evidence[1].text, /Extracted text: docs\/alpha\.pdf/);
-  assert.match(evidence[2].text, /Extracted text: docs\/beta\.pdf/);
+  assert.equal(f.textReads.length, 0);
+  confirmation.props.onClose();
+  await f.settle();
   await f.click("alpha.pdf ×");
   await f.click("beta.pdf ×");
-  assert.equal(f.page.selections.length, 0);
+  assert.equal(nodes(f.tree).find((node) => node.props?.["aria-label"] === "已选论文"), undefined);
 });
 
 test("catalog still lets users manually take multiple registered materials to an authorized task", async () => {
