@@ -28,7 +28,7 @@ import { isPendingAgentReply } from "./agent-progress-state";
 import type { AgentTurn } from "@research-agent-platform/contracts";
 import styles from "@/pages/chat/queryChat/MessageItem/message-item.module.scss";
 import { CreatedAgentChatButton } from "./CreatedAgentChatButton";
-import { AgentFileReadSummary, agentFileReadCoverage } from "./AgentFileReadSummary";
+import { agentFileReadCoverage } from "./AgentFileReadSummary";
 import { PersonalReceiptCard } from "./PersonalReceiptCard";
 import { ChatProjectDelivery } from "./ChatProjectDelivery";
 import { canonicalChatText, coordinatorChatText, isCoordinatorChatContact } from "./chat-reply";
@@ -406,18 +406,6 @@ export default function ResearchMessageRender({
             currentTurn.outputMessageId === read.data.fact.id && (
               <ResearchReadSummary read={currentTurn.libraryRead} />
             )}
-          {read.data.fact.files?.map((file) => (
-            <AgentFileReadSummary
-              key={file.messageId}
-              file={file}
-              read={fileRead}
-              status={currentTurn?.status}
-            />
-          ))}
-          {fileRead &&
-            !read.data.fact.files?.some(
-              (file) => file.messageId === fileRead.messageId,
-            ) && <AgentFileReadSummary read={fileRead} status={currentTurn?.status} />}
           {canContinueFileReading && fileRead && (
             <ContinueAgentFileReadingButton
               conversationId={read.data.fact.conversationId}
