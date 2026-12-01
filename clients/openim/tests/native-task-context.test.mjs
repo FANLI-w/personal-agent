@@ -97,6 +97,34 @@ test("assistant document handoff uses the exact owner request and present task c
   assert.equal(afterSend(30), documentRequest, "a later edit can intentionally repeat the same text");
 });
 
+test("named workbench handoffs retain prior instructions with the verified current owner request", () => {
+  const text = "弄到工作台里面去";
+  const goal = `首页标题改为「研究进展」。\n\n我想在工作台做一个网页修改\n\n${text}`;
+  const details = { ...instruction, message: { ...instruction.message, text } };
+  const webpage = { ...documentTask, title: "网页修改 · 组会网页.html", goal };
+  const file = { ...documentTask, title: "文件处理 · 组会稿.md", goal: text };
+  assert.equal(assistantDocumentComposer(webpage, documentWorkspace, details).draft, goal);
+  assert.equal(assistantDocumentComposer(file, documentWorkspace, details).draft, text);
+  for (const task of [
+    { ...webpage, title: "文档修改" },
+    { ...webpage, title: "网页修改 · " },
+    { ...webpage, title: "网页修改 ·    " },
+    { ...webpage, title: "网页修改 · ../组会网页.html" },
+    { ...webpage, title: "查看网页修改 · 组会网页.html" },
+    { ...webpage, goal: `研究进展。${text}` },
+    { ...webpage, goal: `${goal}\n\n研究进展。` },
+    { ...webpage, allowedActions: ["run", "submit"] },
+  ]) assert.equal(assistantDocumentComposer(task, documentWorkspace, details), undefined);
+  for (const other of [
+    { ...details, withdrawn: true },
+    { ...details, message: { ...details.message, id: "other-instruction" } },
+    { ...details, message: { ...details.message, conversationId: "other-chat" } },
+    { ...details, message: { ...details.message, senderContactId: "other_contact" } },
+    { ...details, message: { ...details.message, origin: "model" } },
+    { ...details, message: { ...details.message, text: "到工作台里面去" } },
+  ]) assert.equal(assistantDocumentComposer(webpage, documentWorkspace, other), undefined);
+});
+
 test("the pinned DSH client binds the draft and original list to the exact editable composer without submitting", async () => {
   const bindings = new Map(), opened = [], writes = [], seeded = [], slots = new Map(), effects = [];
   const window = new EventTarget();

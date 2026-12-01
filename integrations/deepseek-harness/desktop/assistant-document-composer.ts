@@ -8,11 +8,13 @@ export type AssistantDocumentComposer = {
 
 export const assistantComposerDraftLimit = 32000;
 const sourceId = /^[A-Za-z0-9_-]{1,128}$/;
+const documentTitle = "文档修改";
+const handoffTitle = /^(?:网页修改|文件处理) · (?![. ])[^<>:"/\\|?*\x00-\x1f\x7f]+$/u;
 
 export function assistantDocumentSource(task: PersonalWorkTask) {
-  // The existing desktop-only document setup assigns this title and exposes the
-  // exact source IDs only to the owner. Manual and delegated tasks can run.
-  if (task.title !== "文档修改" || task.summaryOnly || !task.fileDeliverySupported ||
+  // The desktop-only setup assigns these titles and exposes the source IDs to the owner.
+  if ((task.title !== documentTitle && !handoffTitle.test(task.title)) ||
+      task.summaryOnly || !task.fileDeliverySupported ||
       task.turnId || task.workbenchJob || task.result || !task.allowedActions.includes("submit") ||
       task.allowedActions.includes("run") || !task.sourceConversationId ||
       task.sourceConversationId !== task.conversationId || !task.sourceMessageId ||
@@ -29,8 +31,13 @@ export function assistantDocumentComposer(
   const message = details?.message;
   if (!source || !message || details.withdrawn || message.id !== source.messageId ||
       message.conversationId !== source.conversationId || message.origin !== "human" ||
-      message.senderContactId !== task.owner.contactId || !message.text?.trim() ||
-      message.text !== task.goal) return;
+      message.senderContactId !== task.owner.contactId || !message.text?.trim() || !task.goal) return;
+  if (task.goal !== message.text) {
+    // Named handoffs can carry earlier owner instructions before the exact source message.
+    const suffix = `\n\n${message.text}`;
+    if (!handoffTitle.test(task.title) || !task.goal.endsWith(suffix) ||
+        !task.goal.slice(0, -suffix.length).trim()) return;
+  }
   const { binding } = state;
   if (binding.kind !== "personal" || binding.taskId !== task.id || binding.assistantManaged || binding.submissionOnly)
     return;
@@ -46,7 +53,7 @@ export function assistantDocumentComposer(
   const submitted = saved && lastSend && lastSend.time >= saved.changedAt &&
     sentText?.trim() === saved.text.trim();
   const draft = saved ? submitted ? "" : saved.text
-    : used ? undefined : message.text.slice(0, assistantComposerDraftLimit);
+    : used ? undefined : task.goal.slice(0, assistantComposerDraftLimit);
   return { draft, files: assistantComposerFiles(state) };
 }
 

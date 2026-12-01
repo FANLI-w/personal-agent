@@ -21,6 +21,13 @@ const documentWorkspaceCommand = new RegExp(`^${workbenchLocation}(?:来|做|建
 const createRequestedWorkspace = /^(?:(?:请)?(?:帮|替|给)我|请)\s*(?:建|新建|建立|创建|创立|开|开设)(?:一个|一项|个|项)$/u
 const paperWorkspaceCommand = new RegExp(`^${workbenchLocation}(?:建|新建|建立|创建|开|开设|准备)(?:一个|个)?\\s*${paperWorkspace}$`, 'u')
 const workspaceMention = new RegExp(`${documentWorkspace}|${paperWorkspace}`, 'u')
+const workbench = '(?:桌面)?工作台(?:上(?:面)?|里(?:面)?)?'
+const currentAttachment = '(?:(?:这|刚(?:才)?发的|刚(?:才)?读的)(?:个|份)?(?:网页|文件|文档|附件)?|(?:这个|这份|它|原件))'
+const webpageEdit = `(?:在|到|去)${workbench}\\s*(?:(?:做|进行)(?:一个|一次|个)?\\s*网页(?:的)?(?:修改|编辑)|(?:修改|改|编辑)(?:一下)?\\s*(?:这个|这份|该)?\\s*网页)`
+const attachmentHandoff = `(?:(?:把|将)\\s*${currentAttachment}\\s*)?(?:放|弄|移|转|带|送|拿|搬|加)(?:到|进|入)\\s*${workbench}(?:去)?`
+const webpageEditCommand = new RegExp(`^${webpageEdit}$`, 'u')
+const attachmentHandoffCommand = new RegExp(`^${attachmentHandoff}$`, 'u')
+const attachmentHandoffMention = new RegExp(`${webpageEdit}|${attachmentHandoff}`, 'u')
 const requestFor = /^(?:(?:请)?给我|我要|我想要|我需要|i need)\s*(?=一(?:版|份|个|件)|\b(?:a|an)\b|(?:pptx?|powerpoint|word|docx|excel|xlsx|pdf|latex|tex)(?!\w)|文件|工作簿|幻灯片|演示文稿)/iu
 const reverseCreation = /(?:做出来|写出来|制作好|生成出来|导出来|准备好|做好)\s*$/u
 const nonRequest = /^(?:(?:我想问|请问|先)?(?:你)?(?:是否|能否|能不能|能|可以|会不会|会|支持|如何|怎么)|(?:请|帮我|我想)?(?:解释|说明|介绍|讲讲|告诉我|想了解|研究)\s*(?:如何|怎么|是否|能否|能不能)|(?:假如|如果|假设|比如|例如|举个例子|只是举例|只(?:想了解|想问|是|问|需讨论))|(?:can|could)\s+(?:you|it|the app)\s+|(?:do|does)\s+.+\bsupport\b|(?:how|what|whether|if|suppose|for example|just asking)\b)/iu
@@ -39,7 +46,7 @@ function unquotedOwnerText(text: string, keepFilenames = false) {
 // A request to arrange a workspace is independent of the intended file format.
 // Match a complete current instruction, rather than inferring tool authority
 // from a question, a quoted sentence or a reference to an earlier conversation.
-export function assistantWorkspaceRequest(text: string): 'document' | 'paper' | undefined {
+export function assistantWorkspaceRequest(text: string): 'document' | 'paper' | 'webpage' | 'handoff' | undefined {
   const owner = unquotedOwnerText(text)
   const polite = /^(?:请问)?(?:你)?(?:能否|能不能|能|可以)\s*(?:帮|替)我\s*/u
   const request = polite.test(owner) ? owner.replace(polite, '').replace(/[。！？!?]+$/u, '').trim() : owner.replace(/[。！!]+$/u, '').trim()
@@ -48,6 +55,8 @@ export function assistantWorkspaceRequest(text: string): 'document' | 'paper' | 
   const command = request.replace(prefix, '')
   if (documentWorkspaceCommand.test(command)) return 'document'
   if (paperWorkspaceCommand.test(command)) return 'paper'
+  if (webpageEditCommand.test(command)) return 'webpage'
+  if (attachmentHandoffCommand.test(command)) return 'handoff'
   const [first, second, ...rest] = request.split(/[，,。；;\n]/u).map(part => part.trim()).filter(Boolean)
   if (!rest.length && first && second && assistantWorkspaceRequest(first) === 'document' &&
       (createRequestedWorkspace.test(second) || assistantWorkspaceOriginalName(second))) return 'document'
@@ -83,12 +92,12 @@ export function assistantWorkspaceContinuation(text: string): boolean {
 
 /** An incidental mention must not fall through to model-generated task creation. */
 export function assistantWorkspaceDiscussion(text: string) {
-  return workspaceMention.test(text) && !assistantWorkspaceRequest(text)
+  return (workspaceMention.test(text) || attachmentHandoffMention.test(text)) && !assistantWorkspaceRequest(text)
 }
 
 export function assistantAdjacentAttachmentReference(text: string) {
   const owner = unquotedOwnerText(text)
-  return /(?:看(?:看|一下)?|读(?:一下)?|阅读|审阅|检查|分析|修改|改(?:一下)?)\s*(?:这个|这份|这篇|刚发的|刚才发的)(?:附件|文件|文档|稿子|文章|论文)?(?=$|[\s，,。！!？?；;：:])/u.test(owner) ||
+  return /(?:看(?:看|一下)?|读(?:一下)?|阅读|审阅|检查|分析|修改|改(?:一下)?)\s*(?:这个|这份|这篇|刚发的|刚才发的)(?:附件|文件|文档|稿子|文章|论文|网页)?(?=$|[\s，,。！!？?；;：:])/u.test(owner) ||
     /^(?:请|帮我|麻烦你)?\s*(?:看看|看一下|修改|改一下)\s*(?:里面|里头)的(?:内容|文字)/u.test(owner) ||
     /\b(?:look at|read|review|edit|check)\s+this(?=$|[.,!?;\n])/iu.test(owner)
 }

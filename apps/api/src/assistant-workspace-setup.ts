@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { SQLOutputValue } from 'node:sqlite'
 import type { AgentTurn, ChatMessage, Conversation, RequestFor, WorkbenchSetupGrant } from '@research-agent-platform/contracts'
-import type { ChatService } from './chat.js'
+import type { ChatService, TurnInput } from './chat.js'
 import { isMessageRetracted, linkMessageReply } from './chat-message-actions.js'
 import { ApiError, fail } from './errors.js'
 import { ResearchLibraryService } from './research-library.js'
 import { createActiveAssistantWork, type StoredWork } from './workspace.js'
 import { assistantWorkspaceContinuation, assistantWorkspaceNamesLibraryOriginal, assistantWorkspaceOriginalName, assistantWorkspaceRequest } from './assistant-workbench-intent.js'
-import { adjacentAssistantChatUpload, assistantChatOriginal, readAssistantChatOriginal } from './assistant-chat-originals.js'
+import { adjacentAssistantChatUpload, assistantChatOriginal, isRecentAssistantChatMessage, readAssistantChatOriginal } from './assistant-chat-originals.js'
 
 type Row = Record<string, SQLOutputValue>
 type Original = NonNullable<WorkbenchSetupGrant['source']>
@@ -188,14 +188,16 @@ export function updateAssistantWorkspaceSetup(s: ChatService, id: string, input:
     ...(!setup.sourceImported && chatSource ? { chatSource } : {}) }
 }
 
-function relatedSetup(s: ChatService, message: ChatMessage, replyTo: string | undefined) {
-  // An explicit reply can select an older task. An unthreaded answer only
-  // follows the immediately preceding owner instruction with a setup receipt.
-  const previous = replyTo ?? s.db.prepare(`SELECT id FROM chat_messages WHERE conversation_id=? AND sequence<?
+function precedingOwnerMessage(s: ChatService, message: ChatMessage) {
+  const previous = s.db.prepare(`SELECT id FROM chat_messages WHERE conversation_id=? AND sequence<?
     AND json_extract(document,'$.origin')='human' AND json_extract(document,'$.senderContactId')=? ORDER BY sequence DESC LIMIT 1`)
     .get(message.conversationId, message.sequence, message.senderContactId!)?.id
-  if (!previous || typeof previous !== 'string' || isMessageRetracted(s, previous)) return undefined
-  const target = s.projectedMessage(previous)
+  if (typeof previous === 'string' && !isMessageRetracted(s, previous)) return s.projectedMessage(previous)
+  return undefined
+}
+
+function relatedSetup(s: ChatService, message: ChatMessage, target?: ChatMessage) {
+  if (!target) return undefined
   if (target.conversationId !== message.conversationId || !target.turnId) return undefined
   const id = s.db.prepare(`SELECT json_extract(request_json,'$.assistantReceipt.taskId') id FROM chat_turns
     WHERE id=? AND owner_id=? AND status='succeeded'`).get(target.turnId, s.c.actor.id)?.id
@@ -206,22 +208,88 @@ function relatedSetup(s: ChatService, message: ChatMessage, replyTo: string | un
   catch (error) { if (!(error instanceof ApiError)) throw error; return undefined }
 }
 
+function reviewedChatUpload(s: ChatService, message: ChatMessage, agentId: string, target?: ChatMessage) {
+  if (!target?.turnId || !isRecentAssistantChatMessage(message, target)) return undefined
+  const row = s.db.prepare('SELECT document, request_json, status FROM chat_turns WHERE id=? AND conversation_id=? AND owner_id=?')
+    .get(target.turnId, message.conversationId, s.c.actor.id)
+  if (!row) return undefined
+  const turn = s.materializedTurn(row)
+  if (turn.agentContactId !== agentId || target.id !== turn.inputMessageId && target.id !== turn.outputMessageId) return undefined
+  const owner = target.id === turn.inputMessageId ? target : s.projectedMessage(turn.inputMessageId)
+  if (owner.origin !== 'human' || owner.senderContactId !== message.senderContactId || !owner.turnId ||
+      !isRecentAssistantChatMessage(message, owner)) return undefined
+  const input = JSON.parse(String(row.request_json)) as TurnInput
+  const upload = input.fileSource?.messageId
+  if (!upload || input.fileDocument || input.assistantProjectEntry) return undefined
+  // Older file reads lack the recorded selection. Recover only an already
+  // grounded reply or unique adjacent upload for those turns.
+  if (input.workbenchReviewSource !== upload) {
+    const repliedTo = s.db.prepare('SELECT reply_to_id FROM chat_message_relations WHERE message_id=?').get(owner.id)?.reply_to_id
+    if (row.status !== 'succeeded' || input.fileRead?.messageId !== upload ||
+        (repliedTo ?? adjacentAssistantChatUpload(s, owner)) !== upload) return undefined
+  }
+  if (!s.fileDocumentForMessage(upload, message.conversationId)) return undefined
+  const source = s.projectedMessage(upload)
+  if (source.sequence >= owner.sequence || !isRecentAssistantChatMessage(message, source)) return undefined
+  return { messageId: upload, text: owner.text }
+}
+
+function unhandledWebpageRequest(s: ChatService, message: ChatMessage, agentId: string, target?: ChatMessage) {
+  if (target?.origin !== 'human' || !target.turnId || target.senderContactId !== message.senderContactId ||
+      !isRecentAssistantChatMessage(message, target) || assistantWorkspaceRequest(target.text ?? '') !== 'webpage') return undefined
+  // A pre-handoff server left an ordinary model reply for this instruction.
+  // The ensuing move command can refer back through that one owner message.
+  const old = s.db.prepare(`SELECT 1 FROM chat_turns t JOIN chat_messages m ON m.id=json_extract(t.document,'$.outputMessageId')
+    WHERE t.id=? AND t.conversation_id=? AND t.owner_id=? AND t.status='succeeded'
+      AND json_extract(t.document,'$.agentContactId')=? AND json_extract(t.document,'$.inputMessageId')=?
+      AND json_extract(m.document,'$.origin')='model'`).get(target.turnId, message.conversationId, s.c.actor.id, agentId, target.id)
+  return old ? target : undefined
+}
+
 export function assistantWorkspaceChat(s: ChatService, message: ChatMessage, agentId: string,
   replyTo: string | undefined, selectedFile: string | undefined, startTurn: () => AgentTurn, replyUnavailable = false) {
   const text = message.text ?? ''
-  const kind = assistantWorkspaceRequest(text), continuation = assistantWorkspaceContinuation(text)
-  const parts = kind === 'document' ? text.split(/[，,。；;\n]/u).filter(part => part.trim()) : []
+  const request = assistantWorkspaceRequest(text), continuation = assistantWorkspaceContinuation(text)
+  const handoff = request === 'webpage' || request === 'handoff'
+  const kind = handoff ? 'document' : request
+  const parts = request === 'document' ? text.split(/[，,。；;\n]/u).filter(part => part.trim()) : []
   const originalAnswer = kind === 'document' ? parts[1] ?? '' : text
   const filename = assistantWorkspaceOriginalName(originalAnswer)
   const identifiesAttachment = (selectedFile || replyTo) && /^(?:(?:就)?(?:是|用|改|修改))?(?:这|上面(?:的)?)?(?:份|个)?(?:原件|文档|文件|附件)?[。！!]*$/u.test(text.replace(/^\s*>[^\n]*$/gmu, '').trim())
   if (!kind && !continuation && !filename && !identifiesAttachment) return undefined
-  let previous = replyUnavailable ? undefined : relatedSetup(s, message, replyTo)
+  const preceding = !replyUnavailable && (!replyTo || handoff) ? precedingOwnerMessage(s, message) : undefined
+  const target = replyTo ? s.projectedMessage(replyTo) : preceding
+  let previous = relatedSetup(s, message, target)
   if (!kind && !(previous && (continuation || previous.setup.kind === 'document' && (filename || identifiesAttachment)))) return undefined
   if (kind && previous?.setup.kind !== kind) previous = undefined
   const setupKind = kind ?? previous!.setup.kind
   let turn: AgentTurn | undefined
   let chatOriginal: ChatOriginal | undefined, libraryOriginal: Original | undefined
-  if (setupKind === 'document') {
+  let goal = text
+  if (handoff) {
+    const recentPreceding = preceding && isRecentAssistantChatMessage(message, preceding) ? preceding : undefined
+    if (!replyTo && !recentPreceding) previous = undefined
+    const directlySelected = selectedFile ?? (replyTo && s.fileDocumentForMessage(replyTo, message.conversationId) ? replyTo : undefined)
+    const legacy = request === 'handoff' && !previous ? unhandledWebpageRequest(s, message, agentId, target) : undefined
+    const reviewTarget = legacy ? precedingOwnerMessage(s, legacy) : directlySelected ? recentPreceding : target
+    const review = reviewedChatUpload(s, message, agentId, reviewTarget)
+    const adjacent = !replyUnavailable && (!replyTo || legacy) ? adjacentAssistantChatUpload(s, legacy ?? message) : undefined
+    const recentUpload = !adjacent || !legacy || isRecentAssistantChatMessage(message, s.projectedMessage(adjacent)) ? adjacent : undefined
+    const upload = directlySelected ?? review?.messageId ?? recentUpload
+    if (upload === message.id) turn = startTurn()
+    if (!previous && directlySelected && recentPreceding) previous = relatedSetup(s, message, recentPreceding)
+    const bound = previous && chatOriginalGrant(s, previous.setup, previous.group)?.metadata
+    chatOriginal = upload ? assistantChatOriginal(s, message.conversationId, upload)?.metadata : !replyUnavailable ? bound : undefined
+    const wantsWebpage = request === 'webpage' || !!legacy
+    if (!chatOriginal || wantsWebpage && !isHtmlOriginal(chatOriginal)) {
+      const file = wantsWebpage ? '要修改的网页文件' : '要带入工作台的文件'
+      return { taskId: undefined, turn: turn ?? startTurn(), response: `请发送${file}，或直接引用聊天里的原件。` }
+    }
+    if (bound?.messageId !== chatOriginal.messageId || bound.sha256 !== chatOriginal.sha256) previous = undefined
+    const priorInstructions = [review?.messageId === chatOriginal.messageId ? review.text : undefined, legacy?.text].filter(Boolean).join('\n\n')
+    const available = 8000 - text.length - 2
+    if (priorInstructions && available > 0) goal = `${priorInstructions.slice(0, available)}\n\n${text}`
+  } else if (setupKind === 'document') {
     const namesLibrary = assistantWorkspaceNamesLibraryOriginal(originalAnswer)
     const replyFile = replyTo && s.fileDocumentForMessage(replyTo, message.conversationId)
     const upload = selectedFile ?? (replyFile ? replyTo : !replyTo && !replyUnavailable && kind ? adjacentAssistantChatUpload(s, message) : undefined)
@@ -265,14 +333,16 @@ export function assistantWorkspaceChat(s: ChatService, message: ChatMessage, age
   const filenameInTask = chatOriginal?.filename ?? (libraryOriginal
     ? new ResearchLibraryService(s.db, s.c.actor).pageSource(libraryOriginal.id, libraryOriginal.version).metadata.filename
     : previous && (chatOriginalGrant(s, setup, previous.group)?.metadata.filename ?? originalGrant(s, previous.doc, previous.group)?.filename))
+  const title = handoff && filenameInTask ? `${isHtmlOriginal(chatOriginal) ? '网页修改' : '文件处理'} · ${filenameInTask}`.slice(0, 200)
+    : setup.kind === 'paper' ? '论文写作' : '文档修改'
   const taskId = previous ? String(previous.row.id) : createActiveAssistantWork(s, {
-    title: setup.kind === 'paper' ? '论文写作' : '文档修改', goal: text,
+    title, goal,
     contactIds: [agentId], agentContactId: agentId,
   }, { turnId: turn.id, conversationId: message.conversationId, messageId: message.id }, setup).id
   const response = setup.kind === 'document'
     ? !filenameInTask ? '要改哪份文档？'
       : setup.sourceImported ? `「${filenameInTask}」已在这项任务的工作区。`
-        : `${previous ? '' : '文档修改任务建好了。'}工作台接手后会添加「${filenameInTask}」。`
+        : `${previous || handoff ? '' : '文档修改任务建好了。'}工作台接手后会添加「${filenameInTask}」。`
     : setup.workspaceReady ? '论文写作工作区已创建，可以打开查看。' : '论文写作任务已创建，等待桌面工作台创建工作区。'
   return { taskId, response, turn }
 }

@@ -141,6 +141,18 @@ it('injects only platform/group lab rules, same-group memory and title/status; m
   expect(conversationRulesContext(s.db,{id:g.id,kind:'group',labId:null},'member_A').rules.map(r=>r.layer)).toEqual(['system'])
 })
 
+it('keeps personal workbench phrases in group chat without creating a private task',async()=>{
+  const s=await setup(),group=await s.create(null),agentContactId=`group_assistant_${group.id}`
+  for(const phrase of ['我想在工作台做一个网页修改','弄到工作台里面去']){
+    expect((await s.call('agentChatMessage',{text:phrase},group.id)).status).toBe(403)
+    const sent=await s.call('sendChatMessage',{text:`@群助理 ${phrase}`,intent:'ask_agent',agentContactId,
+      mentions:[{contactId:agentContactId,start:0,end:4}],budget:{maxTokens:4000,maxSeconds:90}},group.id)
+    expect(sent.status,sent.raw).toBe(201)
+    expect(sent.data.turn).not.toHaveProperty('assistantReceipt')
+  }
+  expect(s.db.prepare('SELECT count(*) n FROM personal_work_tasks').get()!.n).toBe(0)
+})
+
 it('learns group feedback only for its speaker and group', async () => {
   const s = await setup()
   await s.call('updateLabAiSettings',{expectedVersion:0,enabled:true,model:'deepseek-flash',apiKey:'sk-synthetic-only'},'lab_synthetic')
