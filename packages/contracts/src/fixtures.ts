@@ -82,7 +82,8 @@ export const endpointExamples = Object.fromEntries(Object.entries(routes).map(([
   const memoryEntry = { title: '核对合成实验条件', text: '先集中核对合成样本，再确定对照组。', kind: 'decision', status: 'active' }
   if (name.startsWith('save') && name.endsWith('ScopedMemory'))
     (request as { body: unknown }).body = memoryEntry
-  const response = name === 'content' || name === 'researchFileContent' ? new Uint8Array([120]) : sample(z.toJSONSchema(route.response, { unrepresentable: 'any' }) as JsonShape)
+  const response = name === 'content' || name === 'researchFileContent' || name === 'assistantWorkbenchChatSourceContent' ? new Uint8Array([120]) : sample(z.toJSONSchema(route.response, { unrepresentable: 'any' }) as JsonShape)
+  if (name === 'assistantWorkbenchChatSource') (response as { data: { filename: string } }).data.filename = 'synthetic.md'
   if (name.endsWith('ScopedMemory')) (response as { data: unknown }).data = {
     current: `# 当前记忆\n\n## ${memoryEntry.title}\n\n${memoryEntry.text}\n`,
     log: `# 记忆记录\n\n- ${at} 新增：${memoryEntry.title}\n`,

@@ -12,6 +12,7 @@ import { ResearchTurnStatus } from "./ResearchTurnStatus";
 import type { SentFileContext } from "./useScopedFileSender";
 import { firstPartyFile, maxAgentFileBytes } from "./firstPartyFile";
 import { retryableAgentFileError } from "./agent-file-errors";
+import { agentFileSdkKey } from "./agent-file-key";
 import { isVisitingPersonalAgent } from "./agent-consultation";
 
 type ReadBody = RequestFor<"agentFileMessage">["body"];
@@ -49,9 +50,7 @@ function failureMessage(error: unknown) {
   return error instanceof Error ? error.message : "阅读未完成，请稍后重试。";
 }
 async function fileKey(clientMsgID?: string) {
-  if (!clientMsgID) return crypto.randomUUID();
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(clientMsgID));
-  return `agent-file-sdk-${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")}`;
+  return await agentFileSdkKey(clientMsgID) ?? crypto.randomUUID();
 }
 export function canReadSdkFile(message: MessageItem) {
   const conversation = useConversationStore.getState().currentConversation;

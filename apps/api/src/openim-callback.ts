@@ -7,6 +7,7 @@ import { serviceFor } from './execution-worker.js'
 import { OpenImBridge } from './openim-bridge.js'
 import { fail } from './errors.js'
 import { retractMessage } from './chat-message-actions.js'
+import { nativeChatOriginalRevokeKey } from './assistant-chat-originals.js'
 
 type Body=Record<string,unknown>
 const unwrap=(value:unknown)=>value&&typeof value==='object'&&'value' in value?(value as {value:unknown}).value:value
@@ -168,6 +169,17 @@ export class OpenImCallbacks {
       }
       // A durable intent handles revoke arriving before the asynchronous send callback.
       this.db.prepare('INSERT OR IGNORE INTO im_callback_receipts(event_key,body_hash,received_at) VALUES (?,?,?)').run(hash(`revoke:${id}:${body.sendID}:${body.clientMsgID}`),hash('native-revoke'),new Date().toISOString())
+      if (conversation.kind === 'personal') {
+        // The file reading route keys its canonical upload by the original SDK message.
+        const digest = hash(body.clientMsgID)
+        for (const key of [`agent-file-sdk-${digest}`, `agent-file-send-sdk-${digest}`]) {
+          const file = this.db.prepare(`SELECT json_extract(response_json,'$.data.message.id') message_id FROM idempotency_results
+            WHERE actor_id=? AND resource_id=? AND command='agentFileMessage' AND key=?`).get(actor.id,id,key)
+          if (typeof file?.message_id === 'string' && chat.fileDocumentForMessage(file.message_id, id)) retractMessage(chat,id,file.message_id)
+          this.db.prepare('INSERT OR IGNORE INTO im_callback_receipts(event_key,body_hash,received_at) VALUES (?,?,?)')
+            .run(nativeChatOriginalRevokeKey(id,actor.id,key),hash('native-file-revoke'),new Date().toISOString())
+        }
+      }
     }catch{/* Unknown or no-longer-authorized callbacks never grant authority. */}
     return {errCode:0,errMsg:''}
   }

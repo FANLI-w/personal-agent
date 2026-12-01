@@ -22,7 +22,7 @@ import type {
   TaskSource,
   TaskChatContext,
 } from "../../../../integrations/deepseek-harness/desktop/task-workspace";
-const { DshTaskWorkspace, TeamExecution, taskKey, localDeviceId, digestContext, greetingOnly, WorkContext, ScopedMemorySnapshot, verifiedTaskDiscussion, effectivePersonalPreferences, nativePreferenceInput, WorkbenchSetupGrant } =
+const { DshTaskWorkspace, TeamExecution, taskKey, localDeviceId, digestContext, greetingOnly, WorkContext, ScopedMemorySnapshot, verifiedTaskDiscussion, effectivePersonalPreferences, nativePreferenceInput, WorkbenchSetupGrant, WorkspaceSetupChatOriginal } =
   require("./localDshRuntime") as typeof import("../../../../integrations/deepseek-harness/desktop/local-runtime");
 type Connection = {
   account: Awaited<ReturnType<typeof dshAccount>>;
@@ -276,7 +276,7 @@ export function registerTaskDshBridge(
   }
   async function source(
     c: Connection,
-    selected: { kind: "artifact" | "library"; id: string; version: number },
+    selected: Pick<TaskSource, 'kind' | 'id' | 'version'> & { sha256?: string },
     target: TaskTarget,
   ) {
     if (
@@ -285,6 +285,13 @@ export function registerTaskDshBridge(
       !Number.isInteger(selected.version)
     )
       throw Error("资料标识无效。");
+    if (selected.kind === 'chat') {
+      if (target.kind !== 'personal' || selected.version !== 1 || !selected.sha256) throw Error('原件不属于当前任务。');
+      const url = `/api/v1/work/tasks/${target.taskId}/workbench-setup/chat-original/${selected.id}`;
+      const metadata = WorkspaceSetupChatOriginal.parse(await business(c, url));
+      if (metadata.messageId !== selected.id || metadata.sha256 !== selected.sha256) throw Error('任务原件已变化。');
+      return { metadata, url };
+    }
     if (selected.kind === "artifact") {
       const a = await business(c, `/api/v1/artifacts/${selected.id}`);
       if (
@@ -396,6 +403,7 @@ export function registerTaskDshBridge(
   }
   async function importTaskSource(a: Awaited<ReturnType<typeof authorized>>,
     selected: Pick<TaskSource, "kind" | "id" | "version">, check: () => Promise<unknown>, expectedSha?: string) {
+      if (selected.kind !== 'library' && selected.kind !== 'artifact') throw Error('资料类型无效。');
       const target = a.context;
       const s = await source(a.c, selected, target);
       if (expectedSha && s.metadata.sha256 !== expectedSha) throw Error("任务资料版本的校验值已变化。");
@@ -554,29 +562,43 @@ export function registerTaskDshBridge(
     return `workbench-${requestId}.${format}`;
   }
   const jobFlights = new Set<string>();
-  async function runAssistantWorkspaceSetup(scope: RunnerScope, deviceId: string) {
+  async function runAssistantWorkspaceSetup(scope: RunnerScope, deviceId: string, chatOriginals: boolean) {
     const a = await authorized(scope.event, scope.target, true, true);
     if (a.c.account.identity !== scope.identity || a.c.account.lease !== scope.lease ||
       a.task.id !== scope.target.taskId || !a.task.fileDeliverySupported || a.task.workbenchJob) return false;
-    const url = `/api/v1/work/tasks/${scope.target.taskId}/workbench-setup`;
+    const setupPath = `/api/v1/work/tasks/${scope.target.taskId}/workbench-setup`;
+    const url = setupPath + (chatOriginals ? '?originals=chat-v1' : '');
     const grant = async () => WorkbenchSetupGrant.parse(await business(a.c, url, { action: 'claim', requestId: scope.requestId, deviceId }));
     const first = await grant();
     if (first.requestId !== scope.requestId) return false;
     const check = async () => {
       const current = await grant();
       if (current.requestId !== scope.requestId || current.claimToken !== first.claimToken ||
-        JSON.stringify(current.source) !== JSON.stringify(first.source)) throw Error('建立工作区的当前授权已变化。');
+        JSON.stringify(current.source) !== JSON.stringify(first.source) ||
+        JSON.stringify(current.chatSource) !== JSON.stringify(first.chatSource)) throw Error('建立工作区的当前授权已变化。');
     };
     const binding = await a.store.open(a.context);
     if (binding.deviceId !== deviceId) throw Error('任务工作区设备标识已变化。');
     const acknowledge = async (sourceSha256?: string) => WorkbenchSetupGrant.parse(await business(a.c, url, {
       action: 'ready', requestId: scope.requestId, deviceId, claimToken: first.claimToken, ...(sourceSha256 ? { sourceSha256 } : {}),
-    }, `${scope.requestId}-${first.claimToken}-${sourceSha256 ? 'source' : 'workspace'}`));
+    }, `${scope.requestId}-${first.claimToken}-${sourceSha256 ? 'source' : 'workspace'}${chatOriginals ? '-chat-v1' : ''}`));
     if (!first.workspaceReady) await acknowledge();
     if (first.source) {
       await check();
       await importTaskSource(a, { kind: 'library', id: first.source.id, version: first.source.version }, check, first.source.sha256);
       await acknowledge(first.source.sha256);
+    }
+    if (first.chatSource) {
+      const { messageId, filename, byteLength, sha256 } = first.chatSource;
+      await a.coordinator.idle(a.context);
+      await check();
+      const bytes = await business(a.c, `${setupPath}/chat-original`, {
+        requestId: scope.requestId, claimToken: first.claimToken, deviceId,
+      }, undefined, true);
+      if (bytes.length !== byteLength) throw Error('原件未完整下载，请重试。');
+      await check();
+      await a.store.importSource(a.context, { kind: 'chat', id: messageId, version: 1, filename, sha256 }, bytes);
+      await acknowledge(sha256);
     }
     return true;
   }
@@ -584,14 +606,20 @@ export function registerTaskDshBridge(
   async function runPendingAssistantWorkspaceSetup(event: Electron.IpcMainInvokeEvent, c: Connection) {
     const deviceId = await localDeviceId(path.join(app.getPath('userData'), 'task-workspaces', c.account.identity));
     try {
-      const jobs = await business(c, `/api/v1/me/workbench-setups?deviceId=${deviceId}`);
+      const url = `/api/v1/me/workbench-setups?deviceId=${deviceId}`;
+      let chatOriginals = true;
+      const jobs = await business(c, `${url}&originals=chat-v1`).catch(error => {
+        if (error.status !== 400) throw error;
+        chatOriginals = false;
+        return business(c, url);
+      });
       if (!Array.isArray(jobs)) return;
       for (const job of jobs.slice(0, 20)) {
         if (!job || typeof job.taskId !== 'string' || !workId.test(job.taskId) ||
           typeof job.requestId !== 'string' || !workId.test(job.requestId)) continue;
         const target = { kind: 'personal' as const, taskId: job.taskId };
         const scope = { event, target, identity: c.account.identity, lease: c.account.lease, requestId: job.requestId };
-        try { if (await runAssistantWorkspaceSetup(scope, deviceId)) return; }
+        try { if (await runAssistantWorkspaceSetup(scope, deviceId, chatOriginals)) return; }
         catch { await c.account.valid(); }
       }
     } catch (error) {

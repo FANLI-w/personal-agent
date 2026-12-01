@@ -44,6 +44,7 @@ import {planningModelRuntime} from './planning-model.js'
 import { isLabManager, managerInvites, createManagerInvite, revokeManagerInvite } from './invite-management.js'
 import { labAiRuntime, labAiSettings, updateLabAiSettings } from './lab-ai-settings.js'
 import { extractAgentFile } from './agent-files.js'
+import { assistantWorkspaceChatSourceContent } from './assistant-workspace-setup.js'
 import { ChatService } from './chat.js'
 import { beginConnectionProbe, finishConnectionProbe } from './agent-connections.js'
 import { callExternalAgent, type ExternalAgentCall } from './external-agent-client.js'
@@ -227,7 +228,18 @@ export function createServer(config: Config, options:{imClient?:OpenImClient;ext
         const controller=new AbortController();request.raw.once('aborted',()=>controller.abort());reply.raw.once('close',()=>{if(!reply.raw.writableEnded)controller.abort()})
         const extraction=await extractAgentFile(input.body,controller.signal)
         if(controller.signal.aborted)fail('INVALID_STATE')
-        return transaction(connection,()=>{const chat=authorized();const result=chat.run('agentFileMessage',input,extraction);reconcileChat(connection,config);return result})
+        let chat: ChatService | undefined
+        try { return transaction(connection,()=>{chat=authorized();const result=chat.run('agentFileMessage',input,extraction);reconcileChat(connection,config);return result}) }
+        catch(error) { if (chat) cleanBlobs(chat.c.createdBlobs); throw error }
+      }
+      if (name === 'assistantWorkbenchChatSourceContent') {
+        const input = parsed.data as RequestFor<'assistantWorkbenchChatSourceContent'>
+        const bytes = transaction(connection, () => {
+          const actor = authenticate(connection, token)
+          requireCsrf(actor, request.headers['x-csrf-token'])
+          return assistantWorkspaceChatSourceContent(new ChatService(new Collaboration(connection, actor, config.blobRoot), config), input.params.id, input.body)
+        })
+        return reply.type('application/octet-stream').header('Content-Disposition', 'attachment').send(bytes)
       }
       if(name==='probeAgentConnection'){
         const input=parsed.data as RequestFor<'probeAgentConnection'>

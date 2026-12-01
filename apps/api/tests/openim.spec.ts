@@ -98,7 +98,7 @@ async function setup(configured=true, androidPush=false){
     clients[sessionIndex]={cookie,csrf:session.json().data.csrfToken,token:cookie.slice('rap_session='.length)}
   }
   for(let index=0;index<accounts.length;index++)await login(index)
-  async function request(name:RouteName,body:unknown=null,params:Record<string,string>={},actor=0,keyValue=randomUUID(),headers:Record<string,string>={}){
+  async function request(name:RouteName,body:unknown=null,params:Record<string,string>={},actor=0,keyValue:string=randomUUID(),headers:Record<string,string>={}){
     const route=routes[name],response=await app.inject({method:route.method,url:route.path.replace(/\{(\w+)\}/g,(_,k:string)=>params[k]!),headers:{origin:config.origin,cookie:clients[actor]!.cookie,'x-csrf-token':clients[actor]!.csrf,'idempotency-key':keyValue,...headers},...(route.method==='GET'?{}:{payload:body as B})})
     return {status:response.statusCode,value:response.json(),raw:response.body}
   }
@@ -830,6 +830,38 @@ describe('OpenIM bridge with explicit synthetic management adapter, not live ser
     await s.callback('callbackBeforeAfterMsgCommand',{...revoke,clientMsgID:undefined},undefined,operator)
     expect(s.db.prepare('SELECT count(*) n FROM chat_message_retractions').get()!.n).toBe(2)
   })
+  it('binds the staged Markdown upload to authenticated OpenIM retractions, including a withdrawal racing the API',async()=>{
+    const s=await setup(),session=(await s.request('imSession',{platformID:5})).value.data
+    const other=(await s.request('imSession',{platformID:5},{},1)).value.data
+    const operator={userID:session.user.userID,platform:'Web'},id=session.coordinator.researchConversationId
+    const clientMsgID='synthetic-staged-markdown',draft=Buffer.from('# Synthetic study\r\n这份原件保留换行。\r\n')
+    const sha256=createHash('sha256').update(draft).digest('hex')
+    const payload={filename:'合成研究.md',mediaType:'text/markdown',contentBase64:draft.toString('base64')}
+    const upload=(nativeId:string,purpose='send-')=>s.request('agentFileMessage',payload,{id},0,
+      `agent-file-${purpose}sdk-${createHash('sha256').update(nativeId).digest('hex')}`)
+    const native={sendID:operator.userID,recvID:session.coordinator.peerUserID,senderPlatformID:5,msgFrom:100,contentType:105,
+      content:JSON.stringify({fileName:payload.filename,fileSize:draft.length}),clientMsgID,seq:12}
+    expect((await s.callback('callbackBeforeSendSingleMsgCommand',native)).value.nextCode).toBe(0)
+    expect((await s.callback('callbackAfterSendSingleMsgCommand',native)).value.errCode).toBe(0)
+    const attached=await upload(clientMsgID)
+    expect(attached.status,attached.raw).toBe(201)
+    expect((await upload(clientMsgID)).value.data.message.id).toBe(attached.value.data.message.id)
+    const selected=await s.request('agentChatMessage',{text:'我想在工作台做一个文档修改查看的任务，帮我创立一个'},{id})
+    expect(selected.value.data.turn.assistantReceipt).toMatchObject({kind:'work_task',status:'ready'})
+    const taskId=selected.value.data.turn.assistantReceipt.taskId,messageId=attached.value.data.message.id
+    expect((await s.request('assistantWorkbenchChatSource',null,{id:taskId,messageId})).value.data).toMatchObject({filename:payload.filename,sha256})
+    const revoke={userID:operator.userID,sendID:operator.userID,conversationID:session.coordinator.imConversationID,seq:12,clientMsgID}
+    await s.callback('callbackBeforeAfterMsgCommand',revoke,undefined,{userID:other.user.userID,platform:'Web'})
+    expect((await s.request('assistantWorkbenchChatSource',null,{id:taskId,messageId})).status).toBe(200)
+    await s.callback('callbackBeforeAfterMsgCommand',revoke,undefined,operator)
+    expect((await s.request('assistantWorkbenchChatSource',null,{id:taskId,messageId})).status).toBe(404)
+    expect((await s.request('chatMessageDetails',null,{id,messageId})).value.data.withdrawn).toBe(true)
+    expect((await upload(clientMsgID)).status).toBe(403)
+    const racingId='synthetic-staged-racing-markdown'
+    await s.callback('callbackBeforeAfterMsgCommand',{...revoke,clientMsgID:racingId},undefined,operator)
+    expect((await upload(racingId)).status).toBe(403)
+    expect((await upload(racingId,'')).status).toBe(403)
+  })
   it('requires sessions/CSRF and returns honest unavailable without credentials',async()=>{
     const s=await setup(false),response=await s.request('imSession',{platformID:5})
     expect(response.value.data).toMatchObject({status:'unavailable',reason:'not_configured',user:null,configuration:null})
@@ -1185,7 +1217,7 @@ describe('OpenIM bridge with explicit synthetic management adapter, not live ser
     const names=['001-foundation.sql','002-collaboration.sql','003-invitation-decisions.sql','004-discovery.sql','005-coordination.sql','006-execution.sql','007-authorized-reuse.sql','008-pilot-operations.sql','009-invite-registration.sql','010-lab-invite-management.sql','011-lab-ai-settings.sql','012-research-chat.sql','013-chat-viewer-state.sql','014-agent-contacts.sql']
     for(const [index,name] of names.entries()){const sql=readFileSync(new URL(`../migrations/${name}`,import.meta.url),'utf8');db.exec(sql);db.prepare('INSERT INTO schema_migrations VALUES (?,?,?)').run(index+1,createHash('sha256').update(sql).digest('hex'),'2026-01-01T00:00:00Z')}
     seed(db,'test');db.prepare("INSERT INTO chat_conversations VALUES ('old','lab_synthetic','member_A','personal','old_scope','{}')").run();db.prepare("INSERT INTO chat_messages VALUES ('old_message','old',1,'{}')").run()
-    migrate(db);migrate(db);checkDatabase(db);expect(db.prepare('SELECT count(*) n FROM schema_migrations').get()!.n).toBe(52)
+    migrate(db);migrate(db);checkDatabase(db);expect(db.prepare('SELECT count(*) n FROM schema_migrations').get()!.n).toBe(53)
     expect(db.prepare('SELECT count(*) n FROM chat_messages').get()!.n).toBe(1);expect(db.prepare('SELECT count(*) n FROM im_message_outbox').get()!.n).toBe(0)
   })
 })

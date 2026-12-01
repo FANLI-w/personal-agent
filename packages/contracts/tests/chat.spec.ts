@@ -48,6 +48,8 @@ describe('CHAT1 dispatch and sharing boundaries', () => {
       [routes.assistantWorkbenchJobs, 'GET', '/me/workbench-jobs'],
       [routes.assistantWorkbenchSetups, 'GET', '/me/workbench-setups'],
       [routes.updateAssistantWorkbenchSetup, 'POST', '/work/tasks/{id}/workbench-setup'],
+      [routes.assistantWorkbenchChatSource, 'GET', '/work/tasks/{id}/workbench-setup/chat-original/{messageId}'],
+      [routes.assistantWorkbenchChatSourceContent, 'POST', '/work/tasks/{id}/workbench-setup/chat-original'],
       [routes.blockAssistantWorkbenchJob, 'POST', '/work/tasks/{id}/workbench-job/blocked'],
       [routes.myResearchDirections, 'GET', '/me/research-directions'],
       [routes.updateMyResearchDirections, 'POST', '/me/research-directions'],

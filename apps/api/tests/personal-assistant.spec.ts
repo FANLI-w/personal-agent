@@ -42,6 +42,7 @@ export async function setup(models=true){
   const clients:{cookie:string;csrf:string;id:string;username:string}[]=[]
   const raw=async(path:string,body:unknown,method:string,actor:number,key:string)=>{
     const response=await fetch(url+path,{method,headers:{origin:config.origin,'content-type':'application/json','idempotency-key':key,...(clients[actor]?{cookie:clients[actor].cookie,'x-csrf-token':clients[actor].csrf}:{})},...(method==='GET'?{}:{body:JSON.stringify(body)})})
+    if(response.headers.get('content-type')==='application/octet-stream')return {status:response.status,value:Buffer.from(await response.arrayBuffer()),text:'[binary response]',cookie:''}
     const text=await response.text();return {status:response.status,value:JSON.parse(text),text,cookie:response.headers.get('set-cookie')?.split(';')[0]??''}
   }
   const call=async(name:RouteName,body:unknown=null,params:Record<string,string>={},actor=0,query='',key=randomUUID())=>{const route=routes[name];return raw(route.path.replace(/\{(\w+)\}/g,(_,k:string)=>params[k]!)+query,body,route.method,actor,key)}
@@ -576,7 +577,7 @@ it('migration017→020 changes no old table row and is repeatable',async()=>{
  s.db.exec(rewindCompanionMigrations+'DROP TABLE IF EXISTS agent_consultations; DELETE FROM schema_migrations WHERE version=43; DROP TABLE IF EXISTS assistant_greetings; DELETE FROM schema_migrations WHERE version=42; DROP TABLE IF EXISTS assistant_topic_curator_jobs; DROP TABLE IF EXISTS assistant_topic_revisions; DROP TABLE IF EXISTS assistant_topics; DELETE FROM schema_migrations WHERE version=41; DROP TABLE IF EXISTS assistant_project_events; DROP TABLE IF EXISTS assistant_project_commitments; DROP TABLE IF EXISTS assistant_projects; DROP VIEW IF EXISTS assistant_memory_index; DROP TABLE IF EXISTS assistant_memory_compression_jobs; DROP TABLE IF EXISTS assistant_memory_revisions; DROP TABLE IF EXISTS assistant_memories; DELETE FROM schema_migrations WHERE version>=37; DROP TABLE IF EXISTS assistant_feedback; DROP TABLE IF EXISTS group_dialogue_preferences; DELETE FROM schema_migrations WHERE version=36; DROP TABLE IF EXISTS group_notices; DROP TABLE IF EXISTS group_governance_events; DROP TABLE IF EXISTS group_retired_agents; DELETE FROM schema_migrations WHERE version=35; DROP TABLE IF EXISTS personal_work_rule_revisions; DROP TABLE IF EXISTS personal_work_rules; DELETE FROM schema_migrations WHERE version=34; DROP TABLE IF EXISTS team_library_repositories; DELETE FROM schema_migrations WHERE version=33; DROP TABLE IF EXISTS library_index_entries; DELETE FROM schema_migrations WHERE version=32; DROP TABLE task_handoffs; DELETE FROM schema_migrations WHERE version=31; DROP TABLE team_work; DROP TABLE work_executions; DROP TABLE work_devices; DELETE FROM schema_migrations WHERE version=30; DROP TABLE work_context_revisions; DROP TABLE work_context_records; DELETE FROM schema_migrations WHERE version=29; DROP TABLE chat_message_retractions; DROP TABLE chat_message_relations; DELETE FROM schema_migrations WHERE version=28; DROP TABLE deleted_personal_agents; DROP TABLE peer_library_signals; DROP TABLE peer_library_requests; DROP TABLE peer_library_devices; DROP TABLE chat_turn_lab_contexts; DROP TABLE research_collection_labs; DROP TABLE lab_member_invitations; DROP TABLE member_lab_contexts; DROP VIEW effective_lab_memberships; DROP TABLE lab_memberships; DROP TABLE feishu_library_sources; DROP TABLE feishu_previews; DROP TABLE feishu_connections; DROP TABLE feishu_oauth_states; DROP TABLE research_agent_bindings; DROP TABLE research_file_pages; DROP TABLE research_file_versions; DROP TABLE research_files; DROP TABLE research_collections; DROP TABLE installed_skill_uses; DROP TABLE installed_skill_versions; DROP TABLE installed_skills; DROP TABLE social_groups; DROP TABLE personal_work_participants; DROP TABLE personal_work_tasks; DROP TABLE capability_publications; DROP TABLE personal_followup_runs; DROP TABLE personal_followups; DROP TABLE personal_memory_revisions; DROP TABLE personal_memories; DROP TABLE personal_memory_settings; DELETE FROM schema_migrations WHERE version>=18')
  const tables=s.db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(r=>String(r.name))
  const digest=()=>Object.fromEntries(tables.filter(t=>t!=='schema_migrations').map(t=>[t,createHash('sha256').update(JSON.stringify(s.db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all())).digest('hex')]))
- const before=digest();migrate(s.db);migrate(s.db);expect(digest()).toEqual(before);expect(s.db.prepare('SELECT max(version) v FROM schema_migrations').get()!.v).toBe(52);expect(s.db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+ const before=digest();migrate(s.db);migrate(s.db);expect(digest()).toEqual(before);expect(s.db.prepare('SELECT max(version) v FROM schema_migrations').get()!.v).toBe(53);expect(s.db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 })
 
 describe('recurring reminders and persistent local Agent jobs; synthetic model callbacks',{timeout:30000},()=>{
@@ -1040,12 +1041,17 @@ describe('model-driven project entry from the actual personal chat',{timeout:300
 })
 
 describe('assistant task workspace setup over the regular private chat route',{timeout:30000},()=>{
+ const command='我想在工作台做一个文档修改查看的任务，帮我创立一个'
+ const bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('# Synthetic Markdown\r\n\r\n原件正文及末尾空格  \r\n')])
+ const md={filename:'原件 草稿.md',mediaType:'text/markdown',contentBase64:bytes.toString('base64')}
+ const sha256=createHash('sha256').update(bytes).digest('hex')
+
  it('creates a durable task without a model, queues the workstation, and makes the screenshot followups refer to one task',async()=>{
   const s=await setup(false),own=await s.own(),id=own.conversation.id
   const key=randomUUID(),send=(text:string,key?:ReturnType<typeof randomUUID>)=>s.call('agentChatMessage',{text,continuous:true},{id},0,'',key)
   const message=async(messageId:string)=>(await s.call('chatMessageDetails',null,{id,messageId})).value.data.message
   const jobs=(deviceId:string,actor=0)=>s.call('assistantWorkbenchSetups',null,{},actor,`?deviceId=${deviceId}`)
-  const first=await send('我想在工作台做一个文档修改查看的任务',key)
+  const first=await send(command,key)
   expect(first.status,first.text).toBe(201)
   const taskId=first.value.data.turn.assistantReceipt.taskId
   for(const phrase of ['工作台上面','没建好我让你来建','帮我建个文档修改任务']){
@@ -1053,7 +1059,7 @@ describe('assistant task workspace setup over the regular private chat route',{t
    expect(reply.value.data.turn).toMatchObject({status:'succeeded',assistantReceipt:{taskId}})
    expect((await message(reply.value.data.turn.outputMessageId)).text).toBe('要改哪份文档？')
   }
-  const replay=await send('我想在工作台做一个文档修改查看的任务',key)
+  const replay=await send(command,key)
   expect(replay.value.data.turn.id).toBe(first.value.data.turn.id)
   expect(s.count('personal_work_tasks')).toBe(1)
   expect(s.count('chat_attempts')).toBe(0)
@@ -1086,6 +1092,125 @@ describe('assistant task workspace setup over the regular private chat route',{t
   expect(s.count('personal_work_tasks')).toBe(2)
  })
 
+ it('retains the adjacent authenticated upload bytes and fences copies to the current owner and setup lease',async()=>{
+  const s=await setup(),{conversation:{id}}=await s.own(),deviceId=randomUUID(),otherDevice=randomUUID()
+  const uploaded=await s.call('agentFileMessage',md,{id})
+  expect(uploaded.status,uploaded.text).toBe(201)
+  const messageId=uploaded.value.data.message.id
+  expect(uploaded.value.data.message.files[0]).toMatchObject({filename:md.filename,byteLength:bytes.length,sha256})
+  const used=await s.tick(async input=>{
+   expect(input.prompt).toContain('Synthetic Markdown')
+   expect(input.prompt).not.toContain(md.contentBase64)
+   return modelResult('读到了这份合成稿。')
+  })
+  expect(used).toBe(true)
+  const request=await s.call('agentChatMessage',{text:command,continuous:true},{id})
+  expect(request.status,request.text).toBe(201)
+  const taskId=request.value.data.turn.assistantReceipt.taskId
+  expect(request.value.data.turn.status).toBe('succeeded')
+  const receipt=await s.call('chatMessageDetails',null,{id,messageId:request.value.data.turn.outputMessageId})
+  expect(receipt.value.data.message.text).toBe('文档修改任务建好了，工作台接手后会把原件放进去。')
+  expect(s.count('personal_work_tasks')).toBe(1)
+  expect(s.count('chat_attempts')).toBe(1)
+  expect(await s.tick(async()=>{throw Error('must not call a model for setup')})).toBe(false)
+  const status=async()=>(await s.call('workbench',null,{},0,'?category=ongoing')).value.data.find((item:{taskId:string})=>item.taskId===taskId).progress.label
+  expect(await status()).toBe('等待桌面工作台')
+
+  const detachedBackup=join(s.dir,'assistant-original-backup'),restored=join(s.dir,'assistant-original-restore')
+  await s.stop()
+  const blob=s.db.prepare('SELECT blob_key FROM assistant_chat_originals WHERE message_id=?').get(messageId)!.blob_key as string
+  expect(backup(s.config,detachedBackup,'synthetic','a'.repeat(40),'synthetic-original').artifacts).toBe(1)
+  expect(restore(detachedBackup,restored,'synthetic').artifacts).toBe(1)
+  expect(readFileSync(join(restored,'blobs',blob))).toEqual(bytes)
+  await s.restart()
+
+  const jobs=(actor=0,modern=false)=>s.call('assistantWorkbenchSetups',null,{},actor,`?deviceId=${deviceId}${modern?'&originals=chat-v1':''}`)
+  const [{requestId}]=(await jobs()).value.data
+  expect((await jobs(1,true)).value.data).toEqual([])
+  const claim={action:'claim',requestId,deviceId}, optedIn='?originals=chat-v1'
+  const update=(body:unknown,modern=true,actor=0)=>s.call('updateAssistantWorkbenchSetup',body,{id:taskId},actor,modern?optedIn:'')
+  const legacy=await update(claim,false)
+  expect(legacy.value.data).toEqual({requestId,claimToken:expect.any(String),workspaceReady:false})
+  const lease={requestId,deviceId,claimToken:legacy.value.data.claimToken}
+  expect((await update({action:'ready', ...lease},false)).status).toBe(200)
+  expect((await jobs()).value.data).toEqual([])
+  expect((await jobs(0,true)).value.data).toEqual([{taskId,requestId}])
+  expect((await update(claim)).value.data).toMatchObject({workspaceReady:true,chatSource:{messageId,filename:md.filename,byteLength:bytes.length,sha256}})
+  expect(await status()).toBe('等待桌面工作台添加原件')
+  const download=(body=lease,actor=0)=>s.call('assistantWorkbenchChatSourceContent',body,{id:taskId},actor)
+  expect((await download(lease,1)).status).toBe(404)
+  expect((await download({...lease,deviceId:otherDevice})).status).toBe(403)
+  expect((await download({...lease,claimToken:randomUUID()})).status).toBe(403)
+  expect((await download({...lease,requestId:randomUUID()})).status).toBe(403)
+  const original=await download()
+  expect(original.status,original.text).toBe(200)
+  expect(original.value).toEqual(bytes)
+  expect((await update({action:'ready', ...lease,sourceSha256:sha256},false)).status).toBe(403)
+  expect((await update({action:'ready', ...lease,sourceSha256:sha256})).status).toBe(200)
+  expect(await status()).toBe('工作区已创建，原件已添加')
+  expect((await download()).status).toBe(403)
+  expect((await s.call('assistantWorkbenchChatSource',null,{id:taskId,messageId})).value.data.sha256).toBe(sha256)
+  const work=await s.call('personalWorkTask',null,{id:taskId})
+  expect(work.value.data).toMatchObject({status:'ready',result:null})
+ })
+
+ it('requires one current original or an explicit selection and rechecks retraction on each copy',async()=>{
+  const s=await setup(false),{conversation:{id}}=await s.own(),other=(await s.own(1)).conversation.id
+  const upload=async(conversationId=id,actor=0,filename=md.filename)=>{
+   const response=await s.call('agentFileMessage',{...md,filename},{id:conversationId},actor)
+   expect(response.status,response.text).toBe(201)
+   return response.value.data.message.id as string
+  }
+  const first=await upload(),second=await upload(id,0,'另一份原件.md')
+  const foreign=await upload(other,1)
+  const deviceId=randomUUID(),modern='?originals=chat-v1'
+  const issue=async(options:Record<string,unknown>={},commandText=command)=>{
+   const response=await s.call('agentChatMessage',{text:commandText,...options},{id})
+   expect(response.status,response.text).toBe(201)
+   const turn=response.value.data.turn,taskId=turn.assistantReceipt.taskId
+   const detail=await s.call('chatMessageDetails',null,{id,messageId:turn.outputMessageId})
+   const jobs=await s.call('assistantWorkbenchSetups',null,{},0,`?deviceId=${deviceId}&originals=chat-v1`)
+   const {requestId}=jobs.value.data.find((item:{taskId:string})=>item.taskId===taskId)
+   const result=await s.call('updateAssistantWorkbenchSetup',{action:'claim',requestId,deviceId},{id:taskId},0,modern)
+   expect(result.status,result.text).toBe(200)
+   return {taskId,reply:detail.value.data.message.text,grant:result.value.data}
+  }
+  const ambiguous=await issue()
+  expect(ambiguous.grant.chatSource).toBeUndefined()
+  expect(ambiguous.reply).toBe('要改哪份文档？')
+  await s.send(id,'先聊另一件事')
+  const otherAccount=await issue({fileSelection:{messageId:foreign}})
+  expect(otherAccount.grant.chatSource).toBeUndefined()
+  expect(otherAccount.reply).toBe('要改哪份文档？')
+  await s.send(id,'之前先讨论背景')
+  const intervening=await issue()
+  expect(intervening.grant.chatSource).toBeUndefined()
+
+  // Simulate a recorded extraction from before original-byte retention.
+  const legacy=await upload()
+  s.db.prepare('DELETE FROM assistant_chat_originals WHERE message_id=?').run(legacy)
+  const onlyExtracted=await issue({replyToMessageId:legacy})
+  expect(onlyExtracted.grant.chatSource).toBeUndefined()
+  expect(onlyExtracted.reply).toBe('要改哪份文档？')
+
+  const stale=await upload()
+  s.db.prepare("UPDATE chat_messages SET document=json_set(document,'$.createdAt','2025-01-01T00:00:00.000Z') WHERE id=?").run(stale)
+  expect((await issue()).grant.chatSource).toBeUndefined()
+  const explicit=await issue({fileSelection:{messageId:first}})
+  expect(explicit.grant.chatSource.messageId).toBe(first)
+  const reply=await issue({replyToMessageId:second},`${command}\n\n> 引用 合成账号：\n> 另一份原件.md`)
+  expect(reply.grant.chatSource.messageId).toBe(second)
+  const {requestId,claimToken}=reply.grant,lease={requestId,claimToken,deviceId}
+  expect((await s.call('updateAssistantWorkbenchSetup',{action:'ready',...lease},{id:reply.taskId},0,modern)).status).toBe(200)
+  expect((await s.call('withdrawChatMessage',{expectedVersion:1},{id,messageId:second})).status).toBe(200)
+  expect((await s.call('assistantWorkbenchChatSourceContent',lease,{id:reply.taskId})).status).toBe(404)
+  expect((await s.call('updateAssistantWorkbenchSetup',{action:'ready',...lease,sourceSha256:sha256},{id:reply.taskId},0,modern)).status).toBe(403)
+  expect((await s.call('assistantWorkbenchChatSource',null,{id:reply.taskId,messageId:second})).status).toBe(404)
+  const revoked=await issue({replyToMessageId:second})
+  expect(revoked.reply).toBe('要改哪份文档？')
+  expect(revoked.grant.chatSource).toBeUndefined()
+ })
+
  it('resumes the same task from a unique confirmed original and fences the former claimant and stale sources',async()=>{
   const s=await setup(false),own=await s.own(),id=own.conversation.id,deviceA=randomUUID(),deviceB=randomUUID()
   const first=await s.send(id,'帮我建个文档修改任务')
@@ -1111,10 +1236,6 @@ describe('assistant task workspace setup over the regular private chat route',{t
   expect((await respond()).turn.assistantReceipt.taskId).toBe(taskId)
   expect((await jobs(deviceA)).value.data).toEqual([])
   expect((await bind([collection.id],2)).status).toBe(200)
-  const chatAttachment=await s.call('agentFileMessage',{text:'就是这份',filename:'Draft.txt',mediaType:'text/plain',contentBase64:Buffer.from('Only a chat excerpt').toString('base64')},{id})
-  expect(chatAttachment.status,chatAttachment.text).toBe(201)
-  expect(chatAttachment.value.data.turn.assistantReceipt.taskId).toBe(taskId)
-  expect((await jobs(deviceA)).value.data).toEqual([])
   const identified=await s.send(id,'用资料库里的 Draft.txt')
   expect(identified.turn.assistantReceipt.taskId).toBe(taskId)
   expect(s.count('personal_work_tasks')).toBe(1)

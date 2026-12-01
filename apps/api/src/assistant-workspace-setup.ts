@@ -7,14 +7,17 @@ import { ApiError, fail } from './errors.js'
 import { ResearchLibraryService } from './research-library.js'
 import { createActiveAssistantWork, type StoredWork } from './workspace.js'
 import { assistantWorkspaceContinuation, assistantWorkspaceNamesLibraryOriginal, assistantWorkspaceOriginalName, assistantWorkspaceRequest } from './assistant-workbench-intent.js'
+import { assistantChatOriginal, readAssistantChatOriginal } from './assistant-chat-originals.js'
 
 type Row = Record<string, SQLOutputValue>
 type Original = NonNullable<WorkbenchSetupGrant['source']>
+type ChatOriginal = NonNullable<WorkbenchSetupGrant['chatSource']>
 type SetupUpdate = RequestFor<'updateAssistantWorkbenchSetup'>['body']
 export type AssistantWorkspaceSetup = {
   kind: 'document' | 'paper'
   requestId: string
   original?: Original & { messageId: string }
+  chatOriginal?: Pick<ChatOriginal, 'messageId' | 'sha256'>
   lease?: { deviceId: string; token: string; until: number }
   workspaceReady?: boolean
   sourceImported?: boolean
@@ -58,13 +61,36 @@ function originalGrant(s: ChatService, doc: StoredWork, group: Conversation): Or
   }
 }
 
+function chatOriginalGrant(s: ChatService, setup: AssistantWorkspaceSetup, group: Conversation) {
+  const selected = setup.chatOriginal
+  if (!selected) return undefined
+  const original = assistantChatOriginal(s, group.id, selected.messageId)
+  return original?.metadata.sha256 === selected.sha256 ? original : undefined
+}
+
+export function assistantWorkspaceChatSource(s: ChatService, id: string, messageId: string) {
+  const { setup, group } = readCurrentTask(s, id)
+  const original = chatOriginalGrant(s, setup, group)
+  if (!original || original.metadata.messageId !== messageId) fail('NOT_FOUND')
+  return original.metadata
+}
+
+export function assistantWorkspaceChatSourceContent(s: ChatService, id: string, input: RequestFor<'assistantWorkbenchChatSourceContent'>['body']) {
+  const { setup, group } = readCurrentTask(s, id)
+  if (setup.requestId !== input.requestId || setup.lease?.deviceId !== input.deviceId ||
+      setup.lease.token !== input.claimToken || setup.lease.until <= s.clock() || !setup.workspaceReady || setup.sourceImported) fail('FORBIDDEN')
+  const original = chatOriginalGrant(s, setup, group)
+  if (!original) fail('NOT_FOUND')
+  return readAssistantChatOriginal(original)
+}
+
 export function assistantWorkspaceSetupLabel(s: ChatService, row: Row) {
   if (row.owner_id !== s.c.actor.id || row.status !== 'active' || !read(row).workspaceSetup) return undefined
   try {
     const { doc, setup, group } = currentTask(s, row)
     if (!setup.workspaceReady) return '等待桌面工作台'
     if (setup.kind === 'paper') return '工作区已创建'
-    if (!originalGrant(s, doc, group)) return '工作区已创建，待确认原件'
+    if (!originalGrant(s, doc, group) && !chatOriginalGrant(s, setup, group)) return '工作区已创建，待确认原件'
     return setup.sourceImported ? '工作区已创建，原件已添加' : '等待桌面工作台添加原件'
   } catch (error) {
     if (!(error instanceof ApiError)) throw error
@@ -72,7 +98,7 @@ export function assistantWorkspaceSetupLabel(s: ChatService, row: Row) {
   }
 }
 
-export function pendingAssistantWorkspaceSetups(s: ChatService, deviceId: string) {
+export function pendingAssistantWorkspaceSetups(s: ChatService, deviceId: string, chatOriginals = false) {
   const liveSince = new Date(s.clock() - 45_000).toISOString()
   const rows = s.db.prepare(`SELECT * FROM personal_work_tasks WHERE owner_id=? AND status='active'
     AND json_type(document,'$.workspaceSetup')='object' AND (
@@ -83,13 +109,16 @@ export function pendingAssistantWorkspaceSetups(s: ChatService, deviceId: string
        d.device_id=json_extract(personal_work_tasks.document,'$.workspaceSetup.lease.deviceId') AND d.seen_at>?
       ))
     ) AND (coalesce(json_extract(document,'$.workspaceSetup.workspaceReady'),0)=0 OR (
-      json_type(document,'$.workspaceSetup.original')='object' AND coalesce(json_extract(document,'$.workspaceSetup.sourceImported'),0)=0
-    )) ORDER BY updated_at,id`).iterate(s.c.actor.id, deviceId, s.clock(), liveSince)
+      (json_type(document,'$.workspaceSetup.original')='object' OR
+       (?=1 AND json_type(document,'$.workspaceSetup.chatOriginal')='object')) AND
+      coalesce(json_extract(document,'$.workspaceSetup.sourceImported'),0)=0
+    )) ORDER BY updated_at,id`).iterate(s.c.actor.id, deviceId, s.clock(), liveSince, Number(chatOriginals))
   const jobs: { taskId: string; requestId: string }[] = []
   for (const row of rows) {
     try {
       const { doc, setup, group } = currentTask(s, row)
-      if (!setup.workspaceReady || !setup.sourceImported && originalGrant(s, doc, group)) jobs.push({ taskId: String(row.id), requestId: setup.requestId })
+      if (!setup.workspaceReady || !setup.sourceImported && (originalGrant(s, doc, group) || chatOriginals && chatOriginalGrant(s, setup, group)))
+        jobs.push({ taskId: String(row.id), requestId: setup.requestId })
       if (jobs.length === 20) break
     } catch (error) {
       if (!(error instanceof ApiError)) throw error
@@ -98,15 +127,20 @@ export function pendingAssistantWorkspaceSetups(s: ChatService, deviceId: string
   return jobs
 }
 
-export function updateAssistantWorkspaceSetup(s: ChatService, id: string, input: SetupUpdate, replay = false): WorkbenchSetupGrant {
+function readCurrentTask(s: ChatService, id: string) {
   const row = s.db.prepare('SELECT * FROM personal_work_tasks WHERE id=? AND owner_id=?').get(id, s.c.actor.id)
   if (!row) fail('NOT_FOUND')
-  const { doc, setup, group, agent } = currentTask(s, row)
+  return { row, ...currentTask(s, row) }
+}
+
+export function updateAssistantWorkspaceSetup(s: ChatService, id: string, input: SetupUpdate, chatOriginals: boolean, replay = false): WorkbenchSetupGrant {
+  const { row, doc, setup, group, agent } = readCurrentTask(s, id)
   if (setup.requestId !== input.requestId) fail('VERSION_CONFLICT')
   const original = originalGrant(s, doc, group)
+  const chatSource = chatOriginals ? chatOriginalGrant(s, setup, group)?.metadata : undefined
   const now = s.clock(), sameDevice = setup.lease?.deviceId === input.deviceId
   if (input.action === 'claim') {
-    if (setup.workspaceReady && (setup.sourceImported || !original)) fail('INVALID_STATE')
+    if (setup.workspaceReady && (setup.sourceImported || !original && !chatSource)) fail('INVALID_STATE')
     if (!sameDevice && (replay || setup.lease && (setup.lease.until > now || s.db.prepare(
       'SELECT 1 FROM work_devices WHERE actor_id=? AND device_id=? AND seen_at>?'
     ).get(s.c.actor.id, setup.lease.deviceId, new Date(now - 45_000).toISOString())))) fail('ALREADY_CLAIMED')
@@ -117,7 +151,7 @@ export function updateAssistantWorkspaceSetup(s: ChatService, id: string, input:
     }
   } else {
     if (!sameDevice || setup.lease?.token !== input.claimToken) fail('FORBIDDEN')
-    if (input.sourceSha256 && input.sourceSha256 !== original?.sha256) fail('FORBIDDEN')
+    if (input.sourceSha256 && input.sourceSha256 !== (original ?? chatSource)?.sha256) fail('FORBIDDEN')
     const created = !setup.workspaceReady, imported = !!input.sourceSha256 && !setup.sourceImported
     if (!replay && (created || imported)) {
       setup.workspaceReady = true
@@ -126,12 +160,12 @@ export function updateAssistantWorkspaceSetup(s: ChatService, id: string, input:
       const response = s.message(group.id, { senderContactId: agent.id, origin: 'service', text: imported
         ? '原件已添加到同一项任务的工作区，可以打开查看。'
         : '桌面工作区已为这项任务创建，可以打开查看。', mentions: [], resources: [], actionIds: [], turnId: null })
-      linkMessageReply(s, response.id, imported ? setup.original!.messageId : doc.sourceMessageId!)
+      linkMessageReply(s, response.id, imported ? (original ? setup.original!.messageId : chatSource!.messageId) : doc.sourceMessageId!)
     }
   }
   if (!setup.lease) fail('INVALID_STATE')
   return { requestId: setup.requestId, claimToken: setup.lease.token, workspaceReady: !!setup.workspaceReady,
-    ...(!setup.sourceImported && original ? { source: original } : {}) }
+    ...(!setup.sourceImported && original ? { source: original } : {}), ...(!setup.sourceImported && chatSource ? { chatSource } : {}) }
 }
 
 function relatedSetup(s: ChatService, message: ChatMessage, replyTo: string | undefined) {
@@ -152,42 +186,71 @@ function relatedSetup(s: ChatService, message: ChatMessage, replyTo: string | un
   catch (error) { if (!(error instanceof ApiError)) throw error; return undefined }
 }
 
+function adjacentChatUpload(s: ChatService, message: ChatMessage) {
+  const recent = s.db.prepare(`SELECT m.id,m.sequence,json_extract(m.document,'$.createdAt') created_at,
+    json_extract(m.document,'$.turnId') turn_id,
+    EXISTS(SELECT 1 FROM chat_turns t WHERE t.id=json_extract(m.document,'$.turnId') AND t.owner_id=?
+      AND json_type(t.request_json,'$.fileDocument')='object') has_file
+    FROM chat_messages m WHERE m.conversation_id=? AND m.sequence<? AND json_extract(m.document,'$.origin')='human'
+    AND json_extract(m.document,'$.senderContactId')=? ORDER BY m.sequence DESC LIMIT 2`)
+    .all(s.c.actor.id, message.conversationId, message.sequence, message.senderContactId!)
+  const [last, before] = recent
+  const fresh = (row: Row | undefined) => {
+    const elapsed = Date.parse(message.createdAt) - Date.parse(String(row?.created_at))
+    return elapsed >= 0 && elapsed <= 120_000
+  }
+  if (last?.has_file !== 1 || !fresh(last) || before?.has_file === 1 && fresh(before)) return undefined
+  // A reply to this upload may sit between the file and the request. Other
+  // conversation traffic makes the intended source uncertain.
+  const intervening = s.db.prepare(`SELECT 1 FROM chat_messages WHERE conversation_id=? AND sequence>? AND sequence<?
+    AND json_extract(document,'$.turnId') IS NOT ? LIMIT 1`).get(message.conversationId, last.sequence!, message.sequence, last.turn_id!)
+  return intervening ? undefined : String(last.id)
+}
+
 export function assistantWorkspaceChat(s: ChatService, message: ChatMessage, agentId: string,
-  replyTo: string | undefined, attachment: 'explicit' | 'inferred' | undefined, startTurn: () => AgentTurn) {
+  replyTo: string | undefined, selectedFile: string | undefined, startTurn: () => AgentTurn, replyUnavailable = false) {
   const text = message.text ?? ''
   const kind = assistantWorkspaceRequest(text), continuation = assistantWorkspaceContinuation(text)
   const parts = kind === 'document' ? text.split(/[，,。；;\n]/u).filter(part => part.trim()) : []
   const originalAnswer = kind === 'document' ? parts[1] ?? '' : text
   const filename = assistantWorkspaceOriginalName(originalAnswer)
-  const attachmentUnavailable = attachment === 'explicit' || attachment === 'inferred' && !assistantWorkspaceNamesLibraryOriginal(originalAnswer)
-  const identifiesAttachment = attachmentUnavailable && (replyTo || /^(?:(?:就)?(?:是|用|改|修改))?(?:这|上面(?:的)?)?(?:份|个)?(?:原件|文档|文件|附件)?[。！!]*$/u.test(text.trim()))
+  const identifiesAttachment = (selectedFile || replyTo) && /^(?:(?:就)?(?:是|用|改|修改))?(?:这|上面(?:的)?)?(?:份|个)?(?:原件|文档|文件|附件)?[。！!]*$/u.test(text.replace(/^\s*>[^\n]*$/gmu, '').trim())
   if (!kind && !continuation && !filename && !identifiesAttachment) return undefined
-  const previous = relatedSetup(s, message, replyTo)
+  const previous = replyUnavailable ? undefined : relatedSetup(s, message, replyTo)
   if (!kind && !(previous && (continuation || previous.setup.kind === 'document' && (filename || identifiesAttachment)))) return undefined
   const setup = previous && (!kind || kind === previous.setup.kind) ? previous.setup : { kind: kind!, requestId: randomUUID() }
   const existing = setup === previous?.setup ? previous : undefined
-  let original = existing && originalGrant(s, existing.doc, existing.group)
-  if (filename && !attachmentUnavailable && setup.kind === 'document' && !original) {
-    const selected = new ResearchLibraryService(s.db, s.c.actor).namedAgentOriginal(agentId, filename)
-    if (selected) {
-      setup.original = { ...selected, messageId: message.id }
+  const turn = startTurn()
+  let hasOriginal = !!existing && !!(originalGrant(s, existing.doc, existing.group) || chatOriginalGrant(s, setup, existing.group))
+  if (setup.kind === 'document' && !hasOriginal) {
+    const namesLibrary = assistantWorkspaceNamesLibraryOriginal(originalAnswer)
+    const upload = selectedFile ?? (replyUnavailable ? undefined : replyTo ?? (!filename && kind ? adjacentChatUpload(s, message) : undefined))
+    const chatOriginal = upload && !namesLibrary ? assistantChatOriginal(s, message.conversationId, upload)?.metadata : undefined
+    const libraryOriginal = filename && !selectedFile && (!replyTo || namesLibrary || !s.fileDocumentForMessage(replyTo, message.conversationId))
+      ? new ResearchLibraryService(s.db, s.c.actor).namedAgentOriginal(agentId, filename) : undefined
+    if (chatOriginal && (!filename || filename.normalize('NFC').toLowerCase() === chatOriginal.filename.normalize('NFC').toLowerCase())) {
+      setup.chatOriginal = { messageId: chatOriginal.messageId, sha256: chatOriginal.sha256 }
+      delete setup.original
+      hasOriginal = true
+    } else if (libraryOriginal) {
+      setup.original = { ...libraryOriginal, messageId: message.id }
+      delete setup.chatOriginal
+      hasOriginal = true
+    }
+    if (hasOriginal) {
       setup.requestId = randomUUID()
       delete setup.sourceImported
-      original = selected
       if (existing) saveSetup(s, existing.row, existing.doc)
     }
   }
-  const turn = startTurn()
   const taskId = existing ? String(existing.row.id) : createActiveAssistantWork(s, {
     title: setup.kind === 'paper' ? '论文写作' : '文档修改', goal: text,
     contactIds: [agentId], agentContactId: agentId,
   }, { turnId: turn.id, conversationId: message.conversationId, messageId: message.id }, setup).id
-  const response = setup.kind === 'document' && !original
-    ? filename || attachmentUnavailable
-      ? '还没确认可用的原件。可以告诉我助理已获准访问的资料库里的完整文件名，或在同一任务的工作区添加原件。'
-      : '要改哪份文档？'
+  const response = setup.kind === 'document' && !hasOriginal
+    ? '要改哪份文档？'
     : setup.sourceImported ? '原件已在这项任务的工作区，可以打开查看。'
-      : original ? '已确认原件，桌面工作台会把它添加到同一项任务的工作区。'
+      : hasOriginal ? existing ? '工作台接手后会把原件加到这项任务的工作区。' : '文档修改任务建好了，工作台接手后会把原件放进去。'
         : setup.workspaceReady ? '论文写作工作区已创建，可以打开查看。' : '论文写作任务已创建，等待桌面工作台创建工作区。'
   return { taskId, response, turn }
 }
