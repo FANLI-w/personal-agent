@@ -3733,3 +3733,5 @@ Windows 本机定向工作台检查 88 项通过、1 项可选 Office 导出检�
 私聊时间线移除附件阅读明细，文件卡下载、续读和显式失败详情通过合成会话验证。Edge 用 1280 和 390 像素视口测试实际渲染组件；证据在 `D:/deepseek-agent/.runtime/assistant-attachment-workspace-qa/renderer/`。本机 43 项聊天回归通过。Windows 原生工作台 90 项通过、1 项缺 Office 导出器跳过，客户端和 Electron 类型检查通过。
 
 HTTP 回归通过真实上传接口和正常附件回复，使用截图原话创建任务，核对 Markdown 原始字节、备份恢复、跨账号隔离和撤回。候选契约 0.63.0。本机验证日志在 `D:/deepseek-agent/.runtime/assistant-attachment-workspace-20261201/`。本轮使用合成附件及账号，生产继续使用 Windows 1.0.13 和后端 0.62.0。
+
+首轮全量检查保留在 `ci.log`，发现三处旧断言，分别是历史数据库新增表数、CHAT1 路由数量和二进制读取的非缓存约定。更新断言后，三组相关检查通过 331 项。聊天发送测试的独立运行环境也已接入实际 Web Crypto 文件去重键。

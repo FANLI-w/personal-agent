@@ -35,7 +35,7 @@ describe('CHAT1 dispatch and sharing boundaries', () => {
   })
   it('marks all CHAT1 endpoints implemented with the service milestone', () => {
     const chat = Object.values(routes).filter(r => r.stage === 'CHAT1')
-    expect(chat).toHaveLength(116)
+    expect(chat).toHaveLength(118)
     for (const r of chat) expect(r.implemented).toBe(true)
     for (const [route, method, path] of [
       [routes.assistantRelationshipMemories, 'GET', '/me/assistant-relationship-memories'],
@@ -49,7 +49,6 @@ describe('CHAT1 dispatch and sharing boundaries', () => {
       [routes.assistantWorkbenchSetups, 'GET', '/me/workbench-setups'],
       [routes.updateAssistantWorkbenchSetup, 'POST', '/work/tasks/{id}/workbench-setup'],
       [routes.assistantWorkbenchChatSource, 'GET', '/work/tasks/{id}/workbench-setup/chat-original/{messageId}'],
-      [routes.assistantWorkbenchChatSourceContent, 'POST', '/work/tasks/{id}/workbench-setup/chat-original'],
       [routes.blockAssistantWorkbenchJob, 'POST', '/work/tasks/{id}/workbench-job/blocked'],
       [routes.myResearchDirections, 'GET', '/me/research-directions'],
       [routes.updateMyResearchDirections, 'POST', '/me/research-directions'],
@@ -58,5 +57,9 @@ describe('CHAT1 dispatch and sharing boundaries', () => {
     ] as const) {
       expect(route).toMatchObject({ stage: 'CHAT1', access: 'session', method, path: `/api/v1${path}`, idempotent: method === 'POST' })
     }
+    expect(routes.assistantWorkbenchChatSourceContent).toMatchObject({
+      stage: 'CHAT1', access: 'session', method: 'POST', path: '/api/v1/work/tasks/{id}/workbench-setup/chat-original', idempotent: false,
+    })
+    expect(routes.assistantWorkbenchChatSourceContent.response.safeParse(new Uint8Array([120])).success).toBe(true)
   })
 })
