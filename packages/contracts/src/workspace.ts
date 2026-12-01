@@ -1,6 +1,8 @@
 import {z} from 'zod'
 import {Id,Title,Text,Version,Instant,ErrorResponse,errorStatus,data,page,WorkbenchArtifactFormat} from './models.js'
 import {Contact,Conversation} from './chat.js'
+import {WorkbenchSetupGrant,WorkspaceSetupOriginal} from './workbench-setup.js'
+export {WorkbenchSetupGrant} from './workbench-setup.js'
 
 export const WorkspacePerson=z.strictObject({contactId:Id,displayName:Title,kind:z.enum(['human','agent']),status:z.enum(['invited','accepted','declined','revoked'])})
 export const WorkResultSource=z.strictObject({kind:z.literal('note'),locator:z.string().regex(/^research-library:([A-Za-z0-9_-]+):v([1-9][0-9]*):([a-f0-9]{64})$/),label:Title})
@@ -24,6 +26,11 @@ function route<P extends z.ZodType,Q extends z.ZodType,B extends z.ZodType,R ext
 export const workspaceRoutes={
  workbench:route('GET','/me/workbench',empty,pagination.extend({category:z.enum(['all','ongoing','awaiting_me','completed','scheduled']).default('all')}),z.null(),page(WorkbenchCard),200,'Aggregate current authorized research tasks, durable personal work and actual schedules; successful execution requires explicit result acceptance before completed.'),
  assistantWorkbenchJobs:route('GET','/me/workbench-jobs',empty,empty,z.null(),data(z.array(z.strictObject({taskId:Id,requestId:Id})).max(50)),200,'Owner-only bounded list of pending or recoverable desktop jobs. Read exact job details separately with current task authority.'),
+ assistantWorkbenchSetups:route('GET','/me/workbench-setups',empty,z.strictObject({deviceId:Id}),z.null(),data(z.array(z.strictObject({taskId:Id,requestId:Id})).max(20)),200,'Current owner and installation only. Queues task workspace creation and the transfer of a specifically identified, authorized original. Does not execute a model or accept a result.'),
+ updateAssistantWorkbenchSetup:route('POST','/work/tasks/{id}/workbench-setup',id,empty,z.discriminatedUnion('action',[
+  z.strictObject({action:z.literal('claim'),requestId:Id,deviceId:Id}),
+  z.strictObject({action:z.literal('ready'),requestId:Id,deviceId:Id,claimToken:Id,sourceSha256:WorkspaceSetupOriginal.shape.sha256.optional()}),
+ ]),data(WorkbenchSetupGrant),200,'Reauthorize the task, original, request generation and desktop lease. A workspace receipt means the local workspace was prepared, never a file delivery or task completion.'),
  personalWorkTask:route('GET','/work/tasks/{id}',id,empty,z.null(),data(PersonalWorkTask),200,'Owner or invited participant only; invitation exposes title and participation summary, not goal/results until accepted.'),
  createPersonalWorkTask:route('POST','/work/tasks',empty,empty,z.strictObject({title:Title,goal:Text,contactIds:z.array(Id).max(99),agentContactId:Id.nullable().default(null)}),data(PersonalWorkTask),201,'Create an owned durable proposal, no model call or automatic membership. Only own contacts or accepted human/Agent contacts; no research-material grant.'),
  activatePersonalWorkTask:route('POST','/work/tasks/{id}/activate',id,empty,z.strictObject({expectedVersion:Version}),data(PersonalWorkTask),200,'Owner confirms task and creates canonical social group with independent membership invitations. Accepted contacts only; no automatic acceptance on behalf of another human/Agent owner.'),
