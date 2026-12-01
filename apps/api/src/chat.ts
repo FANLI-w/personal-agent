@@ -788,7 +788,7 @@ export class ChatService {
           if(pending)supersedeTurn(this,String(pending.id))
           return this.newTurn(group,message,agent.id,{...nextInput,assistantMode:undefined,assistantProjectEntry:undefined})
         }) : undefined
-      if(!workspace&&nextInput.assistantProjectEntry&&!artifactRequest&&assistantWorkspaceDiscussion(input.text)){
+      if(!workspace&&nextInput.assistantProjectEntry&&!pageContext&&!input.context.length&&!artifactRequest&&assistantWorkspaceDiscussion(input.text)){
         nextInput.assistantMode=undefined;nextInput.assistantProjectEntry=undefined;nextInput.personalAssistant=undefined
       }
       if(!workspace&&merge){try{this.checkTurnInput(String(merge.id))}catch{supersedeTurn(this,String(merge.id));merge=undefined}}
@@ -813,7 +813,7 @@ export class ChatService {
         this.db.prepare('UPDATE chat_turns SET request_json=? WHERE id=?').run(encode(nextInput),merge.id!)
         const combined=currentTurnText(this,String(merge.id))
         nextInput.purpose=!skill&&!nextInput.continuous.structuredSuppressed&&!fileSource&&group.kind==='personal'&&agent?.profile.role==='coordinator'&&isAgentCreationCommand(combined)?'create_agent':undefined
-        const combinedArtifact=workbenchArtifactRequest(combined),workspaceDiscussion=!combinedArtifact&&assistantWorkspaceDiscussion(combined)
+        const combinedArtifact=workbenchArtifactRequest(combined),workspaceDiscussion=!input.context.length&&!combinedArtifact&&assistantWorkspaceDiscussion(combined)
         nextInput.assistantMode=!skill&&!nextInput.continuous.structuredSuppressed&&!nextInput.purpose&&!fileSource&&group.kind==='personal'&&agent?.profile.role==='coordinator'&&!combinedArtifact&&!workspaceDiscussion&&personalWorkRequest(combined)?'coordinate':undefined
         nextInput.assistantProjectEntry=nextInput.assistantProjectEntry&&!nextInput.purpose&&!nextInput.continuous.structuredSuppressed&&!workspaceDiscussion||undefined
         nextInput.personalAssistant=nextInput.assistantMode==='coordinate'||undefined
