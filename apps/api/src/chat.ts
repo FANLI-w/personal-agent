@@ -1,8 +1,8 @@
 import { enqueueFeedback } from './feedback-queue.js'
 import { validateAssistantPageReference } from './assistant-page-context.js'
-import { assistantWorkspaceDiscussion, assistantWorkspaceRequest, workbenchArtifactRequest } from './assistant-workbench-intent.js'
+import { assistantAdjacentAttachmentReference, assistantAttachmentDelegation, assistantWorkspaceDiscussion, assistantWorkspaceRequest, workbenchArtifactRequest } from './assistant-workbench-intent.js'
 import { assistantWorkspaceChat } from './assistant-workspace-setup.js'
-import { nativeChatOriginalRevokeKey, retainAssistantChatOriginal } from './assistant-chat-originals.js'
+import { adjacentAssistantChatUpload, nativeChatOriginalRevokeKey, retainAssistantChatOriginal } from './assistant-chat-originals.js'
 import { assistantProactiveSettings } from './assistant-greetings.js'
 import { checkIntakeOutputRecovery } from './intake-output-recovery.js'
 import { checkProjectExecution,projectMessageNotice,type ProjectExecution } from './assistant-project-actions.js'
@@ -768,7 +768,7 @@ export class ChatService {
         turn.status='succeeded';turn.failure=null;turn.outputMessageId=response.id;turn.version++;turn.updatedAt=instant();this.saveTurn(turn);message.turnId=turn.id;this.db.prepare('UPDATE chat_messages SET document=? WHERE id=?').run(encode(legacyChatMessage(message)),message.id);return {data:{message:this.projectedMessage(message.id),turn:this.turn(turn.id)}}
       }
       const purpose=!pageContext&&name==='agentChatMessage'&&!skill&&!(b as {fileSelection?:AgentFileSelection}).fileSelection&&group.kind==='personal'&&group.ownerMemberId===this.c.actor.id&&agent?.identity.kind==='personal_agent'&&agent.identity.ownerMemberId===this.c.actor.id&&agent.profile.role==='coordinator'&&isAgentCreationCommand(input.text)?'create_agent' as const:undefined
-      const artifactRequest=name==='agentChatMessage'&&!skill&&!purpose&&!external&&group.kind==='personal'&&group.ownerMemberId===this.c.actor.id&&agent?.profile.role==='coordinator'?workbenchArtifactRequest(input.text):undefined
+      const artifactRequest=(name==='agentChatMessage'||ownsAssistant)&&!skill&&!purpose&&!external&&group.kind==='personal'&&group.ownerMemberId===this.c.actor.id&&agent?.profile.role==='coordinator'?workbenchArtifactRequest(input.text):undefined
       // A fresh explicit creation/work imperative after small talk is a new
       // request, not permission inferred from a quoted/older first sentence.
       if(pending){const old=decode(pending.request_json) as TurnInput;if(artifactRequest||purpose&&old.purpose!=='create_agent'||!skill&&!purpose&&!old.assistantMode&&!old.fileSource&&group.kind==='personal'&&agent?.profile.role==='coordinator'&&personalWorkRequest(input.text)){supersedeTurn(this,String(pending.id));pending=undefined}}
@@ -779,17 +779,22 @@ export class ChatService {
       if (agent && !consultation && !external && !purpose && input.text && input.intent === 'ask_agent')
         enqueueFeedback(this.db, this.c.actor.id, this.c.labId, group.kind === 'group' ? group.id : '', 'chat', message.id)
       const selectedFile=(b as {fileSelection?:AgentFileSelection}).fileSelection
-      let fileSource=name==='agentFileMessage'?{messageId:message.id}:name==='agentChatMessage'&&!workspaceRequest&&!pageContext&&!consultation&&!purpose&&!external?this.dailyFileSource(group.id,input.text,selectedFile):undefined
+      const adjacentReference=ownsAssistant&&assistantAdjacentAttachmentReference(input.text)
+      const referencedUpload=ownsAssistant&&!workspaceRequest&&!selectedFile&&!replyUnavailable
+        ? replyTo ?? (adjacentReference ? adjacentAssistantChatUpload(this,message) : undefined) : undefined
+      const currentFile=selectedFile??(referencedUpload&&this.fileDocumentForMessage(referencedUpload,group.id)?{messageId:referencedUpload}:undefined)
+      let fileSource=name==='agentFileMessage'?{messageId:message.id}:name==='agentChatMessage'&&!workspaceRequest&&!pageContext&&!consultation&&!purpose&&!external
+        ? adjacentReference&&!currentFile ? undefined : this.dailyFileSource(group.id,input.text,currentFile) : undefined
       const fileDocument=name==='agentFileMessage'&&parsedFile?{...parsedFile,metadata:{...parsedFile.metadata,messageId:message.id}}:undefined
       if(name==='agentFileMessage'&&!fileDocument)fail('INVALID_STATE')
       if(fileDocument && ownsAssistant) retainAssistantChatOriginal(this, fileDocument.metadata, (b as RequestFor<'agentFileMessage'>['body']).contentBase64)
       if(fileSource){const document=fileDocument??this.fileDocument(fileSource.messageId,group.id);const questionPages=pageNumbersFromQuestion(input.text),requested=fileSource.pageNumbers??(questionPages.length?questionPages:undefined),numbers=requested?[...new Set(requested)]:undefined;if(numbers?.some(n=>!document.pages.some(page=>page.pageNumber===n)))fail('FILE_PAGE_UNAVAILABLE');fileSource={...fileSource,...(numbers?{pageNumbers:numbers}:{} )}}
       if(fileSource)input.budget=fileReadingBudget(fileDocument??this.fileDocument(fileSource.messageId,group.id),fileSource)
+      const inlineAttachmentChat=ownsAssistant&&!workspaceRequest&&!artifactRequest&&!!(fileSource||adjacentReference)&&!assistantAttachmentDelegation(input.text)
       const workContext=input.intent==='ask_agent'&&isSocialGroup(this,group.id)&&!isGroupAssistant(this,input.agentContactId!,group.id)?socialWorkContext(this,group.id,input.agentContactId!):{}
       const nextInput:TurnInput={...(pageContext?{pageContext}:{}),...(skill?{skill}:{}),...workContext,budget:input.budget!,context:input.context,conversationVersion:group.version,inputSequence:message.sequence,dailyChat:!!consultation||name!=='sendChatMessage'||isSocialGroup(this,group.id)||addressedGroupChat(group,input),...(consultation?{consultationVersion:consultationPolicy(this,consultation.id).version}:{}),...(external?{externalConsent:true}:{}),...(purpose?{purpose}:{}),...(!pageContext&&name==='agentChatMessage'&&!skill&&!purpose&&!fileSource&&!artifactRequest&&group.kind==='personal'&&agent?.profile.role==='coordinator'&&personalWorkRequest(input.text)?{personalAssistant:true,assistantMode:'coordinate' as const}:{}),...(fileDocument?{fileDocument}:{}),...(fileSource?{fileSource,fileRead:fileReadMetadata(fileDocument??this.fileDocument(fileSource.messageId,group.id))}:{})}
-      // Every current owner request reaches the model's project interpretation,
-      // including attachments and wording outside the legacy work shortcut.
-      nextInput.assistantProjectEntry=!skill&&!purpose&&!external&&['agentChatMessage','agentFileMessage'].includes(name)&&group.kind==='personal'&&group.ownerMemberId===this.c.actor.id&&agent?.profile.role==='coordinator'||undefined
+      if(inlineAttachmentChat){nextInput.assistantMode=undefined;nextInput.personalAssistant=undefined}
+      nextInput.assistantProjectEntry=!inlineAttachmentChat&&!skill&&!purpose&&!external&&['agentChatMessage','agentFileMessage'].includes(name)&&group.kind==='personal'&&group.ownerMemberId===this.c.actor.id&&agent?.profile.role==='coordinator'||undefined
       if(agent&&!external&&relationshipTurn(this,group,agent.id,nextInput))recordRelationshipCompletion(this,group,agent.id,message)
       // A fresh ordinary local conversation gets more room for continuity.
       // Explicit collaboration/file/external/creation/schedule budgets and all
@@ -798,7 +803,7 @@ export class ChatService {
       let turn:AgentTurn|null=null
       let merge=pending
       const workspace = input.intent==='ask_agent'&&agent?.identity.kind==='personal_agent'&&agent.identity.ownerMemberId===this.c.actor.id&&
-        ownsAssistant&&nextInput.assistantProjectEntry&&!input.context.length&&(!artifactRequest||workspaceRequest)
+        ownsAssistant&&!purpose&&!input.context.length&&(!artifactRequest||workspaceRequest)
         ? assistantWorkspaceChat(this,message,agent.id,replyTo,fileDocument ? message.id : selectedFile?.messageId,() => {
           if(pending)supersedeTurn(this,String(pending.id))
           return this.newTurn(group,message,agent.id,{...nextInput,assistantMode:undefined,assistantProjectEntry:undefined})
@@ -807,7 +812,7 @@ export class ChatService {
         nextInput.assistantMode=undefined;nextInput.assistantProjectEntry=undefined;nextInput.personalAssistant=undefined
       }
       if(!workspace&&merge){try{this.checkTurnInput(String(merge.id))}catch{supersedeTurn(this,String(merge.id));merge=undefined}}
-      if(!workspace&&merge){const previous=decode(merge.request_json) as TurnInput;if(encode(previous.skill??null)!==encode(skill??null)||encode(previous.fileSource??null)!==encode(fileSource??null)){supersedeTurn(this,String(merge.id));merge=undefined}}
+      if(!workspace&&merge){const previous=decode(merge.request_json) as TurnInput;if(encode(previous.skill??null)!==encode(skill??null)||encode(previous.fileSource??null)!==encode(fileSource??null)||(fileSource||inlineAttachmentChat)&&previous.assistantProjectEntry!==nextInput.assistantProjectEntry){supersedeTurn(this,String(merge.id));merge=undefined}}
       if(workspace){
         turn=workspace.turn
         turn.assistantReceipt={kind:'work_task',taskId:workspace.taskId,conversationId:group.id,status:'ready'}
@@ -829,7 +834,7 @@ export class ChatService {
         const combined=currentTurnText(this,String(merge.id))
         nextInput.purpose=!skill&&!nextInput.continuous.structuredSuppressed&&!fileSource&&group.kind==='personal'&&agent?.profile.role==='coordinator'&&isAgentCreationCommand(combined)?'create_agent':undefined
         const combinedArtifact=workbenchArtifactRequest(combined),workspaceDiscussion=!input.context.length&&!combinedArtifact&&assistantWorkspaceDiscussion(combined)
-        nextInput.assistantMode=!skill&&!nextInput.continuous.structuredSuppressed&&!nextInput.purpose&&!fileSource&&group.kind==='personal'&&agent?.profile.role==='coordinator'&&!combinedArtifact&&!workspaceDiscussion&&personalWorkRequest(combined)?'coordinate':undefined
+        nextInput.assistantMode=!skill&&!nextInput.continuous.structuredSuppressed&&!nextInput.purpose&&!fileSource&&!inlineAttachmentChat&&group.kind==='personal'&&agent?.profile.role==='coordinator'&&!combinedArtifact&&!workspaceDiscussion&&personalWorkRequest(combined)?'coordinate':undefined
         nextInput.assistantProjectEntry=nextInput.assistantProjectEntry&&!nextInput.purpose&&!nextInput.continuous.structuredSuppressed&&!workspaceDiscussion||undefined
         nextInput.personalAssistant=nextInput.assistantMode==='coordinate'||undefined
         const relationshipVersion=relationshipLearningVersion(this,group,input.agentContactId!,nextInput)

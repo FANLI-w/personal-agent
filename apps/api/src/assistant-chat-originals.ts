@@ -3,7 +3,7 @@ import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, writeFileSync 
 import { join } from 'node:path'
 import { WorkspaceSetupChatOriginal } from '@research-agent-platform/contracts'
 import type { ChatService } from './chat.js'
-import type { AgentFileMetadata } from '@research-agent-platform/contracts'
+import type { AgentFileMetadata, ChatMessage } from '@research-agent-platform/contracts'
 import { fail } from './errors.js'
 import { hash } from './auth.js'
 
@@ -25,6 +25,23 @@ export function retainAssistantChatOriginal(s: ChatService, metadata: AgentFileM
 
 export function nativeChatOriginalRevokeKey(conversationId: string, ownerId: string, apiKey: string) {
   return hash(`revoke-agent-file:${conversationId}:${ownerId}:${apiKey}`)
+}
+
+export function adjacentAssistantChatUpload(s: ChatService, message: ChatMessage) {
+  // Only consecutive owner messages identify an implicit attachment. Agent
+  // replies and asynchronous task receipts do not change that order.
+  const recent = s.db.prepare(`SELECT m.id,json_extract(m.document,'$.createdAt') created_at,
+    EXISTS(SELECT 1 FROM chat_turns t WHERE t.id=json_extract(m.document,'$.turnId') AND t.owner_id=?
+      AND json_type(t.request_json,'$.fileDocument')='object') has_file
+    FROM chat_messages m WHERE m.conversation_id=? AND m.sequence<? AND json_extract(m.document,'$.origin')='human'
+    AND json_extract(m.document,'$.senderContactId')=? ORDER BY m.sequence DESC LIMIT 2`)
+    .all(s.c.actor.id, message.conversationId, message.sequence, message.senderContactId!)
+  const isRecentUpload = (row: typeof recent[number] | undefined) => {
+    const elapsed = Date.parse(message.createdAt) - Date.parse(String(row?.created_at))
+    return row?.has_file === 1 && elapsed >= 0 && elapsed <= 120_000
+  }
+  const [last, before] = recent
+  return last && isRecentUpload(last) && !isRecentUpload(before) ? String(last.id) : undefined
 }
 
 export function assistantChatOriginal(s: ChatService, conversationId: string, messageId: string) {

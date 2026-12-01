@@ -86,6 +86,19 @@ export function assistantWorkspaceDiscussion(text: string) {
   return workspaceMention.test(text) && !assistantWorkspaceRequest(text)
 }
 
+export function assistantAdjacentAttachmentReference(text: string) {
+  const owner = unquotedOwnerText(text)
+  return /(?:看(?:看|一下)?|读(?:一下)?|阅读|审阅|检查|分析|修改|改(?:一下)?)\s*(?:这个|这份|这篇|刚发的|刚才发的)(?:附件|文件|文档|稿子|文章|论文)?(?=$|[\s，,。！!？?；;：:])/u.test(owner) ||
+    /^(?:请|帮我|麻烦你)?\s*(?:看看|看一下|修改|改一下)\s*(?:里面|里头)的(?:内容|文字)/u.test(owner) ||
+    /\b(?:look at|read|review|edit|check)\s+this(?=$|[.,!?;\n])/iu.test(owner)
+}
+
+export function assistantAttachmentDelegation(text: string) {
+  const owner = unquotedOwnerText(text)
+  if (!owner || (nonRequest.test(owner) && !politeRequest.test(owner)) || withdrawn.test(owner)) return false
+  return /(?:持续|长期)\s*(?:负责|跟进|盯|推进|整理|处理|维护)|(?:交给你|委托(?:给)?你|由你|你来).{0,36}(?:负责|跟进|持续|推进|安排|完成|交付|成稿|执行)|(?:建|创建|新建|建立|开|安排|拆成|分成)(?:一个|个|一项|几项)?(?:正式)?(?:工作|待办|协作)?任务|(?:在|去)(?:桌面)?工作台.{0,20}(?:建|做|修改|编辑|处理|执行)|\b(?:delegate|assign|track|manage|follow up on)\b.{0,60}\b(?:task|project|work|this|file)\b|\b(?:create|set up) (?:a |the )?(?:task|project|workspace)\b/iu.test(owner)
+}
+
 /** Project authority comes from the current owner message, independent of any model output. */
 export function workbenchArtifactRequest(text: string): { format: WorkbenchArtifactFormat | null } | undefined {
   const request = unquotedOwnerText(text)

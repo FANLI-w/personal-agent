@@ -25,7 +25,7 @@ export function splitTaskResources(resources: ChatResource[]) {
 
 const statusLabels: Record<string, string> = {
   proposed: "待确认安排",
-  ready: "等待成员参与",
+  ready: "准备开始",
   awaiting_acceptance: "待承接",
   in_progress: "进行中",
   running: "正在处理",

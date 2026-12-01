@@ -1045,6 +1045,9 @@ describe('assistant task workspace setup over the regular private chat route',{t
  const bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('# Synthetic Markdown\r\n\r\n原件正文及末尾空格  \r\n')])
  const md={filename:'原件 草稿.md',mediaType:'text/markdown',contentBase64:bytes.toString('base64')}
  const sha256=createHash('sha256').update(bytes).digest('hex')
+ const htmlBytes=Buffer.from('<h1>合成团队聊天</h1>\r\n<p>需要修改群聊列表。</p>\r\n')
+ const html={filename:'team-chat-v3.html',mediaType:'text/html',contentBase64:htmlBytes.toString('base64')}
+ const htmlSha256=createHash('sha256').update(htmlBytes).digest('hex')
 
  it('creates a durable task without a model, queues the workstation, and makes the screenshot followups refer to one task',async()=>{
   const s=await setup(false),own=await s.own(),id=own.conversation.id
@@ -1109,7 +1112,7 @@ describe('assistant task workspace setup over the regular private chat route',{t
   const taskId=request.value.data.turn.assistantReceipt.taskId
   expect(request.value.data.turn.status).toBe('succeeded')
   const receipt=await s.call('chatMessageDetails',null,{id,messageId:request.value.data.turn.outputMessageId})
-  expect(receipt.value.data.message.text).toBe('文档修改任务建好了，工作台接手后会把原件放进去。')
+  expect(receipt.value.data.message.text).toBe(`文档修改任务建好了。工作台接手后会添加「${md.filename}」。`)
   expect(s.count('personal_work_tasks')).toBe(1)
   expect(s.count('chat_attempts')).toBe(1)
   expect(await s.tick(async()=>{throw Error('must not call a model for setup')})).toBe(false)
@@ -1192,6 +1195,98 @@ describe('assistant task workspace setup over the regular private chat route',{t
   expect((await update({action:'ready',...lease,sourceSha256},'chat-v2')).status).toBe(200)
   expect((await s.call('assistantWorkbenchChatSource',null,{id:taskId,messageId})).status).toBe(404)
   expect((await s.call('assistantWorkbenchChatSource',null,{id:taskId,messageId},0,'?originals=chat-v2')).value.data).toMatchObject({filename,sha256:sourceSha256})
+ })
+
+ it.each(['adjacent upload','explicit selection'])('opens a separate task for the new HTML through an %s',async mode=>{
+  const s=await setup(false),{conversation:{id}}=await s.own(),deviceId=randomUUID(),modern='?originals=chat-v2'
+  const upload=async(body:typeof md)=>(await s.call('agentFileMessage',body,{id})).value.data.message.id as string
+  const send=(options:Record<string,unknown>={})=>s.call('agentChatMessage',{text:command,...options},{id})
+  const jobs=async()=> (await s.call('assistantWorkbenchSetups',null,{},0,`?deviceId=${deviceId}&originals=chat-v2`)).value.data
+  const claim=async(taskId:string,requestId:string)=>s.call('updateAssistantWorkbenchSetup',{action:'claim',deviceId,requestId},{id:taskId},0,modern)
+  const source=(taskId:string,messageId:string)=>s.call('assistantWorkbenchChatSource',null,{id:taskId,messageId},0,modern)
+  const reply=async(turn:{outputMessageId:string})=>(await s.call('chatMessageDetails',null,{id,messageId:turn.outputMessageId})).value.data.message.text
+  const oldMessageId=await upload(md)
+  const first=(await send()).value.data,oldTaskId=first.turn.assistantReceipt.taskId
+  const [{requestId:oldRequestId}]=await jobs()
+  const oldClaim=(await claim(oldTaskId,oldRequestId)).value.data
+  const messageId=await upload(html)
+  // A receipt from the old task may arrive between the new upload and its instruction.
+  expect((await s.call('updateAssistantWorkbenchSetup',{action:'ready',deviceId,requestId:oldRequestId,claimToken:oldClaim.claimToken,sourceSha256:sha256},{id:oldTaskId},0,modern)).status).toBe(200)
+  const followup=await send(mode==='explicit selection'?{replyToMessageId:first.message.id,fileSelection:{messageId}}:{})
+  expect(followup.status,followup.text).toBe(201)
+  const {message,turn}=followup.value.data,newTaskId=turn.assistantReceipt.taskId
+  expect(newTaskId).not.toBe(oldTaskId)
+  expect(await reply(turn)).toContain(`工作台接手后会添加「${html.filename}」`)
+  expect((await source(oldTaskId,oldMessageId)).value.data.sha256).toBe(sha256)
+  expect((await source(oldTaskId,messageId)).status).toBe(404)
+  expect((await source(newTaskId,messageId)).value.data).toMatchObject({filename:html.filename,sha256:htmlSha256})
+  expect((await source(newTaskId,oldMessageId)).status).toBe(404)
+  const repeated=await send({replyToMessageId:message.id,fileSelection:{messageId}})
+  expect(repeated.value.data.turn.assistantReceipt.taskId).toBe(newTaskId)
+  expect(s.count('personal_work_tasks')).toBe(2)
+ })
+
+ it.each([command,'帮我建个文档修改任务，改 team-chat-v3.html'])('asks for the original when a new request follows an imported task and the HTML has no canonical upload: %s',async text=>{
+  const s=await setup(false),{conversation:{id}}=await s.own(),deviceId=randomUUID(),modern='?originals=chat-v2'
+  const oldUpload=await s.call('agentFileMessage',md,{id})
+  const old=(await s.send(id,command)).turn.assistantReceipt.taskId
+  const [{requestId}]=(await s.call('assistantWorkbenchSetups',null,{},0,`?deviceId=${deviceId}&originals=chat-v2`)).value.data
+  const claim=(await s.call('updateAssistantWorkbenchSetup',{action:'claim',deviceId,requestId},{id:old},0,modern)).value.data
+  expect((await s.call('updateAssistantWorkbenchSetup',{action:'ready',deviceId,requestId,claimToken:claim.claimToken,sourceSha256:sha256},{id:old},0,modern)).status).toBe(200)
+  // Older clients displayed HTML in OpenIM without sending an assistant upload.
+  const newest=await s.send(id,text),taskId=newest.turn.assistantReceipt.taskId
+  expect(taskId).not.toBe(old)
+  expect((await s.call('chatMessageDetails',null,{id,messageId:newest.turn.outputMessageId})).value.data.message.text).toBe('要改哪份文档？')
+  expect((await s.call('assistantWorkbenchChatSource',null,{id:taskId,messageId:oldUpload.value.data.message.id},0,modern)).status).toBe(404)
+  const [{requestId:newRequestId}]=(await s.call('assistantWorkbenchSetups',null,{},0,`?deviceId=${deviceId}&originals=chat-v2`)).value.data
+  expect((await s.call('updateAssistantWorkbenchSetup',{action:'claim',deviceId,requestId:newRequestId},{id:taskId},0,modern)).value.data.chatSource).toBeUndefined()
+ })
+
+ it('asks about a filename mismatch with the adjacent upload before using a library original',async()=>{
+  const s=await setup(false),own=await s.own(),id=own.conversation.id,deviceId=randomUUID()
+  const collection=(await s.call('createResearchCollection',{name:'合成资料库',scope:'owner_private'})).value.data
+  const filename='另一份合成稿.txt'
+  const imported=await s.call('importResearchFile',{filename,mediaType:'text/plain',expectedCollectionVersion:collection.version,
+   contentBase64:Buffer.from('资料库中的合成原件').toString('base64')},{id:collection.id})
+  expect(imported.status,imported.text).toBe(201)
+  expect((await s.call('bindAgentResearchCollections',{collectionIds:[collection.id],expectedVersion:1},{id:own.agent.id})).status).toBe(200)
+  expect((await s.call('agentFileMessage',html,{id})).status).toBe(201)
+  const task=await s.send(id,`帮我建个文档修改任务，改 ${filename}`),taskId=task.turn.assistantReceipt.taskId
+  const jobs=async()=> (await s.call('assistantWorkbenchSetups',null,{},0,`?deviceId=${deviceId}&originals=chat-v2`)).value.data
+  const claim=async(requestId:string)=>s.call('updateAssistantWorkbenchSetup',{action:'claim',requestId,deviceId},{id:taskId},0,'?originals=chat-v2')
+  expect((await s.call('chatMessageDetails',null,{id,messageId:task.turn.outputMessageId})).value.data.message.text).toBe('要改哪份文档？')
+  const [{requestId}]=await jobs()
+  expect((await claim(requestId)).value.data).not.toHaveProperty('source')
+  const clarified=await s.send(id,`用资料库里的 ${filename}`)
+  expect(clarified.turn.assistantReceipt.taskId).toBe(taskId)
+  const [{requestId:current}]=await jobs()
+  expect((await claim(current)).value.data.source).toMatchObject({id:imported.value.data.id,sha256:imported.value.data.sha256})
+ })
+
+ it('uses the current HTML in conversational review without allowing a project receipt',async()=>{
+  const s=await setup(),{conversation:{id}}=await s.own()
+  const upload=await s.call('agentFileMessage',html,{id})
+  expect(upload.status,upload.text).toBe(201)
+  const messageId=upload.value.data.message.id
+  expect(await s.tick(async()=>modelResult('收到这份网页。'))).toBe(true)
+  const text='帮我看一下这个，我需要改一下里面的内容'
+  const review=await s.send(id,text)
+  expect(await s.tick(async input=>{
+   const prompt=JSON.parse(input.prompt)
+   expect(prompt.fileRead.messageId).toBe(messageId)
+   expect(prompt.fileExcerpts.map((excerpt:{text:string})=>excerpt.text).join('')).toContain('需要修改群聊列表')
+   expect(prompt).not.toHaveProperty('projectEntrySources')
+   return modelResult('我看到了「合成团队聊天」和群聊列表的说明。你想把这段改成什么？')
+  })).toBe(true)
+  const settled=await s.turn(review.turn.id)
+  expect(settled).toMatchObject({status:'succeeded',fileRead:{messageId}})
+  expect(settled).not.toHaveProperty('assistantReceipt')
+  const quoted=await s.call('agentChatMessage',{text,replyToMessageId:messageId},{id})
+  expect(quoted.status,quoted.text).toBe(201)
+  expect(await s.tick(async()=>modelResult(JSON.stringify(project(text,quoted.value.data.message.id))))).toBe(true)
+  expect(await s.turn(quoted.value.data.turn.id)).not.toHaveProperty('assistantReceipt')
+  expect(s.count('personal_work_tasks')).toBe(0)
+  expect(s.count('assistant_projects')).toBe(0)
  })
 
  it('requires one current original or an explicit selection and rechecks retraction on each copy',async()=>{

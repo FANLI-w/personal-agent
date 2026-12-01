@@ -257,8 +257,7 @@ export function PersonalWorkDetail({
       {(allowed("run") ||
         allowed("submit") ||
         allowed("invite") ||
-        allowed("review") ||
-        allowed("cancel")) && (
+        (!embedded && allowed("review"))) && (
         <details className="workspace-task-more">
           <summary>任务操作</summary>
           <div className="workspace-task-form">
@@ -411,26 +410,6 @@ export function PersonalWorkDetail({
                   邀请
                 </Button>
               </section>
-            )}
-            {allowed("cancel") && (
-              <Button
-                danger
-                disabled={busy}
-                onClick={() =>
-                  confirm(
-                    "取消这项任务？",
-                    "停止后续处理；已经产生的聊天、用量及结果保留。",
-                    () =>
-                      researchApi("cancelPersonalWorkTask", {
-                        params: { id: task.id },
-                        body: { expectedVersion: task.version },
-                      }),
-                    "任务已取消。",
-                  )
-                }
-              >
-                取消任务
-              </Button>
             )}
           </div>
         </details>

@@ -166,7 +166,8 @@ describe('invitation registration',()=>{
   expect(db.prepare('SELECT count(*) n FROM auth_accounts').get()!.n).toBe(1)
  })
  it('upgrades migration 008 twice without changing existing labs, accounts or sessions',async()=>{
-  const s=await setup(),path=join(s.dir,'old.sqlite'),db=openDatabase(path,true);cleanup.push(()=>db.close())
+  const dir=mkdtempSync(join(tmpdir(),'rap-register-migration-'));cleanup.push(()=>rmSync(dir,{recursive:true,force:true}))
+  const db=openDatabase(join(dir,'old.sqlite'),true);cleanup.push(()=>db.close())
   db.exec('CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,checksum TEXT NOT NULL,applied_at TEXT NOT NULL) STRICT')
   for(const [i,name] of ['001-foundation','002-collaboration','003-invitation-decisions','004-discovery','005-coordination','006-execution','007-authorized-reuse','008-pilot-operations'].entries()){
    const sql=readFileSync(new URL('../migrations/'+name+'.sql',import.meta.url),'utf8');db.exec(sql);db.prepare('INSERT INTO schema_migrations VALUES(?,?,?)').run(i+1,createHash('sha256').update(sql).digest('hex'),'2026-10-01T00:00:00Z')
@@ -176,7 +177,7 @@ describe('invitation registration',()=>{
   expect(db.prepare('SELECT password_hash FROM auth_accounts').get()!.password_hash).toBe('preserved')
   expect(db.prepare('SELECT count(*) n FROM schema_migrations').get()!.n).toBe(53)
   expect(db.prepare('SELECT count(*) n FROM registration_invites').get()!.n).toBe(0)
- },15000)
+ })
  it('promotes only the designated unused single-seat bootstrap invite registrant to lab manager',async()=>{
   const s=await setup(1)
   await s.op({action:'designate-manager-invite',inviteId:'invite_one'})

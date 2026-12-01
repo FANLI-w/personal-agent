@@ -83,6 +83,7 @@ test("task references leave the material list and keep their order", () => {
 
 test("status labels are reader-facing and never leak raw enums", () => {
   assert.equal(taskStatusLabel("awaiting_acceptance"), "待承接");
+  assert.equal(taskStatusLabel("ready"), "准备开始");
   assert.equal(taskStatusLabel("in_progress"), "进行中");
   assert.equal(taskStatusLabel("completed"), "已完成");
   assert.equal(taskStatusLabel("some_new_state"), "");
