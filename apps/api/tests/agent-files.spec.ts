@@ -1,5 +1,5 @@
 import {fork} from 'node:child_process'
-import {randomUUID,randomBytes} from 'node:crypto'
+import {createHash,randomUUID,randomBytes} from 'node:crypto'
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -115,6 +115,57 @@ describe('Agent file reading: real HTTP/SQLite/parser, synthetic model only',{ti
   await s.tick(async(input)=>{expect(input.prompt).not.toContain('OLD_PAPER_SOURCE_42');expect(input.prompt).not.toContain('OLD_PAPER_RECEIPT_42');expect(JSON.parse(input.prompt).fileRead).toBeUndefined();return result('可以先明确议题和需要学生准备的材料。')})
   const ambiguous=await s.send(own.conversation.id,'继续')
   expect(ambiguous.turn.fileRead).toBeUndefined()
+ })
+ it('reads static HTML text in a real file turn without loading or exposing excluded page content',async()=>{
+  const s=await setup(),own=await s.own(),id=own.conversation.id
+  let externalRequests=0
+  const server=createHttpServer((_request,response)=>{externalRequests++;response.end()})
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))
+  cleanup.push(()=>new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve())))
+  const address=server.address()
+  if(!address||typeof address==='string')throw Error('Expected loopback address')
+  const remote=`http://127.0.0.1:${address.port}/excluded-asset`
+  const bytes=Buffer.from(`<!doctype html><title>EXCLUDED_TITLE</title><body>
+    <h1>团队聊天</h1><p>可改的内容 &amp; 说明。</p>
+    <span>左边</span><div hidden>EXCLUDED_BLOCK</div><span>右边</span>
+    <script src="${remote}">EXCLUDED_SCRIPT</script><img src="${remote}" onerror="EXCLUDED_EVENT">
+    <style>EXCLUDED_STYLE</style><template><p>EXCLUDED_TEMPLATE</p></template>
+    <span style="visibility: hidden !important">EXCLUDED_INLINE</span>
+    <iframe src="${remote}">EXCLUDED_IFRAME</iframe></body>`)
+  const question='帮我看一下这个，我需要改一下里面的内容'
+  const uploaded=await s.call('agentFileMessage',uploadBody(bytes,'team-chat-v3.html','text/html',question),{id})
+  expect(uploaded.status,uploaded.text).toBe(201)
+  const {message,turn}=uploaded.value.data
+  const staticText='团队聊天\n可改的内容 & 说明。\n左边\n右边'
+  expect(message.files).toEqual([{
+   messageId:message.id,filename:'team-chat-v3.html',mediaType:'text/plain',byteLength:bytes.length,
+   sha256:createHash('sha256').update(bytes).digest('hex'),pageCount:1,characterCount:staticText.length,
+  }])
+  expect(uploaded.text).not.toContain('EXCLUDED_')
+  expect(await s.tick(async input=>{
+   const prompt=JSON.parse(input.prompt)
+   expect(prompt.fileExcerpts.map((excerpt:{text:string})=>excerpt.text)).toEqual([staticText])
+   expect(input.prompt).not.toMatch(/EXCLUDED_|excluded-asset/)
+   expect(input.prompt).toContain(question)
+   return result('这份页面的标题是“团队聊天”。')
+  })).toBe(true)
+  expect(await s.turn(turn.id)).toMatchObject({status:'succeeded',fileRead:{partial:false}})
+  expect(externalRequests).toBe(0)
+ })
+ it('rejects HTML without static text, invalid UTF-8, wrong suffix, and excess extracted text',async()=>{
+  const s=await setup(),{conversation:{id}}=await s.own()
+  const cases=[
+   [uploadBody(Buffer.from('<script>document.title="dynamic"</script>'),'script-only.htm','text/html'),'FILE_NO_TEXT'],
+   [uploadBody(Buffer.from([255]),'invalid.html','text/html'),'FILE_INVALID_ENCODING'],
+   [uploadBody(Buffer.from('<p>正文</p>'),'mislabeled.txt','text/html'),'FILE_UNSUPPORTED'],
+   [uploadBody(Buffer.from('<p>'+'x'.repeat(200001)+'</p>'),'too-long.html','text/html'),'FILE_EXTRACTION_LIMIT'],
+  ] as const
+  for(const [body,code] of cases){
+   const response=await s.call('agentFileMessage',body,{id})
+   expect(response.value.error.code,response.text).toBe(code)
+  }
+  expect(s.count('chat_messages')).toBe(0)
+  expect(s.count('chat_turns')).toBe(0)
  })
  it('saves real adapter plain file replies, preserves ordinary defaults and rejects truncated output with actual usage',async()=>{
   const s=await setup(),own=await s.own(),seen:{thinking:unknown;maxTokens:number}[]=[],reply='附件说明了合成研究目的，并补充了合成结果。',truncated='合成不完整正文'

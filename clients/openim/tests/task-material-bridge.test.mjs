@@ -36,6 +36,8 @@ async function fixture(t, library, kind = "research", { scopedMemory = false, le
   const selectedSessions = [], composerFiles = [];
   const revealed = [];
   const requests = [];
+  const rejectsSetupProtocol = url => legacySetup &&
+    (url.includes('originals=chat-v2') || legacySetup === true && url.includes('originals=chat-v1'));
   const respond = (resolve, headers = {}, status = 200) => {
     const req = new EventEmitter();req.setHeader = () => {};req.abort = () => {};
     req.end = body => queueMicrotask(() => {
@@ -60,7 +62,7 @@ async function fixture(t, library, kind = "research", { scopedMemory = false, le
     })},
   };
   const runtime={exports:{}};
-  vm.runInNewContext(runtimeCode,{module:runtime,exports:runtime.exports,require,process,Buffer,TextEncoder,URL,setTimeout,clearTimeout,
+  vm.runInNewContext(runtimeCode,{module:runtime,exports:runtime.exports,require,process,Buffer,TextEncoder,TextDecoder,URL,setTimeout,clearTimeout,
     setInterval:(fn,ms)=>{const id=setInterval(fn,ms);timers.push(id);ticks.push(fn);return id;},clearInterval});
   t.after(()=>timers.forEach(clearInterval));
   const mod={exports:{}};
@@ -74,7 +76,7 @@ async function fixture(t, library, kind = "research", { scopedMemory = false, le
     if(url==='/api/v1/health/ready')return{data:{status:'ok',contractVersion:'0.38.0'}};
     if(url==='/api/v1/tasks/synthetic-task')return{data:{task:{title:'Synthetic task',goal:'Local work',version:1,allowedActions:canSubmit?['submit']:[]},deliverables:submissions.map(item=>({sources:item.sources}))}};
     if(url==='/api/v1/me/workbench-jobs')return{data:job&&!['awaiting_review','blocked'].includes(job.status)?[{taskId:target.taskId,requestId:job.requestId}]:[]};
-    if(legacySetup&&url.includes('originals=chat-v1'))return {error:{code:'VALIDATION_ERROR'}};
+    if(rejectsSetupProtocol(url))return {error:{code:'VALIDATION_ERROR'}};
     if(url.startsWith('/api/v1/me/workbench-setups?'))return {data:setup&&(!setup.workspaceReady||setup.source||setup.chatSource)?[{taskId:target.taskId,requestId:setup.requestId}]:[]};
     if(url.split('?')[0].endsWith('/workbench-setup')){
       setupRequests.push(body);
@@ -91,7 +93,7 @@ async function fixture(t, library, kind = "research", { scopedMemory = false, le
       assert.equal(setup.workspaceReady,true);
       return original;
     }
-    if(knownChatSource&&url.endsWith(`/workbench-setup/chat-original/${knownChatSource.messageId}`))return {data:knownChatSource};
+    if(knownChatSource&&url.split('?')[0].endsWith(`/workbench-setup/chat-original/${knownChatSource.messageId}`))return {data:knownChatSource};
     if(url.endsWith('/workbench-job/blocked')){blocked.push(body);job.status='blocked';return{data:job};}
     if(url==='/api/v1/work/tasks/synthetic-task')return{data:{id:target.taskId,title:instruction?'文档修改':'Synthetic task',goal:instruction||'Local work',version:1,fileDeliverySupported,workbenchJob:job,allowedActions:canSubmit?['submit']:[],result:submissions.length?{sources:submissions.at(-1).sources||[]}:null,
       ...(instruction&&{owner:{contactId:'synthetic-owner'},conversationId:'assistant-chat',sourceConversationId:'assistant-chat',sourceMessageId:'document-request'})}};
@@ -110,7 +112,7 @@ async function fixture(t, library, kind = "research", { scopedMemory = false, le
     if(url.startsWith('/api/v1/research-library/files/large-source/content')){const q=new URL('http://fixture'+url).searchParams,offset=Number(q.get('offset')),length=Number(q.get('length'));downloadSizes.push(length);return original.subarray(offset,offset+length);}
     if(url.endsWith('/collections/collection/files')){if(conflictUpload){conflictUpload=false;collectionVersion++;throw Object.assign(Error('collection changed'),{code:'VERSION_CONFLICT'});}uploads++;uploaded.push(body);collectionVersion++;return{data:{id:'file',version:1,sha256:body?.contentBase64?createHash('sha256').update(Buffer.from(body.contentBase64,'base64')).digest('hex'):'a'.repeat(64),extraction:'original_only'}};}
     return{data:{}};
-  },scopedMemory?{'x-acceptcat-scoped-memory':'files-v1'}:{},legacySetup&&url.includes('originals=chat-v1')?400:200)};
+  },scopedMemory?{'x-acceptcat-scoped-memory':'files-v1'}:{},rejectsSetupProtocol(url)?400:200)};
   const hooks = mod.exports.registerTaskDshBridge(async()=>({account,session:{},origin:'http://127.0.0.1:1',workbenchReady:true}),
     async (sessionId, composer) => selectedSessions.push({ sessionId, composer }),
     (sessionId, files) => composerFiles.push({ sessionId, files }));
@@ -230,7 +232,41 @@ test('the native runner falls back to the previous API workspace setup contract'
   await f.worker.pass();
   assert.deepEqual(f.worker.setupRequests.map(body=>body.action),['claim','ready']);
   assert.equal(f.worker.createdSessions.length,1);
+  assert.equal(f.requests.filter(url=>url.includes('originals=chat-v2')).length,1);
   assert.equal(f.requests.filter(url=>url.includes('originals=chat-v1')).length,1);
+});
+
+test('the HTML-capable native runner keeps the original bytes and reads inert source in task files',async t=>{
+  const f=await fixture(t,undefined,'personal');
+  const text='<h1>合成团队聊天</h1>\r\n<script>window.synthetic = "not-run"</script>\r\n';
+  const original=Buffer.from('\ufeff'+text),filename='team-chat-v3.html';
+  const sha256=createHash('sha256').update(original).digest('hex');
+  f.set({hash:'#/chat',original});
+  f.worker.setup({requestId:'html-source',claimToken:'html-token',workspaceReady:false,
+    chatSource:{messageId:'html-message',filename,byteLength:original.length,sha256}});
+  await f.worker.pass();
+  assert.ok(f.requests.some(url=>url.includes('/workbench-setup?originals=chat-v2')));
+  assert.ok(!f.requests.some(url=>url.includes('originals=chat-v1')));
+  f.set({hash:'#/dsh?task=synthetic-task&taskKind=personal'});
+  const binding=(await f.call('task-dsh-status')).binding;
+  assert.deepEqual(await fs.readFile(path.join(binding.directory,filename)),original);
+  assert.equal(binding.sources.at(-1).sha256,sha256);
+  const document=await f.call('task-dsh-read-document',filename);
+  assert.equal(document.text,text.replaceAll('\r\n','\n'));
+  assert.equal(document.editable,false);
+  assert.equal(f.worker.prompts.length,0);
+});
+
+test('the native runner can still import a Markdown original from a chat-v1 server',async t=>{
+  const f=await fixture(t,undefined,'personal',{legacySetup:'chat-v1'});
+  const original=Buffer.from('# 合成原件'),filename='fixture.md';
+  f.set({hash:'#/chat',original});
+  f.worker.setup({requestId:'v1-source',claimToken:'v1-token',workspaceReady:false,
+    chatSource:{messageId:'v1-message',filename,byteLength:original.length,sha256:createHash('sha256').update(original).digest('hex')}});
+  await f.worker.pass();
+  assert.equal(f.requests.filter(url=>url.includes('originals=chat-v2')).length,1);
+  assert.ok(f.requests.some(url=>url.includes('/workbench-setup?originals=chat-v1')));
+  assert.deepEqual(await fs.readFile(path.join(f.worker.workDirectory(),filename)),original);
 });
 
 test('native material picker cancels without reading, rechecks navigation after selection, and reveals only workspace files',async t=>{

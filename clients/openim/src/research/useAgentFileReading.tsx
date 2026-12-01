@@ -13,6 +13,7 @@ import type { SentFileContext } from "./useScopedFileSender";
 import { firstPartyFile, maxAgentFileBytes } from "./firstPartyFile";
 import { retryableAgentFileError } from "./agent-file-errors";
 import { agentFileSdkKey } from "./agent-file-key";
+import { agentFileMediaType } from "./agent-file-formats";
 import { isVisitingPersonalAgent } from "./agent-consultation";
 
 type ReadBody = RequestFor<"agentFileMessage">["body"];
@@ -31,15 +32,12 @@ type Reading = {
   existingFile?: NonNullable<MessageItem["fileElem"]>;
   agentFileText?: string;
 };
-const mediaTypes: Record<string, ReadBody["mediaType"]> = {
-  pdf: "application/pdf", txt: "text/plain", md: "text/markdown", csv: "text/csv",
-};
 const fileFailures: Record<string, string> = {
-  FILE_UNSUPPORTED: "目前只支持含文字的 PDF、TXT、Markdown 和 CSV；图片与语音不会自动交给 Agent 理解。",
+  FILE_UNSUPPORTED: "请使用配套服务支持的 PDF、TXT、Markdown、CSV 或 HTML 附件。",
   FILE_TOO_LARGE: "文件超过 10 MiB，请拆分或减小文件后重新发送。",
   FILE_INVALID_ENCODING: "文字文件不是有效的 UTF-8 编码，请另存为 UTF-8 后重新发送。",
   FILE_ENCRYPTED: "PDF 已加密，请使用你有权阅读的未加密版本。",
-  FILE_NO_TEXT: "文件没有可提取文字；扫描 PDF 暂不支持，请使用可复制文字的 PDF 或粘贴相关文字。",
+  FILE_NO_TEXT: "文件没有可提取文字。HTML 只能读取静态正文，扫描 PDF 需要先提取文字。",
   FILE_PARSE_FAILED: "无法解析此文件，请检查文件是否损坏，或改为文字文件。",
   FILE_PARSE_TIMEOUT: "文件解析超时，请稍后重试阅读，或拆分成较小文件。",
   FILE_EXTRACTION_LIMIT: "文件页数或文字量超过读取限制，请拆分后重新发送。",
@@ -63,7 +61,7 @@ export function canReadSdkFile(message: MessageItem) {
     !peer.agentRuntime && peer.allowedActions.includes("chat") &&
     message.status === MessageStatus.Succeeded && message.sendID === useUserStore.getState().selfInfo.userID &&
     message.recvID === conversation.userID && !message.groupID &&
-    message.fileElem && mediaTypes[message.fileElem.fileName.split(".").at(-1)?.toLowerCase() || ""]);
+    message.fileElem && agentFileMediaType(message.fileElem.fileName));
 }
 function base64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -117,7 +115,7 @@ export function useAgentFileReading() {
     }
   };
   const readFile = async (file: File, entry: Reading, isCurrent: () => boolean, signal: AbortSignal) => {
-    const mediaType = mediaTypes[file.name.split(".").at(-1)?.toLowerCase() || ""];
+    const mediaType = agentFileMediaType(file.name);
     if (!mediaType || file.size > maxAgentFileBytes) {
       update({ ...entry, phase: "failed", error: fileFailures[mediaType ? "FILE_TOO_LARGE" : "FILE_UNSUPPORTED"], canRetry: false }, isCurrent);
       return;
@@ -146,7 +144,7 @@ export function useAgentFileReading() {
     update({ ...entry, phase: "downloading", error: undefined, canRetry: false }, isCurrent);
     try {
       const file = await firstPartyFile({ sourceUrl: source.sourceUrl, filename: source.fileName,
-        mediaType: mediaTypes[source.fileName.split(".").at(-1)?.toLowerCase() || ""], expectedBytes: source.fileSize, isCurrent });
+        mediaType: agentFileMediaType(source.fileName) ?? "application/octet-stream", expectedBytes: source.fileSize, isCurrent });
       if (!isCurrent()) return;
       await readFile(file, entry, isCurrent, signal);
     } catch (error) {

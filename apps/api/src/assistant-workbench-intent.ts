@@ -26,7 +26,7 @@ const reverseCreation = /(?:做出来|写出来|制作好|生成出来|导出来
 const nonRequest = /^(?:(?:我想问|请问|先)?(?:你)?(?:是否|能否|能不能|能|可以|会不会|会|支持|如何|怎么)|(?:请|帮我|我想)?(?:解释|说明|介绍|讲讲|告诉我|想了解|研究)\s*(?:如何|怎么|是否|能否|能不能)|(?:假如|如果|假设|比如|例如|举个例子|只是举例|只(?:想了解|想问|是|问|需讨论))|(?:can|could)\s+(?:you|it|the app)\s+|(?:do|does)\s+.+\bsupport\b|(?:how|what|whether|if|suppose|for example|just asking)\b)/iu
 const politeRequest = /^(?:请问)?(?:你)?(?:能否|能不能|能|可以)\s*(?:帮我|替我|为我)|^(?:can|could)\s+you\s+help\s+me\b/iu
 const withdrawn = /(?:^|[，,。；;\n])\s*(?:但|不过|只是|其实)?\s*(?:请|先|暂时)*\s*(?:(?:不要|不用|别|不必|无需|取消)\s*(?:做|制作|生成|新建|创建|导出|输出|交付|文件|(?:pptx?|docx|xlsx|pdf|tex)\b)|只(?:要|需要)(?:提纲|思路|讨论)|(?:don't|do not)(?:\s+need)?\s+(?:make|generate|create|export)|no\s+file)/iu
-const inputExtensions = '(?:pdf|docx?|xlsx?|pptx?|tex|txt|md|csv|odt|odp|ods|png|svg|jpe?g)'
+const inputExtensions = '(?:pdf|docx?|xlsx?|pptx?|tex|txt|md|csv|html?|odt|odp|ods|png|svg|jpe?g)'
 const filenameOnly = new RegExp(`^[^/\\\\<>\\r\\n]{1,180}\\.${inputExtensions}$`, 'iu')
 const workspaceLibraryQualifier = /^(?:助理已获准访问的)?资料库(?:里|中)?的\s*/u
 const namedSource = new RegExp(`(?:^|[\\s/\\\\、，,;；:：]|以及|和|及|与)(?:["“‘'\x60]([^"”’'\x60/\\\\<>\\r\\n]{1,180}\\.${inputExtensions})["”’'\x60]|([\\p{L}\\p{N}_-][\\p{L}\\p{N}_.()-]{0,150}?\\.${inputExtensions}))(?=$|[^A-Za-z0-9_])`, 'giu')

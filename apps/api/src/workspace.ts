@@ -184,7 +184,7 @@ export function workspaceAuthorize(s:ChatService,name:string,req:ChatRequest){
 }
 export function workspaceReplay(s:ChatService,name:string,previous:{data:{id:string}},req:ChatRequest){
  if(!workspaceCommands.includes(name))return null
- if(name==='updateAssistantWorkbenchSetup')return {data:updateAssistantWorkspaceSetup(s,req.params.id!,req.body as RequestFor<'updateAssistantWorkbenchSetup'>['body'],(req.query as RequestFor<'updateAssistantWorkbenchSetup'>['query']).originals==='chat-v1',true)}
+ if(name==='updateAssistantWorkbenchSetup')return {data:updateAssistantWorkspaceSetup(s,req.params.id!,req.body as RequestFor<'updateAssistantWorkbenchSetup'>['body'],req.query.originals,true)}
  if(name==='blockAssistantWorkbenchJob'){
   const job=assistantWorkbenchJob(s,req.params.id!);if(!job)fail('NOT_FOUND');return {data:job}
  }
@@ -195,10 +195,10 @@ export function workspaceHandle(s:ChatService,name:string,req:ChatRequest):unkno
  if(name==='assistantWorkbenchJobs')return {data:assistantWorkbenchJobs(s)}
  if(name==='assistantWorkbenchSetups'){
   const {deviceId,originals}=req.query as RequestFor<'assistantWorkbenchSetups'>['query']
-  return {data:pendingAssistantWorkspaceSetups(s,deviceId,originals==='chat-v1')}
+  return {data:pendingAssistantWorkspaceSetups(s,deviceId,originals)}
  }
- if(name==='updateAssistantWorkbenchSetup')return {data:updateAssistantWorkspaceSetup(s,id,body as RequestFor<'updateAssistantWorkbenchSetup'>['body'],(req.query as RequestFor<'updateAssistantWorkbenchSetup'>['query']).originals==='chat-v1')}
- if(name==='assistantWorkbenchChatSource')return {data:assistantWorkspaceChatSource(s,id,req.params.messageId!)}
+ if(name==='updateAssistantWorkbenchSetup')return {data:updateAssistantWorkspaceSetup(s,id,body as RequestFor<'updateAssistantWorkbenchSetup'>['body'],req.query.originals)}
+ if(name==='assistantWorkbenchChatSource')return {data:assistantWorkspaceChatSource(s,id,req.params.messageId!,req.query.originals)}
  if(name==='blockAssistantWorkbenchJob'){
   const b=body as RequestFor<'blockAssistantWorkbenchJob'>['body']
   return {data:blockAssistantWorkbenchJob(s,id,b.workbenchRequestId,b.reason)}

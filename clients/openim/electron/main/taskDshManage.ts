@@ -33,6 +33,7 @@ type Connection = {
   origin: string;
   workbenchReady?: boolean;
 };
+type ChatOriginalsProtocol = "chat-v2" | "chat-v1";
 const workId = /^[A-Za-z0-9_-]{1,128}$/;
 const executionInProgress = (phase?: string) => phase === 'claimed' || phase === 'running' || phase === 'uncertain';
 
@@ -288,7 +289,7 @@ export function registerTaskDshBridge(
   }
   async function source(
     c: Connection,
-    selected: Pick<TaskSource, 'kind' | 'id' | 'version'> & { sha256?: string },
+    selected: Pick<TaskSource, 'kind' | 'id' | 'version'> & { sha256?: string; filename?: string },
     target: TaskTarget,
   ) {
     if (
@@ -299,7 +300,8 @@ export function registerTaskDshBridge(
       throw Error("资料标识无效。");
     if (selected.kind === 'chat') {
       if (target.kind !== 'personal' || selected.version !== 1 || !selected.sha256) throw Error('原件不属于当前任务。');
-      const url = `/api/v1/work/tasks/${target.taskId}/workbench-setup/chat-original/${selected.id}`;
+      const protocol = /\.html?$/i.test(selected.filename ?? '') ? '?originals=chat-v2' : '';
+      const url = `/api/v1/work/tasks/${target.taskId}/workbench-setup/chat-original/${selected.id}` + protocol;
       const metadata = WorkspaceSetupChatOriginal.parse(await business(c, url));
       if (metadata.messageId !== selected.id || metadata.sha256 !== selected.sha256) throw Error('任务原件已变化。');
       return { metadata, url };
@@ -620,12 +622,12 @@ export function registerTaskDshBridge(
     return `workbench-${requestId}.${format}`;
   }
   const jobFlights = new Set<string>();
-  async function runAssistantWorkspaceSetup(scope: RunnerScope, deviceId: string, chatOriginals: boolean) {
+  async function runAssistantWorkspaceSetup(scope: RunnerScope, deviceId: string, chatOriginals?: ChatOriginalsProtocol) {
     const a = await authorized(scope.event, scope.target, true, true);
     if (a.c.account.identity !== scope.identity || a.c.account.lease !== scope.lease ||
       a.task.id !== scope.target.taskId || !a.task.fileDeliverySupported || a.task.workbenchJob) return false;
     const setupPath = `/api/v1/work/tasks/${scope.target.taskId}/workbench-setup`;
-    const url = setupPath + (chatOriginals ? '?originals=chat-v1' : '');
+    const url = setupPath + (chatOriginals ? `?originals=${chatOriginals}` : '');
     const grant = async () => WorkbenchSetupGrant.parse(await business(a.c, url, { action: 'claim', requestId: scope.requestId, deviceId }));
     const first = await grant();
     if (first.requestId !== scope.requestId) return false;
@@ -639,7 +641,7 @@ export function registerTaskDshBridge(
     if (binding.deviceId !== deviceId) throw Error('任务工作区设备标识已变化。');
     const acknowledge = async (sourceSha256?: string) => WorkbenchSetupGrant.parse(await business(a.c, url, {
       action: 'ready', requestId: scope.requestId, deviceId, claimToken: first.claimToken, ...(sourceSha256 ? { sourceSha256 } : {}),
-    }, `${scope.requestId}-${first.claimToken}-${sourceSha256 ? 'source' : 'workspace'}${chatOriginals ? '-chat-v1' : ''}`));
+    }, `${scope.requestId}-${first.claimToken}-${sourceSha256 ? 'source' : 'workspace'}${chatOriginals ? '-' + chatOriginals : ''}`));
     if (!first.workspaceReady) await acknowledge();
     if (first.source) {
       await check();
@@ -665,12 +667,17 @@ export function registerTaskDshBridge(
     const deviceId = await localDeviceId(path.join(app.getPath('userData'), 'task-workspaces', c.account.identity));
     try {
       const url = `/api/v1/me/workbench-setups?deviceId=${deviceId}`;
-      let chatOriginals = true;
-      const jobs = await business(c, `${url}&originals=chat-v1`).catch(error => {
-        if (error.status !== 400) throw error;
-        chatOriginals = false;
-        return business(c, url);
-      });
+      let chatOriginals: ChatOriginalsProtocol | undefined;
+      let jobs: unknown;
+      for (const protocol of ['chat-v2', 'chat-v1', undefined] as const) {
+        try {
+          jobs = await business(c, protocol ? `${url}&originals=${protocol}` : url);
+          chatOriginals = protocol;
+          break;
+        } catch (error) {
+          if (!protocol || (error as { status?: number }).status !== 400) throw error;
+        }
+      }
       if (!Array.isArray(jobs)) return;
       for (const job of jobs.slice(0, 20)) {
         if (!job || typeof job.taskId !== 'string' || !workId.test(job.taskId) ||

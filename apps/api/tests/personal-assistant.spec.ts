@@ -1154,6 +1154,46 @@ describe('assistant task workspace setup over the regular private chat route',{t
   expect(work.value.data).toMatchObject({status:'ready',result:null})
  })
 
+ it('hands off the exact HTML original only to a capable device after a legacy workspace lease',async()=>{
+  const s=await setup(false),{conversation:{id}}=await s.own(),oldDevice=randomUUID(),currentDevice=randomUUID()
+  const first=await s.call('agentChatMessage',{text:command},{id})
+  const taskId=first.value.data.turn.assistantReceipt.taskId
+  const jobs=(deviceId:string,protocol?:string)=>s.call('assistantWorkbenchSetups',null,{},0,`?deviceId=${deviceId}${protocol?'&originals='+protocol:''}`)
+  const update=(body:unknown,protocol:string,actor=0)=>s.call('updateAssistantWorkbenchSetup',body,{id:taskId},actor,`?originals=${protocol}`)
+  const [{requestId:oldRequest}]=(await jobs(oldDevice,'chat-v1')).value.data
+  const old=await update({action:'claim',requestId:oldRequest,deviceId:oldDevice},'chat-v1')
+  expect(old.status,old.text).toBe(200)
+  expect((await update({action:'ready',requestId:oldRequest,deviceId:oldDevice,claimToken:old.value.data.claimToken},'chat-v1')).status).toBe(200)
+
+  const filename='team-chat-v3.html',original=Buffer.from('\ufeff<h1>合成团队聊天</h1>\r\n<p>保留完整原件</p>\r\n')
+  const sourceSha256=createHash('sha256').update(original).digest('hex')
+  const uploaded=await s.call('agentFileMessage',{filename,mediaType:'text/html',contentBase64:original.toString('base64')},{id})
+  expect(uploaded.status,uploaded.text).toBe(201)
+  const messageId=uploaded.value.data.message.id
+  const continued=await s.call('agentChatMessage',{text:'帮我建个文档修改任务，改 team-chat-v3.html',
+    replyToMessageId:first.value.data.message.id,fileSelection:{messageId}},{id})
+  expect(continued.status,continued.text).toBe(201)
+  expect(continued.value.data.turn.assistantReceipt.taskId).toBe(taskId)
+  expect((await jobs(oldDevice)).value.data).toEqual([])
+  expect((await jobs(oldDevice,'chat-v1')).value.data).toEqual([])
+  const pending=(await jobs(currentDevice,'chat-v2')).value.data
+  expect(pending).toEqual([{taskId,requestId:expect.any(String)}])
+  const [{requestId}]=pending
+  expect(requestId).not.toBe(oldRequest)
+  expect((await update({action:'claim',requestId,deviceId:oldDevice},'chat-v1')).status).toBe(403)
+  const capable=await update({action:'claim',requestId,deviceId:currentDevice},'chat-v2')
+  expect(capable.status,capable.text).toBe(200)
+  expect(capable.value.data).toMatchObject({workspaceReady:false,chatSource:{messageId,filename,byteLength:original.length,sha256:sourceSha256}})
+  const lease={requestId,deviceId:currentDevice,claimToken:capable.value.data.claimToken}
+  expect((await update({action:'ready',...lease},'chat-v2')).status).toBe(200)
+  const copied=await s.call('assistantWorkbenchChatSourceContent',lease,{id:taskId})
+  expect(copied.status,copied.text).toBe(200)
+  expect(copied.value).toEqual(original)
+  expect((await update({action:'ready',...lease,sourceSha256},'chat-v2')).status).toBe(200)
+  expect((await s.call('assistantWorkbenchChatSource',null,{id:taskId,messageId})).status).toBe(404)
+  expect((await s.call('assistantWorkbenchChatSource',null,{id:taskId,messageId},0,'?originals=chat-v2')).value.data).toMatchObject({filename,sha256:sourceSha256})
+ })
+
  it('requires one current original or an explicit selection and rechecks retraction on each copy',async()=>{
   const s=await setup(false),{conversation:{id}}=await s.own(),other=(await s.own(1)).conversation.id
   const upload=async(conversationId=id,actor=0,filename=md.filename)=>{
