@@ -11,8 +11,9 @@ import {ResearchLibraryService} from './research-library.js'
 import {abortChatCall} from './continuous-chat.js'
 import {requestAssistantProjectRevision} from './assistant-projects.js'
 import {assistantWorkbenchJob,assistantWorkbenchJobs,blockAssistantWorkbenchJob,recordAssistantWorkbenchResult,recordManualWorkbenchResult} from './assistant-workbench.js'
+import {assistantWorkspaceSetupLabel,pendingAssistantWorkspaceSetups,updateAssistantWorkspaceSetup,type AssistantWorkspaceSetup} from './assistant-workspace-setup.js'
 
-type StoredWork={title:string;goal:string;contactIds:string[];agentContactId:string|null;sourceConversationId:string|null;sourceMessageId:string|null;messageId:string|null;turnId:string|null;resultMessageId:string|null;acceptedMessageId:string|null;resultSources?:{messageId:string;sources:NonNullable<PersonalWorkTask['result']>['sources']};resultReview?:{messageId:string;comment:string;decision?:'accept'|'request_changes'}}
+export type StoredWork={title:string;goal:string;contactIds:string[];agentContactId:string|null;sourceConversationId:string|null;sourceMessageId:string|null;messageId:string|null;turnId:string|null;resultMessageId:string|null;acceptedMessageId:string|null;resultSources?:{messageId:string;sources:NonNullable<PersonalWorkTask['result']>['sources']};resultReview?:{messageId:string;comment:string;decision?:'accept'|'request_changes'};workspaceSetup?:AssistantWorkspaceSetup}
 type ResultSources=NonNullable<PersonalWorkTask['result']>['sources']
 const decode=(value:unknown)=>JSON.parse(String(value))
 const workbenchMediaTypes:Record<WorkbenchArtifactFormat,string[]>={
@@ -119,7 +120,7 @@ export function personalWork(s:ChatService,id:string):PersonalWorkTask{
   if(viewer==='invited')actions.push('accept','decline')
   if(full){
    if(!workbenchJob||['pending_device','blocked'].includes(workbenchJob.status)&&workbenchJob.failure!=='authority_changed')actions.push('submit')
-   if(status!=='running'&&!project)actions.push('run')
+   if(status!=='running'&&!project&&!doc.workspaceSetup)actions.push('run')
    if(viewer==='owner'){
     if(row.conversation_id&&isSocialGroup(s,String(row.conversation_id)))actions.push('invite')
     actions.push('cancel')
@@ -142,6 +143,13 @@ export function createWork(s:ChatService,body:RequestFor<'createPersonalWorkTask
  s.db.prepare('INSERT INTO personal_work_tasks VALUES (?,?,?,?,?,?,?,?,?)').run(id,s.c.actor.id,'proposed',source?.turnId??null,null,1,at,at,JSON.stringify(doc))
  for(const contactId of new Set([s.human().id,...body.contactIds]))s.db.prepare('INSERT INTO personal_work_participants VALUES (?,?,?)').run(id,contactId,contactId===s.human().id?'accepted':'invited')
  return personalWork(s,id)
+}
+export function createActiveAssistantWork(s:ChatService,body:RequestFor<'createPersonalWorkTask'>['body'],
+ source:{turnId:string;conversationId:string;messageId:string},workspaceSetup:AssistantWorkspaceSetup){
+ const work=createWork(s,body,source),row=workRow(s,work.id),doc=decode(row.document) as StoredWork
+ row.status='active';row.conversation_id=source.conversationId;doc.workspaceSetup=workspaceSetup;save(s,row,doc)
+ s.db.prepare("UPDATE personal_work_participants SET status='accepted' WHERE task_id=?").run(work.id)
+ return personalWork(s,work.id)
 }
 export function recordDelegateWork(s:ChatService,parentId:string,receipt:{contactId:string;conversationId:string;messageId:string;turnId:string},goal:string){
  const parent=s.db.prepare('SELECT document FROM chat_turns WHERE id=?').get(parentId)!,input=decode(parent.document)
@@ -176,6 +184,7 @@ export function workspaceAuthorize(s:ChatService,name:string,req:ChatRequest){
 }
 export function workspaceReplay(s:ChatService,name:string,previous:{data:{id:string}},req:ChatRequest){
  if(!workspaceCommands.includes(name))return null
+ if(name==='updateAssistantWorkbenchSetup')return {data:updateAssistantWorkspaceSetup(s,req.params.id!,req.body as RequestFor<'updateAssistantWorkbenchSetup'>['body'],true)}
  if(name==='blockAssistantWorkbenchJob'){
   const job=assistantWorkbenchJob(s,req.params.id!);if(!job)fail('NOT_FOUND');return {data:job}
  }
@@ -184,6 +193,8 @@ export function workspaceReplay(s:ChatService,name:string,previous:{data:{id:str
 export function workspaceHandle(s:ChatService,name:string,req:ChatRequest):unknown{
  const id=req.params.id!,body=req.body as Record<string,unknown>
  if(name==='assistantWorkbenchJobs')return {data:assistantWorkbenchJobs(s)}
+ if(name==='assistantWorkbenchSetups')return {data:pendingAssistantWorkspaceSetups(s,(req.query as RequestFor<'assistantWorkbenchSetups'>['query']).deviceId)}
+ if(name==='updateAssistantWorkbenchSetup')return {data:updateAssistantWorkspaceSetup(s,id,body as RequestFor<'updateAssistantWorkbenchSetup'>['body'])}
  if(name==='blockAssistantWorkbenchJob'){
   const b=body as RequestFor<'blockAssistantWorkbenchJob'>['body']
   return {data:blockAssistantWorkbenchJob(s,id,b.workbenchRequestId,b.reason)}
@@ -237,7 +248,7 @@ export function workspaceHandle(s:ChatService,name:string,req:ChatRequest):unkno
   if(row.status!=='active'||!row.conversation_id)fail('INVALID_STATE');const contactId=String(body.contactId);validateContacts(s,[contactId]);if(s.db.prepare("SELECT 1 FROM personal_work_participants WHERE task_id=? AND contact_id=? AND status IN ('accepted','invited')").get(id,contactId))fail('INVALID_STATE')
   s.inviteContact(String(row.conversation_id),contactId);s.db.prepare("INSERT INTO personal_work_participants VALUES (?,?,'invited') ON CONFLICT(task_id,contact_id) DO UPDATE SET status='invited'").run(id,contactId);doc.contactIds=[...new Set([...doc.contactIds,contactId])];save(s,row,doc)
  }else if(name==='runPersonalWorkTask'){
-  if(s.db.prepare('SELECT 1 FROM assistant_projects WHERE work_task_id=?').get(id))fail('INVALID_STATE')
+  if(doc.workspaceSetup||s.db.prepare('SELECT 1 FROM assistant_projects WHERE work_task_id=?').get(id))fail('INVALID_STATE')
   if(!full||row.status!=='active'||!row.conversation_id)fail('FORBIDDEN');const group=s.conversation(String(row.conversation_id),false),contactId=String(body.agentContactId),contact=s.joinedAgent(group,contactId)
   if(contact.agentRuntime)fail('EXTERNAL_SCOPE_UNSUPPORTED')
   if(contact.identity.kind!=='personal_agent'||!s.db.prepare('SELECT 1 FROM personal_work_participants WHERE task_id=? AND contact_id=?').get(id,contactId))fail('FORBIDDEN')
@@ -274,7 +285,8 @@ function card(s:ChatService,key:string):WorkbenchCard{
  const [source,id]=key.split(':') as [string,string]
  if(source==='work'){
   const w=personalWork(s,id),awaiting=w.allowedActions.includes('accept')||w.allowedActions.includes('activate')||w.allowedActions.includes('review')
-  const label=w.workbenchJob?.status==='pending_device'?'等待桌面工作台':w.workbenchJob?.status==='running'?'桌面工作台已领取':w.workbenchJob?.failure==='missing_input'?'缺少已确认的原件':w.workbenchJob?.status==='blocked'?'文件交付受阻':w.result?.changesRequested?'待修改':w.status==='awaiting_review'?'结果待验收':w.status==='running'?'实际模型处理中':w.status==='completed'?'指定结果已验收':'尚未验收'
+  const setupLabel=w.status==='ready'&&!w.result?assistantWorkspaceSetupLabel(s,workRow(s,id)):undefined
+  const label=setupLabel??(w.workbenchJob?.status==='pending_device'?'等待桌面工作台':w.workbenchJob?.status==='running'?'桌面工作台已领取':w.workbenchJob?.failure==='missing_input'?'缺少已确认的原件':w.workbenchJob?.status==='blocked'?'文件交付受阻':w.result?.changesRequested?'待修改':w.status==='awaiting_review'?'结果待验收':w.status==='running'?'实际模型处理中':w.status==='completed'?'指定结果已验收':'尚未验收')
   return WorkbenchCard.parse({id:`workbench_${hash(key).slice(0,40)}`,source:'personal_task',taskId:id,title:w.title,goal:w.goal,category:w.status==='completed'?'completed':awaiting?'awaiting_me':'ongoing',status:w.status,owner:w.owner,participants:w.participants,summaryOnly:w.summaryOnly,progress:{completed:w.status==='completed'?1:0,total:1,label},result:w.result,conversationId:w.conversationId,version:w.version,updatedAt:w.updatedAt,allowedActions:w.allowedActions})
  }
  if(source==='schedule'){

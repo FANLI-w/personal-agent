@@ -28,6 +28,7 @@ import { agentStyleInstruction } from '../src/agent-style.js'
 import { backup,restore } from '../src/recovery.js'
 const profile={displayName:'论文修改助手',introduction:'阅读提供的文字。',capabilityDescription:'讨论论文结构与改写。',personality:'直接、简洁。'}
 const modelResult=(text:string,overrides:Partial<ModelResult>={}):ModelResult=>({text,failure:null,inputTokens:100,outputTokens:100,elapsedMs:10,...overrides})
+const project=(text:string,sourceMessageId:string,overrides:Record<string,unknown>={})=>({kind:'project',project:{title:'合成持续准备',goal:'周五前得到可核对的组会稿',dueAt:null,timeZone:'Asia/Shanghai',authorizationEvidence:text,sourceMessageIds:[sourceMessageId],sourceFileMessageIds:[],existingTaskIds:[],commitments:[{title:'整理现有材料',kind:'agent',contactId:null,instructions:'依据给出的合成材料整理一段组会稿；缺数字需明示。',acceptanceCriteria:'实际材料可追溯，未知数字不捏造。',dueAt:null,existingTaskId:null}],...overrides}})
 const Legacy017Turn=AgentTurn.omit({assistantReceipt:true,memoryReceipt:true,followupReceipt:true})
 const cleanup:(()=>unknown|Promise<unknown>)[]=[]
 afterEach(async()=>{for(const fn of cleanup.splice(0).reverse())await fn()})
@@ -716,7 +717,6 @@ describe('recurring reminders and persistent local Agent jobs; synthetic model c
 
 
 describe('model-driven project entry from the actual personal chat',{timeout:30000},()=>{
- const project=(text:string,sourceMessageId:string,overrides:Record<string,unknown>={})=>({kind:'project',project:{title:'合成持续准备',goal:'周五前得到可核对的组会稿',dueAt:null,timeZone:'Asia/Shanghai',authorizationEvidence:text,sourceMessageIds:[sourceMessageId],sourceFileMessageIds:[],existingTaskIds:[],commitments:[{title:'整理现有材料',kind:'agent',contactId:null,instructions:'依据给出的合成材料整理一段组会稿；缺数字需明示。',acceptanceCriteria:'实际材料可追溯，未知数字不捏造。',dueAt:null,existingTaskId:null}],...overrides}})
  it('dispatches a selected page task through the same project worker and delivers to the same private chat',async()=>{
   const s=await setup(),own=await s.own(),other=await s.own(1)
   const selected=(await s.call('createPersonalWorkTask',{title:'待完成的组会准备',goal:'明确本周采用的对照方法',contactIds:[]})).value.data
@@ -1037,6 +1037,121 @@ describe('model-driven project entry from the actual personal chat',{timeout:300
    console.log('PROJECT_LIVE_EVIDENCE',join(evidence,'project-live-evidence.json'))
   }
  },900000)
+})
+
+describe('assistant task workspace setup over the regular private chat route',{timeout:30000},()=>{
+ it('creates a durable task without a model, queues the workstation, and makes the screenshot followups refer to one task',async()=>{
+  const s=await setup(false),own=await s.own(),id=own.conversation.id
+  const key=randomUUID(),send=(text:string,key?:ReturnType<typeof randomUUID>)=>s.call('agentChatMessage',{text,continuous:true},{id},0,'',key)
+  const message=async(messageId:string)=>(await s.call('chatMessageDetails',null,{id,messageId})).value.data.message
+  const jobs=(deviceId:string,actor=0)=>s.call('assistantWorkbenchSetups',null,{},actor,`?deviceId=${deviceId}`)
+  const first=await send('我想在工作台做一个文档修改查看的任务',key)
+  expect(first.status,first.text).toBe(201)
+  const taskId=first.value.data.turn.assistantReceipt.taskId
+  for(const phrase of ['工作台上面','没建好我让你来建','帮我建个文档修改任务']){
+   const reply=await send(phrase)
+   expect(reply.value.data.turn).toMatchObject({status:'succeeded',assistantReceipt:{taskId}})
+   expect((await message(reply.value.data.turn.outputMessageId)).text).toBe('要改哪份文档？')
+  }
+  const replay=await send('我想在工作台做一个文档修改查看的任务',key)
+  expect(replay.value.data.turn.id).toBe(first.value.data.turn.id)
+  expect(s.count('personal_work_tasks')).toBe(1)
+  expect(s.count('chat_attempts')).toBe(0)
+  expect(await s.tick(async()=>{throw Error('Workspace setup must not call a model')})).toBe(false)
+
+  const deviceA=randomUUID(),deviceB=randomUUID()
+  const pending=(await jobs(deviceA)).value.data
+  expect(pending).toEqual([{taskId,requestId:expect.any(String)}])
+  expect((await jobs(deviceA,1)).value.data).toEqual([])
+  const list=async()=>(await s.call('workbench',null,{},0,'?category=ongoing')).value.data.find((item:{taskId:string})=>item.taskId===taskId)
+  expect((await list()).progress.label).toBe('等待桌面工作台')
+  const {requestId}=pending[0]
+  const claim=await s.call('updateAssistantWorkbenchSetup',{action:'claim',requestId,deviceId:deviceA},{id:taskId})
+  expect(claim.value.data).toMatchObject({requestId,workspaceReady:false})
+  expect((await jobs(deviceB)).value.data).toEqual([])
+  expect((await s.call('updateAssistantWorkbenchSetup',{action:'claim',requestId,deviceId:deviceB},{id:taskId})).status).toBe(409)
+  const ready={action:'ready',requestId,deviceId:deviceA,claimToken:claim.value.data.claimToken}
+  expect((await s.call('updateAssistantWorkbenchSetup',ready,{id:taskId},1)).status).toBe(404)
+  expect((await list()).progress.label).toBe('等待桌面工作台')
+  const receiptKey=randomUUID()
+  expect((await s.call('updateAssistantWorkbenchSetup',ready,{id:taskId},0,'',receiptKey)).value.data.workspaceReady).toBe(true)
+  expect((await s.call('updateAssistantWorkbenchSetup',ready,{id:taskId},0,'',receiptKey)).status).toBe(200)
+  expect((await jobs(deviceA)).value.data).toEqual([])
+  expect((await list()).progress.label).toBe('工作区已创建，待确认原件')
+  const chat=(await s.call('chatMessages',null,{id})).value.data
+  expect(chat.filter((item:{text:string})=>item.text==='桌面工作区已为这项任务创建，可以打开查看。')).toHaveLength(1)
+  const paper=await send('帮我新建一个论文写作工作区')
+  expect(paper.value.data.turn.assistantReceipt.taskId).not.toBe(taskId)
+  expect((await message(paper.value.data.turn.outputMessageId)).text).toBe('论文写作任务已创建，等待桌面工作台创建工作区。')
+  expect(s.count('personal_work_tasks')).toBe(2)
+ })
+
+ it('resumes the same task from a unique confirmed original and fences the former claimant and stale sources',async()=>{
+  const s=await setup(false),own=await s.own(),id=own.conversation.id,deviceA=randomUUID(),deviceB=randomUUID()
+  const first=await s.send(id,'帮我建个文档修改任务')
+  const taskId=first.turn.assistantReceipt.taskId
+  const jobs=(deviceId:string)=>s.call('assistantWorkbenchSetups',null,{},0,`?deviceId=${deviceId}`)
+  const update=(body:unknown)=>s.call('updateAssistantWorkbenchSetup',body,{id:taskId})
+  const initial=(await jobs(deviceA)).value.data[0]
+  const claim=async(deviceId:string,requestId:string)=>update({action:'claim',deviceId,requestId})
+  const acknowledge=(deviceId:string,value:{requestId:string;claimToken:string},sourceSha256?:string)=>update({action:'ready',deviceId,requestId:value.requestId,claimToken:value.claimToken,...(sourceSha256?{sourceSha256}:{})})
+  const old=(await claim(deviceA,initial.requestId)).value.data
+  expect((await acknowledge(deviceA,old)).status).toBe(200)
+  const makeLibrary=async(name:string)=>{
+   const collection=(await s.call('createResearchCollection',{name,scope:'owner_private'})).value.data
+   const original=await s.call('importResearchFile',{filename:'Draft.txt',mediaType:'text/plain',expectedCollectionVersion:collection.version,contentBase64:Buffer.from(name).toString('base64')},{id:collection.id})
+   expect(original.status,original.text).toBe(201)
+   return {collection,original:original.value.data}
+  }
+  const {collection,original}=await makeLibrary('Synthetic original contents')
+  const duplicate=await makeLibrary('Another original with the same name')
+  const bind=(collectionIds:string[],expectedVersion:number)=>s.call('bindAgentResearchCollections',{collectionIds,expectedVersion},{id:own.agent.id})
+  expect((await bind([collection.id,duplicate.collection.id],1)).status).toBe(200)
+  const respond=()=>s.send(id,'要改的是 Draft.txt')
+  expect((await respond()).turn.assistantReceipt.taskId).toBe(taskId)
+  expect((await jobs(deviceA)).value.data).toEqual([])
+  expect((await bind([collection.id],2)).status).toBe(200)
+  const chatAttachment=await s.call('agentFileMessage',{text:'就是这份',filename:'Draft.txt',mediaType:'text/plain',contentBase64:Buffer.from('Only a chat excerpt').toString('base64')},{id})
+  expect(chatAttachment.status,chatAttachment.text).toBe(201)
+  expect(chatAttachment.value.data.turn.assistantReceipt.taskId).toBe(taskId)
+  expect((await jobs(deviceA)).value.data).toEqual([])
+  const identified=await s.send(id,'用资料库里的 Draft.txt')
+  expect(identified.turn.assistantReceipt.taskId).toBe(taskId)
+  expect(s.count('personal_work_tasks')).toBe(1)
+  const current=(await jobs(deviceA)).value.data[0]
+  expect(current.taskId).toBe(taskId)
+  expect(current.requestId).not.toBe(initial.requestId)
+  expect((await acknowledge(deviceA,old)).status).toBe(409)
+  expect((await jobs(deviceB)).value.data).toEqual([])
+  const stale=(await claim(deviceA,current.requestId)).value.data
+  s.db.prepare("UPDATE personal_work_tasks SET document=json_set(document,'$.workspaceSetup.lease.until',0) WHERE id=?").run(taskId)
+  const takeover=(await jobs(deviceB)).value.data
+  expect(takeover).toEqual([current])
+  const active=(await claim(deviceB,current.requestId)).value.data
+  expect(active).toMatchObject({workspaceReady:false,source:{id:original.id,version:original.version,sha256:original.sha256}})
+  expect(active.claimToken).not.toBe(stale.claimToken)
+  expect((await acknowledge(deviceA,stale,original.sha256)).status).toBe(403)
+  expect((await bind([],3)).status).toBe(200)
+  expect((await acknowledge(deviceB,active,original.sha256)).status).toBe(403)
+  expect((await claim(deviceB,current.requestId)).value.data.source).toBeUndefined()
+  expect((await bind([collection.id],4)).status).toBe(200)
+  expect((await acknowledge(deviceB,active,original.sha256)).status).toBe(200)
+  expect((await jobs(deviceB)).value.data).toEqual([])
+  expect((await s.call('personalWorkTask',null,{id:taskId})).value.data).toMatchObject({id:taskId,status:'ready',result:null})
+ })
+
+ it('does not treat a capability inquiry, quotation, or bare continuation as setup authorization',async()=>{
+  const s=await setup(),own=await s.own(),id=own.conversation.id
+  for(const phrase of ['你能建一个文档修改任务吗？','他说“帮我建个文档修改任务”，是什么意思？','工作台上面','没建好我让你来建','请别帮我建个文档修改任务']){
+   const {message,turn}=await s.send(id,phrase)
+   const response=phrase.includes('文档修改任务')?JSON.stringify(project(phrase,message.id)):'我先确认你的问题。'
+   expect(await s.tick(async()=>modelResult(response))).toBe(true)
+   const settled=await s.turn(turn.id)
+   expect(settled.status).toBe('succeeded')
+   expect(settled).not.toHaveProperty('assistantReceipt')
+  }
+  expect(s.count('personal_work_tasks')).toBe(0)
+ })
 })
 
 describe('explicit native workbench file requests',()=>{

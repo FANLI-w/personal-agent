@@ -30,7 +30,8 @@ async function fixture(t, library, kind = "research", { scopedMemory = false } =
   const downloadSizes=[], submissions=[];
   let fileDeliverySupported=true;
   let deliveryMode=false, collectionVersion=1, canSubmit=true, loseSubmit=false, conflictUpload=false, duringCollection=()=>{};
-  let job, execution, workDirectory, permission = 'workspace-write';
+  let job, setup, execution, workDirectory, permission = 'workspace-write';
+  const setupRequests = [], createdSessions = [];
   const events = [], prompts = [], blocked = [], uploaded = [], ticks = [];
   const revealed = [];
   const requests = [];
@@ -50,7 +51,7 @@ async function fixture(t, library, kind = "research", { scopedMemory = false } =
       let value={};
       if(method==='session/projections')value=sessionId===args.sessionId?{kind:'sequenced',asOfSeq:events.at(-1)?.seq || 0,values:{permissions:{currentValue:permission}}}:null;
       if(method==='workspace/create'){workDirectory=args.path;value={workspace:{workspaceId:'local'}};}
-      if(method==='session/create'){sessionId=args.sessionId;value={sessionId};}
+      if(method==='session/create'){sessionId=args.sessionId;createdSessions.push(sessionId);value={sessionId};}
       if(method==='session/page')value={records:events.map(event=>({event})),hasMore:false};
       if(method==='session/list')value={items:[{sessionId,running}]};
       if(method==='session/prompt'){prompts.push(args);running=true;}
@@ -72,6 +73,17 @@ async function fixture(t, library, kind = "research", { scopedMemory = false } =
     if(url==='/api/v1/health/ready')return{data:{status:'ok',contractVersion:'0.38.0'}};
     if(url==='/api/v1/tasks/synthetic-task')return{data:{task:{title:'Synthetic task',goal:'Local work',version:1,allowedActions:canSubmit?['submit']:[]},deliverables:submissions.map(item=>({sources:item.sources}))}};
     if(url==='/api/v1/me/workbench-jobs')return{data:job&&!['awaiting_review','blocked'].includes(job.status)?[{taskId:target.taskId,requestId:job.requestId}]:[]};
+    if(url.startsWith('/api/v1/me/workbench-setups?'))return {data:setup&&(!setup.workspaceReady||setup.source)?[{taskId:target.taskId,requestId:setup.requestId}]:[]};
+    if(url.endsWith('/workbench-setup')){
+      setupRequests.push(body);
+      assert.equal(body.requestId,setup.requestId);
+      if(body.action==='ready'){
+        assert.equal(body.claimToken,setup.claimToken);
+        setup.workspaceReady=true;
+        if(body.sourceSha256){assert.equal(body.sourceSha256,setup.source.sha256);delete setup.source;}
+      }
+      return {data:setup};
+    }
     if(url.endsWith('/workbench-job/blocked')){blocked.push(body);job.status='blocked';return{data:job};}
     if(url==='/api/v1/work/tasks/synthetic-task')return{data:{id:target.taskId,title:'Synthetic task',goal:'Local work',version:1,fileDeliverySupported,workbenchJob:job,allowedActions:canSubmit?['submit']:[],result:submissions.length?{sources:submissions.at(-1).sources||[]}:null}};
     if(url===`/api/v1/work-context/personal/${target.taskId}`)return{data:{platform:{version:'test',content:'Synthetic rule'},scopes:[],records:[],privateMemoryAllowed:scopedMemory}};
@@ -82,7 +94,7 @@ async function fixture(t, library, kind = "research", { scopedMemory = false } =
     }
     if(url.includes('/collections?'))return{data:[{id:'collection',name:'Synthetic',owned,scope:deliveryMode?'task_scoped':scope,taskIds:['synthetic-task'],version:collectionVersion,status:'available'}]};
     if(url==='/api/v1/research-library/files/file' && original)return{data:{file:{status:'available'},versions:[{version:1,filename:'saved.pptx',mediaType:'application/octet-stream',byteLength:original.length,sha256:createHash('sha256').update(original).digest('hex')}]}};
-    if(url.startsWith('/api/v1/research-library/files/file/content')){const q=new URL('http://fixture'+url).searchParams,offset=Number(q.get('offset')),length=Number(q.get('length'));downloadSizes.push(length);return original.subarray(offset,offset+length);}
+    if(url.startsWith('/api/v1/research-library/files/file/content')){const q=new URL('http://fixture'+url).searchParams;if(!q.has('offset'))return original;const offset=Number(q.get('offset')),length=Number(q.get('length'));downloadSizes.push(length);return original.subarray(offset,offset+length);}
     if(url==='/api/v1/research-library/files/large-source')return{data:{file:{status:'available'},versions:[{version:1,filename:'large-source.pptx',byteLength:original.length,sha256:createHash('sha256').update(original).digest('hex')}]}};
     if(url.startsWith('/api/v1/research-library/files/large-source/content')){const q=new URL('http://fixture'+url).searchParams,offset=Number(q.get('offset')),length=Number(q.get('length'));downloadSizes.push(length);return original.subarray(offset,offset+length);}
     if(url.endsWith('/collections/collection/files')){if(conflictUpload){conflictUpload=false;collectionVersion++;throw Object.assign(Error('collection changed'),{code:'VERSION_CONFLICT'});}uploads++;uploaded.push(body);collectionVersion++;return{data:{id:'file',version:1,sha256:body?.contentBase64?createHash('sha256').update(Buffer.from(body.contentBase64,'base64')).digest('hex'):'a'.repeat(64),extraction:'original_only'}};}
@@ -93,6 +105,7 @@ async function fixture(t, library, kind = "research", { scopedMemory = false } =
   const call=(name,...args)=>invoke(name,target,...args);
   return {root,call,requests,submissions,uploads:()=>uploads,revealed,downloadSizes,worker:{
     grant:value=>job={...value}, permission:value=>permission=value, workDirectory:()=>workDirectory,
+    setup:value=>setup={...value}, setupRequests, createdSessions,
     pass:(id='member_A')=>invoke('local-dsh-run-pending-assistant-workbench-jobs',id),
     save:doc=>hooks.taskOutput(sessionId,doc),
     tick:async()=>{ticks.forEach(fn=>fn());const end=Date.now()+3000;while(execution?.phase!=='finished'&&Date.now()<end)await new Promise(resolve=>setTimeout(resolve,10));},
@@ -101,6 +114,40 @@ async function fixture(t, library, kind = "research", { scopedMemory = false } =
       {type:'turn/end',seq:3,data:{turn:1,reason:{kind:'completed'}}});running=false;},
   },set:values=>{if('fileDeliverySupported'in values)fileDeliverySupported=values.fileDeliverySupported;if('conflictUpload'in values)conflictUpload=values.conflictUpload;if('duringCollection'in values)duringCollection=values.duringCollection;if('canSubmit'in values)canSubmit=values.canSubmit;if('loseSubmit'in values)loseSubmit=values.loseSubmit;if('original'in values)original=values.original;if('hash'in values)hash=values.hash;if('picker'in values)picker=values.picker;if('valid'in values)valid=values.valid;if('owned'in values)owned=values.owned;if('scope'in values)scope=values.scope;if('running'in values)running=values.running;if('duringPicker'in values)duringPicker=values.duringPicker;}};
 }
+test('native background claim creates one task workspace, then adds the verified original to that same session',async t=>{
+  const f=await fixture(t,undefined,'personal');
+  const original=Buffer.from('Synthetic original document bytes');
+  f.set({hash:'#/chat',original});
+  f.worker.setup({requestId:'workspace-before-source',claimToken:'workspace-claim-token',workspaceReady:false});
+  await f.worker.pass('member_B');
+  assert.deepEqual(f.worker.setupRequests,[]);
+  await f.worker.pass();
+  await f.worker.pass();
+  assert.deepEqual(f.worker.setupRequests.map(body=>body.action),['claim','ready']);
+  assert.equal(f.worker.createdSessions.length,1);
+  const workspaceRoot=await fs.realpath(path.join(f.root,'task-workspaces',accountIdentity,'files'));
+  const workDirectory=await fs.realpath(f.worker.workDirectory());
+  assert.equal(path.relative(workspaceRoot,workDirectory),'personal-Synthetic-task-syntheti');
+  assert.deepEqual(await fs.readdir(f.worker.workDirectory()),[]);
+  assert.equal(f.worker.prompts.length,0);
+  assert.equal(f.submissions.length,0);
+
+  const sha256=createHash('sha256').update(original).digest('hex');
+  f.worker.setup({requestId:'workspace-with-original',claimToken:'workspace-claim-token',workspaceReady:true,
+    source:{id:'file',version:1,sha256}});
+  await f.worker.pass();
+  await f.worker.pass();
+  f.set({hash:'#/workbench?task=synthetic-task&taskKind=personal'});
+  const binding=(await f.call('task-dsh-status')).binding;
+  assert.equal(f.worker.createdSessions.length,1);
+  assert.equal(binding.sessionId,f.worker.createdSessions[0]);
+  assert.equal(binding.sources.length,1);
+  assert.deepEqual(await fs.readFile(path.join(binding.directory,binding.sources[0].localName)),original);
+  assert.equal(f.worker.setupRequests.filter(body=>body.sourceSha256===sha256).length,1);
+  assert.equal(f.worker.prompts.length,0);
+  assert.equal(f.submissions.length,0);
+});
+
 test('native material picker cancels without reading, rechecks navigation after selection, and reveals only workspace files',async t=>{
   const f=await fixture(t);await f.call('task-dsh-open',true);
   const input=path.join(f.root,'input.txt');await fs.writeFile(input,'synthetic');

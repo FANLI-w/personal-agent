@@ -14,6 +14,12 @@ const unsupported = /(?:\.(?:ppt|doc|xls|csv|md|txt|odt|odp|ods|pages|key|number
 const fileNoun = /(?:文件|附件)(?!的?(?:列表|名称|路径|地址|内容|格式|大小|信息|版本|目录|清单|摘要))|\b(?:file|attachment)\b/iu
 const nonFileResult = /^\s*(?:的?\s*(?:提纲|大纲|结构|思路|文案|内容建议|教程|方法|步骤|怎么|修改意见|模板示例|代码示例)|(?:outline|tips|structure|tutorial)\b)/iu
 const creation = /(?:生成|制作|新建|创建|导出|输出|转成|制成|做成|整理成|改成|写成|写一|做(?!法)|交付|\b(?:create|generate|produce|export|make|build|convert\b[^，,。；;\n]{0,120}?\b(?:to|as)|deliver)\b)/iu
+const documentWorkspace = '(?:(?:文档|文件)(?:的)?(?:修改(?:和?查看|审阅)?|编辑|修订|审阅)|(?:修改(?:和?查看)?|编辑|修订|审阅)(?:文档|文件))(?:的)?(?:任务|工作区)'
+const paperWorkspace = '(?:论文(?:的)?(?:写作|撰写)|(?:写|撰写)论文)(?:的)?工作区'
+const workbenchLocation = '(?:(?:在|去)(?:桌面)?工作台(?:上(?:面)?|里(?:面)?)?\\s*)?'
+const documentWorkspaceCommand = new RegExp(`^${workbenchLocation}(?:来|做|建|新建|建立|创建|开|开设|安排)(?:一个|一项|个|项)?\\s*${documentWorkspace}$`, 'u')
+const paperWorkspaceCommand = new RegExp(`^${workbenchLocation}(?:建|新建|建立|创建|开|开设|准备)(?:一个|个)?\\s*${paperWorkspace}$`, 'u')
+const workspaceMention = new RegExp(`${documentWorkspace}|${paperWorkspace}`, 'u')
 const requestFor = /^(?:(?:请)?给我|我要|我想要|我需要|i need)\s*(?=一(?:版|份|个|件)|\b(?:a|an)\b|(?:pptx?|powerpoint|word|docx|excel|xlsx|pdf|latex|tex)(?!\w)|文件|工作簿|幻灯片|演示文稿)/iu
 const reverseCreation = /(?:做出来|写出来|制作好|生成出来|导出来|准备好|做好)\s*$/u
 const nonRequest = /^(?:(?:我想问|请问|先)?(?:你)?(?:是否|能否|能不能|能|可以|会不会|会|支持|如何|怎么)|(?:请|帮我|我想)?(?:解释|说明|介绍|讲讲|告诉我|想了解|研究)\s*(?:如何|怎么|是否|能否|能不能)|(?:假如|如果|假设|比如|例如|举个例子|只是举例|只(?:想了解|想问|是|问|需讨论))|(?:can|could)\s+(?:you|it|the app)\s+|(?:do|does)\s+.+\bsupport\b|(?:how|what|whether|if|suppose|for example|just asking)\b)/iu
@@ -21,11 +27,58 @@ const politeRequest = /^(?:请问)?(?:你)?(?:能否|能不能|能|可以)\s*(?:
 const withdrawn = /(?:^|[，,。；;\n])\s*(?:但|不过|只是|其实)?\s*(?:请|先|暂时)*\s*(?:(?:不要|不用|别|不必|无需|取消)\s*(?:做|制作|生成|新建|创建|导出|输出|交付|文件|(?:pptx?|docx|xlsx|pdf|tex)\b)|只(?:要|需要)(?:提纲|思路|讨论)|(?:don't|do not)(?:\s+need)?\s+(?:make|generate|create|export)|no\s+file)/iu
 const inputExtensions = '(?:pdf|docx?|xlsx?|pptx?|tex|txt|md|csv|odt|odp|ods|png|svg|jpe?g)'
 const filenameOnly = new RegExp(`^[^/\\\\<>\\r\\n]{1,180}\\.${inputExtensions}$`, 'iu')
+const workspaceLibraryQualifier = /^(?:助理已获准访问的)?资料库(?:里|中)?的\s*/u
 const namedSource = new RegExp(`(?:^|[\\s/\\\\、，,;；:：]|以及|和|及|与)(?:["“‘'\x60]([^"”’'\x60/\\\\<>\\r\\n]{1,180}\\.${inputExtensions})["”’'\x60]|([\\p{L}\\p{N}_-][\\p{L}\\p{N}_.()-]{0,150}?\\.${inputExtensions}))(?=$|[^A-Za-z0-9_])`, 'giu')
 
 function unquotedOwnerText(text: string, keepFilenames = false) {
   return text.replace(/^\s*>[^\n]*$|```[\s\S]*?```|`[^`]*`|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"\n]*"|(?<!\w)'[^'\n]*'(?!\w)/gmu,
     quoted => keepFilenames && !quoted.trimStart().startsWith('>') && filenameOnly.test(quoted.slice(1, -1)) ? quoted : '').trim()
+}
+
+// A request to arrange a workspace is independent of the intended file format.
+// Match a complete current instruction, rather than inferring tool authority
+// from a question, a quoted sentence or a reference to an earlier conversation.
+export function assistantWorkspaceRequest(text: string): 'document' | 'paper' | undefined {
+  const owner = unquotedOwnerText(text)
+  const polite = /^(?:请问)?(?:你)?(?:能否|能不能|能|可以)\s*(?:帮|替)我\s*/u
+  const request = polite.test(owner) ? owner.replace(polite, '').replace(/[。！？!?]+$/u, '').trim() : owner.replace(/[。！!]+$/u, '').trim()
+  if (withdrawn.test(request)) return undefined
+  const prefix = /^(?:(?:请)?(?:帮|替|给)我|请|我想(?:要)?|我要|我需要)?\s*/u
+  const command = request.replace(prefix, '')
+  if (documentWorkspaceCommand.test(command)) return 'document'
+  if (paperWorkspaceCommand.test(command)) return 'paper'
+  const [first, second, ...rest] = text.split(/[，,。；;\n]/u).filter(part => part.trim())
+  if (!rest.length && first && second && assistantWorkspaceRequest(first) === 'document' && assistantWorkspaceOriginalName(second)) return 'document'
+  return undefined
+}
+
+/** Only an explicit basename or a direct answer identifying that basename. */
+export function assistantWorkspaceOriginalName(text: string): string | undefined {
+  const value = workspaceOriginalAnswer(text).replace(workspaceLibraryQualifier, '')
+  const quoted = /^(?:“([^”]+)”|「([^」]+)」|《([^》]+)》|"([^"]+)"|`([^`]+)`|'([^']+)')$/u.exec(value)
+  const name = (quoted ? quoted.slice(1).find(Boolean)! : value).trim()
+  // Spaces are valid in basenames. Sentence punctuation and question forms
+  // are not accepted as a file reference without an explicit quoted name.
+  const extensions = new RegExp(`\\.${inputExtensions}(?=$|[^A-Za-z0-9_])`, 'giu')
+  return filenameOnly.test(name) && !/[<>:"|?*，。！？；、`“”‘’「」『』《》]/u.test(name) && !nonRequest.test(name) &&
+    !/^(?:先)?(?:别|不要|不用|取消|不是)/u.test(name) && (quoted || [...name.matchAll(extensions)].length === 1) ? name : undefined
+}
+
+function workspaceOriginalAnswer(text: string) {
+  return text.trim().replace(/[。！!]+$/u, '').replace(/^(?:(?:要改的(?:文档|文件)?|原件|文件名)\s*(?:是|叫|[：:])|(?:(?:请|帮我)\s*)?(?:修改|编辑|修订|改)|(?:就)?(?:用|是|叫))\s*/u, '')
+}
+
+export function assistantWorkspaceNamesLibraryOriginal(text: string) {
+  return workspaceLibraryQualifier.test(workspaceOriginalAnswer(text)) && assistantWorkspaceOriginalName(text) !== undefined
+}
+
+export function assistantWorkspaceContinuation(text: string): boolean {
+  return /^(?:(?:在)?(?:桌面)?工作台(?:上(?:面)?|里(?:面)?)?|(?:还)?没建好(?:的话)?[，,]?\s*我(?:让|请)你(?:来)?建|(?:就|那就)?(?:帮我|你来)(?:新)?建(?:一个|个)?)[。！!]*$/u.test(unquotedOwnerText(text))
+}
+
+/** An incidental mention must not fall through to model-generated task creation. */
+export function assistantWorkspaceDiscussion(text: string) {
+  return workspaceMention.test(text) && !assistantWorkspaceRequest(text)
 }
 
 /** Project authority comes from the current owner message, independent of any model output. */

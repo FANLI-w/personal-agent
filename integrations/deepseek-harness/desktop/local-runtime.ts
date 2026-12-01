@@ -4,11 +4,13 @@ import path from "node:path";
 export { dshBrowserCompatibility } from "./browser-compat";
 export { prepareAccountProfile } from "./account-profile";
 export { DshTaskWorkspace, taskKey } from './task-workspace';
+export { localDeviceId } from './device-identity';
 // Bundle the shared wire schemas into this CJS entry: Electron 22 cannot require the ESM contracts package.
 export { LocalDshConfiguration, localDshPaths } from "../../../packages/contracts/src/local-dsh";
 export { TeamRepositoryBinding, TeamLibraryManifest, TeamLibraryEntry, TeamLibraryPath } from "../../../packages/contracts/src/team-library";
 export { ResearchCollection, ResearchFile } from "../../../packages/contracts/src/research-library";
 export { assistantLiteratureRoutes, LiteratureRecommendationFeed, WorkbenchLiteratureRecommendationFeed } from "../../../packages/contracts/src/assistant-literature";
+export { WorkbenchSetupGrant } from '../../../packages/contracts/src/workbench-setup';
 
 export const supportedDshVersion = "0.2.1-rc.3";
 export type LocalDshState = {
