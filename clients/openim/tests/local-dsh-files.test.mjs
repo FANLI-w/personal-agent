@@ -17,14 +17,15 @@ test('DSH file bridge accepts native Files and material commands require user ac
   class File { constructor(path) { this.path = path; } }
   for (const [main,protocol,hostname,enabled] of [[true,'http:','127.0.0.1',true],[false,'http:','127.0.0.1',false],[true,'https:','example.com',false]]) {
     const exposed={},calls=[],activation={isActive:false},subscribed=new Map(),events=[];
-    vm.runInNewContext(preload,{File,Event,window:{dispatchEvent:event=>events.push(event.type)},navigator:{userActivation:activation},process:{isMainFrame:main},location:{protocol,hostname},require:id=>{
+    vm.runInNewContext(preload,{File,Event,CustomEvent,window:{dispatchEvent:event=>events.push(event.type)},navigator:{userActivation:activation},process:{isMainFrame:main},location:{protocol,hostname},require:id=>{
       assert.equal(id,'electron');return{contextBridge:{exposeInMainWorld:(k,v)=>exposed[k]=v},ipcRenderer:{invoke:(...args)=>calls.push(args),on:(name,callback)=>subscribed.set(name,callback)},webUtils:{getPathForFile:f=>f.path||''}};
     }});
-    assert.equal(Object.keys(exposed).length,enabled?5:0);
+    assert.equal(Object.keys(exposed).length,enabled?6:0);
     if(!enabled) continue;
     subscribed.get('dsh-workbench-literature-reset')();
     subscribed.get('dsh-workbench-panel-request')();
-    assert.deepEqual(events,['dsh-workbench-literature-reset','dsh-workbench-panel-request']);
+    subscribed.get('dsh-assistant-composer-files')(undefined, { files: [] });
+    assert.deepEqual(events,['dsh-workbench-literature-reset','dsh-workbench-panel-request','dsh-assistant-composer-files']);
     assert.equal(exposed.__DSH_HOST_PATHS__.pathFor(new File('C:\\public\\paper.pdf')),'C:\\public\\paper.pdf');
     assert.equal(exposed.__DSH_HOST_PATHS__.pathFor(new File()),'');
     assert.equal(exposed.__DSH_HOST_PATHS__.pathFor({path:'C:\\forged.pdf'}),'');
@@ -38,6 +39,7 @@ test('DSH file bridge accepts native Files and material commands require user ac
     exposed.__DSH_WORKBENCH_LITERATURE__.listRecommendations({refresh:true,url:'https://forged.example',account:'other'});
     exposed.__DSH_WORKBENCH_LITERATURE__.listRecommendations({refresh:'true'});
     exposed.__DSH_WORKBENCH_LITERATURE__.listRecommendations();
+    exposed.__DSH_ASSISTANT_COMPOSER__.saveDraft('acceptcat-document-session','token',1,'synthetic draft',10);
     activation.isActive=true;
     exposed.__DSH_DIRECTORY_PICKER__.pick();
     exposed.__DSH_WORKBENCH_MATERIALS__.list({kind:'template',extensions:['.pptx'],path:'forged'});
@@ -49,6 +51,7 @@ test('DSH file bridge accepts native Files and material commands require user ac
       ['dsh-workbench-literature-recommendations',true],
       ['dsh-workbench-literature-recommendations',false],
       ['dsh-workbench-literature-recommendations',false],
+      ['dsh-assistant-composer-draft','acceptcat-document-session','token',1,'synthetic draft',10],
       ['local-dsh-pick-directory'],
       ['dsh-workbench-materials-list',{kind:'template',extensions:['.pptx']}],
       ['dsh-workbench-materials-read',{kind:'template',id:'selected'}],

@@ -7,10 +7,25 @@ import { registerDshWorkbenchMaterialBridge } from "./dshWorkbenchMaterials";
 import { registerDshWorkbenchLiteratureBridge } from "./dshWorkbenchLiterature";
 import { registerTaskDshBridge } from './taskDshManage';
 import type { DshBounds } from "../../src/types/localDsh";
+import type { AssistantDocumentComposer } from "../../../../integrations/deepseek-harness/desktop/assistant-document-composer";
+import type { AssistantComposerDraft, TaskTarget } from "../../../../integrations/deepseek-harness/desktop/task-workspace";
 import type { WorkbenchPanelId, WorkbenchPanelSnapshot } from "../../../../integrations/deepseek-harness/desktop/workbench-panel";
 import { ensureResearchPlugin, ensureTaskContextPlugin, researchPlugin } from "../utils/dshPlugin";
 // Built independently by vite.config.ts; the packaged module has no repository-relative imports.
-const { LocalDshRuntime, prepareAccountProfile, dshBrowserCompatibility, allowedWorkbenchPanel } = require("./localDshRuntime") as typeof import("../../../../integrations/deepseek-harness/desktop/local-runtime");
+const { LocalDshRuntime, prepareAccountProfile, dshBrowserCompatibility, allowedWorkbenchPanel, assistantComposerDraftLimit } = require("./localDshRuntime") as typeof import("../../../../integrations/deepseek-harness/desktop/local-runtime");
+
+type ComposerConnection = {
+  sessionId: string;
+  target: TaskTarget;
+  token: string;
+  revision: number;
+  files: AssistantDocumentComposer["files"];
+  saveDraft: (draft: AssistantComposerDraft) => Promise<void>;
+  latestDraft?: AssistantComposerDraft;
+  pending?: AssistantComposerDraft;
+  timer?: ReturnType<typeof setTimeout>;
+  writing: Promise<void>;
+};
 
 export function registerLocalDshBridge() {
   let view: BrowserView | undefined, owner: BrowserWindow | undefined;
@@ -26,6 +41,7 @@ export function registerLocalDshBridge() {
   let generation = 0, displayRequest = 0;
   let panelReport = 0;
   let workbenchPanel: WorkbenchPanelSnapshot = { revision: 0 };
+  let assistantComposer: ComposerConnection | undefined;
   let unwatchAccount: (() => void) | undefined;
   let taskHooks:ReturnType<typeof registerTaskDshBridge>;
   const accountWatch = setInterval(() => { if (account) void verifyAccount(account).catch(() => {}); }, 2000);
@@ -45,11 +61,29 @@ export function registerLocalDshBridge() {
     displayRequest++;
     if (view && owner && !owner.isDestroyed()) owner.removeBrowserView(view);
   };
+  function flushAssistantDraft(composer: ComposerConnection) {
+    clearTimeout(composer.timer);
+    const draft = composer.pending;
+    composer.pending = undefined;
+    if (draft) {
+      composer.writing = composer.writing.catch(() => {}).then(() => composer.saveDraft(draft));
+    }
+    return composer.writing;
+  }
+  function clearAssistantComposer(target?: TaskTarget) {
+    const current = assistantComposer;
+    if (!current || target && (target.taskId !== current.target.taskId || target.kind !== current.target.kind)) return;
+    assistantComposer = undefined;
+    if (view && !view.webContents.isDestroyed())
+      view.webContents.send("dsh-assistant-composer-clear", { sessionId: current.sessionId, token: current.token });
+    return flushAssistantDraft(current).catch(() => {});
+  }
   function disposeView() {
     hide();
     panelReport++;
     publishWorkbenchPanel();
     viewHost?.lifetime.abort();
+    void clearAssistantComposer();
     if (view && !view.webContents.isDestroyed()) view.webContents.close();
     view = undefined;
     viewHost = undefined;
@@ -68,6 +102,12 @@ export function registerLocalDshBridge() {
       auth.contents.on("did-navigate-in-page", (_e, url, main) => {
         if (!main) return;
         const nextOnDshPage = isPage(url);
+        if (assistantComposer) {
+          const params = new URLSearchParams(new URL(url).hash.split("?")[1]);
+          const target = assistantComposer.target;
+          if (!nextOnDshPage || params.get("task") !== target.taskId || (params.get("taskKind") || "personal") !== target.kind)
+            void clearAssistantComposer(target);
+        }
         if (!nextOnDshPage) {
           hide();
           panelReport++;
@@ -105,11 +145,12 @@ export function registerLocalDshBridge() {
   function stop() {
     if (stopping) return stopping;
     generation++;
+    const draftWrite = clearAssistantComposer();
     disposeView();
     pageError = "";
     const close = clearAccount(), inFlight = starting;
     stopping = (async () => {
-      try { await close; }
+      try { await Promise.all([close, draftWrite]); }
       finally {
         try { await runtime.stop(); }
         finally { await inFlight?.catch(() => {}); }
@@ -272,6 +313,20 @@ export function registerLocalDshBridge() {
     const panelId = allowedWorkbenchPanel(value);
     publishWorkbenchPanel(panelId, panelId ? connection.account.metadata.memberId : undefined);
   });
+  ipcMain.handle("dsh-assistant-composer-draft", async (event, sessionId: unknown, token: unknown, revision: number, value: unknown, changedAt: number) => {
+    const current = assistantComposer;
+    if (!current || current.sessionId !== sessionId || current.token !== token ||
+        !Number.isSafeInteger(revision) || revision <= current.revision ||
+        !Number.isSafeInteger(changedAt) || changedAt < 0 || changedAt > Date.now() + 1000 ||
+        typeof value !== "string" || value.length > assistantComposerDraftLimit) return;
+    await workbenchConnection(event, false);
+    if (revision <= current.revision) return;
+    current.revision = revision;
+    current.latestDraft = current.pending = { text: value, changedAt };
+    clearTimeout(current.timer);
+    if (!value || assistantComposer !== current) await flushAssistantDraft(current);
+    else current.timer = setTimeout(() => { void flushAssistantDraft(current).catch(() => {}); }, 250);
+  });
   ipcMain.handle('local-dsh-pick-directory', async (event) => {
     const current = view, currentAccount = account, epoch = generation;
     const validate = async () => {
@@ -297,14 +352,31 @@ export function registerLocalDshBridge() {
     await account.valid();
     return { account, session: view.webContents.session, origin: new URL(view.webContents.getURL()).origin,
       workbenchReady: relay?.workbenchReady() === true };
-  },async(sessionId)=>{
+  },async(sessionId, composer)=>{
     const current=view,epoch=generation;
     if(!current||!pageReady||!account)throw Error('工作台尚未连接。');
     await account.valid();
+    let payload: (AssistantDocumentComposer & { token: string }) | undefined;
+    if (composer) {
+      const previous = assistantComposer;
+      if (previous) await flushAssistantDraft(previous).catch(() => {});
+      await composer.verify();
+      if (current !== view || epoch !== generation) throw Error('工作台连接已变化。');
+      const newConnection = {
+        sessionId, target: composer.target, token: randomUUID(), revision: 0, files: composer.files, saveDraft: composer.saveDraft,
+        writing: Promise.resolve(),
+      };
+      assistantComposer = newConnection;
+      payload = {
+        token: newConnection.token,
+        draft: (previous?.sessionId === sessionId ? previous.latestDraft?.text : undefined) ?? composer.draft,
+        files: composer.files,
+      };
+    }
     const selected=await current.webContents.executeJavaScript(`new Promise((resolve,reject)=>{
-      const sessionId=${JSON.stringify(sessionId)},nonce=${JSON.stringify(randomUUID())};
+      const sessionId=${JSON.stringify(sessionId)},nonce=${JSON.stringify(randomUUID())},composer=${JSON.stringify(payload)};
       const opened=event=>{if(event.detail?.nonce!==nonce)return;cleanup();event.detail.error?reject(Error(event.detail.error)):resolve(event.detail.sessionId);};
-      const send=()=>window.dispatchEvent(new CustomEvent('acceptcat-open-task',{detail:{sessionId,nonce}}));
+      const send=()=>window.dispatchEvent(new CustomEvent('acceptcat-open-task',{detail:{sessionId,nonce,composer}}));
       const cleanup=()=>{clearTimeout(deadline);clearInterval(retry);window.removeEventListener('acceptcat-task-opened',opened);};
       window.addEventListener('acceptcat-task-opened',opened);
       const deadline=setTimeout(()=>{cleanup();reject(Error('工作台任务会话未能打开，请重试连接。'));},10000);
@@ -312,7 +384,13 @@ export function registerLocalDshBridge() {
     })`);
     if(current!==view||epoch!==generation||selected!==sessionId)throw Error('工作台连接已变化。');
     await account.valid();
-  });
+    await composer?.verify();
+  }, (sessionId, files) => {
+    const current = assistantComposer;
+    if (!view || !current || current.sessionId !== sessionId || JSON.stringify(current.files) === JSON.stringify(files)) return;
+    current.files = files;
+    view.webContents.send("dsh-assistant-composer-files", { sessionId, token: current.token, files });
+  }, target => { void clearAssistantComposer(target); });
   ipcMain.handle('local-dsh-connect', async (event) => { authorize(event, false); await start(event); return snapshot(); });
   ipcMain.handle('local-dsh-disconnect', async (event) => { authorize(event, false); await stop(); });
   ipcMain.handle("local-dsh-start", async (event) => { authorize(event); await start(event); return snapshot(); });

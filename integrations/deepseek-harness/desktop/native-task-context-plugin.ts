@@ -85,7 +85,7 @@ export function apply(ctx, config) {
 export function buildNativeTaskContextClient(brand: string) {
   return String.raw`
 window.__ModuleLoader__.load({id:'acceptcat-task-context',factory:(loadDshModule)=>{
-const inject=['sessions','uiWorkspace','layout'${brand ? ",'slots','locale'" : ''}];
+const inject=['sessions','uiWorkspace','layout','slots','conversation'${brand ? ",'locale'" : ''}];
 function apply(ctx){
   ${brand}
   ctx.effect(()=>{
@@ -106,26 +106,110 @@ function apply(ctx){
     request();
     return ()=>{unsubscribe();window.removeEventListener('dsh-workbench-panel-request',request);};
   },'DeepChat workbench panel');
+  const {jsx: composerNode}=loadDshModule('react/jsx-runtime');
+  const {useSyncExternalStore}=loadDshModule('react');
+  let active;
+  const initialized=new Set(), listeners=new Set();
+  const subscribe=listener=>{listeners.add(listener);return ()=>listeners.delete(listener);};
+  const notify=()=>{
+    listeners.forEach(listener=>listener());
+  };
+  const filesSlot='conversation.input.dock';
+  ctx.slots.inject(filesSlot,()=>ctx.slots.register({
+    name:filesSlot,id:'deepchat-assistant-document-files',order:-10,
+    inject:sessionId=>({sessionId}),
+  },({sessionId})=>{
+    const files=useSyncExternalStore(subscribe,()=>active?.sessionId===sessionId?active.files:undefined);
+    if(!files)return null;
+    return composerNode('div',{
+      'aria-label':'工作区原件',role:'group',
+      style:{display:'flex',flexWrap:'wrap',alignItems:'center',gap:'6px',fontSize:'12px',minWidth:0},
+      children:files.length ? [
+        composerNode('span',{children:'已带入'},'caption'),
+        ...files.map(({filename,localName})=>composerNode('span',{
+          title:localName,style:{maxWidth:'100%',overflowWrap:'anywhere',padding:'3px 8px',
+            borderRadius:'6px',border:'1px solid color-mix(in srgb, currentColor 18%, transparent)'},
+          children:filename,
+        },localName)),
+      ] : composerNode('span',{children:'工作区暂无已带入的原件'}),
+    });
+  }));
+  function clearComposer(){
+    if(!active)return;
+    active.unsubscribe();
+    active=undefined;
+    notify();
+  }
+  function trackComposer(sessionId,binding,composer){
+    const bridge=window.__DSH_ASSISTANT_COMPOSER__;
+    if(!bridge)throw Error('工作台草稿连接暂不可用。');
+    clearComposer();
+    const input=ctx.conversation.input;
+    if(!initialized.has(sessionId)&&typeof composer.draft==='string'){
+      input.requestDraftInitialization(binding,{prompt:composer.draft,whenDraftExists:'keep'});
+    }
+    initialized.add(sessionId);
+    if(initialized.size>100)initialized.delete(initialized.values().next().value);
+    const state=input.for(binding.ctx).state;
+    let last, revision=0;
+    const save=()=>{
+      const {draft}=state.getSnapshot();
+      if(draft===last)return;
+      last=draft;
+      void bridge.saveDraft(sessionId,composer.token,++revision,draft,Date.now()).catch(()=>{if(last===draft)last=undefined;});
+    };
+    active={sessionId,token:composer.token,files:composer.files,unsubscribe:state.subscribe(save)};
+    notify();
+    save();
+  }
+  const filesChanged=({detail})=>{
+    if(active&&active.sessionId===detail?.sessionId&&active.token===detail.token&&Array.isArray(detail.files)){
+      active.files=detail.files;
+      notify();
+    }
+  };
+  const composerCleared=({detail})=>{
+    if(active&&active.sessionId===detail?.sessionId&&active.token===detail.token)clearComposer();
+  };
   const pending=new Set();
+  let latestOpen;
   const open=async(event)=>{
-    const {sessionId,nonce}=event.detail||{};
+    const {sessionId,nonce,composer}=event.detail||{};
     if(typeof sessionId!=='string'||!/^acceptcat-[A-Za-z0-9_-]{1,128}$/.test(sessionId)||pending.has(nonce))return;
     pending.add(nonce);
+    latestOpen=nonce;
     let error='';
     try{
       for(let attempt=0;attempt<80;attempt++){
         await ctx.sessions.refresh();
+        if(latestOpen!==nonce)throw Error('任务会话已切换。');
         if(ctx.sessions.list.getSnapshot().byId[sessionId])break;
         await new Promise(resolve=>setTimeout(resolve,100));
       }
       ctx.uiWorkspace.openSession(sessionId);
       await new Promise(resolve=>queueMicrotask(resolve));
-      if(!(ctx.sessions.list.getSnapshot().byId[sessionId]?.retainedBy?.mainView>0))throw Error('未选中对应任务会话。');
+      if(latestOpen!==nonce||!(ctx.sessions.list.getSnapshot().byId[sessionId]?.retainedBy?.mainView>0))throw Error('未选中对应任务会话。');
+      if(composer){
+        const binding=ctx.sessions.binding(sessionId);
+        if(!binding)throw Error('未选中对应任务会话。');
+        trackComposer(sessionId,binding,composer);
+      }else clearComposer();
     }catch(e){error=e.message||'任务会话无法打开。';}
     pending.delete(nonce);
     window.dispatchEvent(new CustomEvent('acceptcat-task-opened',{detail:{sessionId,nonce,error}}));
   };
-  ctx.effect(()=>{window.addEventListener('acceptcat-open-task',open);return()=>window.removeEventListener('acceptcat-open-task',open);});
+  ctx.effect(()=>{
+    window.addEventListener('acceptcat-open-task',open);
+    window.addEventListener('dsh-assistant-composer-files',filesChanged);
+    window.addEventListener('dsh-assistant-composer-clear',composerCleared);
+    return ()=>{
+      window.removeEventListener('acceptcat-open-task',open);
+      window.removeEventListener('dsh-assistant-composer-files',filesChanged);
+      window.removeEventListener('dsh-assistant-composer-clear',composerCleared);
+      clearComposer();
+      initialized.clear();
+    };
+  });
   window.dispatchEvent(new CustomEvent('acceptcat-task-client-ready'));
 }
 return {inject,apply};

@@ -19,7 +19,7 @@ const bundled = await esbuild.build({ entryPoints: [path.join(client, 'electron/
   plugins: [{ name: 'isolated-window-authority', setup(build) { build.onLoad({filter:/teamLibraryManage\.ts$/},()=>({contents:'export const teamLibraryContext=e=>globalThis.teamLibraryFixture(e);',loader:'js'}));build.onLoad({ filter: /localFolderManage\.ts$/ }, () => ({ contents: 'export const authority=e=>({contents:e.sender});', loader: 'js' })); } }],
 });
 const runtimeCode = buildLocalDshRuntime(client).outputFiles[0].text;
-async function fixture(t, library, kind = "research", { scopedMemory = false, legacySetup = false } = {}) {
+async function fixture(t, library, kind = "research", { scopedMemory = false, legacySetup = false, instruction } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'acceptcat-material-bridge-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, 'work'));
@@ -33,6 +33,7 @@ async function fixture(t, library, kind = "research", { scopedMemory = false, le
   let job, setup, knownChatSource, execution, workDirectory, permission = 'workspace-write';
   const setupRequests = [], createdSessions = [];
   const events = [], prompts = [], blocked = [], uploaded = [], ticks = [];
+  const selectedSessions = [], composerFiles = [];
   const revealed = [];
   const requests = [];
   const respond = (resolve, headers = {}, status = 200) => {
@@ -92,7 +93,10 @@ async function fixture(t, library, kind = "research", { scopedMemory = false, le
     }
     if(knownChatSource&&url.endsWith(`/workbench-setup/chat-original/${knownChatSource.messageId}`))return {data:knownChatSource};
     if(url.endsWith('/workbench-job/blocked')){blocked.push(body);job.status='blocked';return{data:job};}
-    if(url==='/api/v1/work/tasks/synthetic-task')return{data:{id:target.taskId,title:'Synthetic task',goal:'Local work',version:1,fileDeliverySupported,workbenchJob:job,allowedActions:canSubmit?['submit']:[],result:submissions.length?{sources:submissions.at(-1).sources||[]}:null}};
+    if(url==='/api/v1/work/tasks/synthetic-task')return{data:{id:target.taskId,title:instruction?'文档修改':'Synthetic task',goal:instruction||'Local work',version:1,fileDeliverySupported,workbenchJob:job,allowedActions:canSubmit?['submit']:[],result:submissions.length?{sources:submissions.at(-1).sources||[]}:null,
+      ...(instruction&&{owner:{contactId:'synthetic-owner'},conversationId:'assistant-chat',sourceConversationId:'assistant-chat',sourceMessageId:'document-request'})}};
+    if(url==='/api/v1/chat/conversations/assistant-chat/messages/document-request/details')return {data:{version:1,withdrawn:false,
+      message:{id:'document-request',conversationId:'assistant-chat',origin:'human',senderContactId:'synthetic-owner',text:instruction,resources:[]}}};
     if(url===`/api/v1/work-context/personal/${target.taskId}`)return{data:{platform:{version:'test',content:'Synthetic rule'},scopes:[],records:[],privateMemoryAllowed:scopedMemory}};
     if(url.startsWith('/api/v1/work-execution/')){
       if(url.endsWith('/claim')){if(!execution)execution={...body,id:'exec-test',actorId:'member_A',phase:'claimed',deadlineAt:new Date(Date.now()+180000).toISOString()};return {data:execution};}
@@ -107,10 +111,12 @@ async function fixture(t, library, kind = "research", { scopedMemory = false, le
     if(url.endsWith('/collections/collection/files')){if(conflictUpload){conflictUpload=false;collectionVersion++;throw Object.assign(Error('collection changed'),{code:'VERSION_CONFLICT'});}uploads++;uploaded.push(body);collectionVersion++;return{data:{id:'file',version:1,sha256:body?.contentBase64?createHash('sha256').update(Buffer.from(body.contentBase64,'base64')).digest('hex'):'a'.repeat(64),extraction:'original_only'}};}
     return{data:{}};
   },scopedMemory?{'x-acceptcat-scoped-memory':'files-v1'}:{},legacySetup&&url.includes('originals=chat-v1')?400:200)};
-  const hooks = mod.exports.registerTaskDshBridge(async()=>({account,session:{},origin:'http://127.0.0.1:1',workbenchReady:true}));
+  const hooks = mod.exports.registerTaskDshBridge(async()=>({account,session:{},origin:'http://127.0.0.1:1',workbenchReady:true}),
+    async (sessionId, composer) => selectedSessions.push({ sessionId, composer }),
+    (sessionId, files) => composerFiles.push({ sessionId, files }));
   const invoke=(name,...args)=>handlers.get(name)({sender:{getURL:()=>`http://fixture/${hash}`}},...args);
   const call=(name,...args)=>invoke(name,target,...args);
-  return {root,call,requests,submissions,uploads:()=>uploads,revealed,downloadSizes,worker:{
+  return {root,call,requests,submissions,uploads:()=>uploads,revealed,downloadSizes,selectedSessions,composerFiles,worker:{
     grant:value=>job={...value}, permission:value=>permission=value, workDirectory:()=>workDirectory,
     setup:value=>{setup={...value};if(value.chatSource)knownChatSource=value.chatSource;}, setupRequests, createdSessions,
     pass:(id='member_A')=>invoke('local-dsh-run-pending-assistant-workbench-jobs',id),
@@ -121,6 +127,41 @@ async function fixture(t, library, kind = "research", { scopedMemory = false, le
       {type:'turn/end',seq:3,data:{turn:1,reason:{kind:'completed'}}});running=false;},
   },set:values=>{if('fileDeliverySupported'in values)fileDeliverySupported=values.fileDeliverySupported;if('conflictUpload'in values)conflictUpload=values.conflictUpload;if('duringCollection'in values)duringCollection=values.duringCollection;if('canSubmit'in values)canSubmit=values.canSubmit;if('loseSubmit'in values)loseSubmit=values.loseSubmit;if('original'in values)original=values.original;if('hash'in values)hash=values.hash;if('picker'in values)picker=values.picker;if('valid'in values)valid=values.valid;if('owned'in values)owned=values.owned;if('scope'in values)scope=values.scope;if('running'in values)running=values.running;if('duringPicker'in values)duringPicker=values.duringPicker;}};
 }
+test('document task continuation hands the exact private request and copied original to the same native session', async t => {
+  const instruction = '我想在工作台做一个文档修改查看的任务，帮我创立一个';
+  const f = await fixture(t, undefined, 'personal', { instruction });
+  const original = Buffer.from('# 合成文稿\r\n会议草案\r\n');
+  const filename = '合成文稿.md';
+  const sha256 = createHash('sha256').update(original).digest('hex');
+  f.set({ hash: '#/chat', original });
+  f.worker.setup({ requestId: 'create-task-workspace', claimToken: 'setup-token', workspaceReady: false });
+  await f.worker.pass();
+  const [sessionId] = f.worker.createdSessions;
+  f.set({ hash: '#/dsh?task=synthetic-task&taskKind=personal' });
+  await f.call('task-dsh-open');
+  const prepared = await f.call('task-dsh-attach-context');
+  assert.equal(prepared.assistantDocumentComposer, true);
+  assert.equal(f.selectedSessions.at(-1).sessionId, sessionId);
+  const initial = f.selectedSessions.at(-1).composer;
+  assert.equal(initial.draft, instruction);
+  assert.equal(initial.files.length, 0);
+  assert.equal(f.worker.prompts.length, 0);
+
+  f.worker.setup({ requestId: 'add-original-to-workspace', claimToken: 'setup-token', workspaceReady: true,
+    chatSource: { messageId: 'synthetic-chat-file', filename, byteLength: original.length, sha256 } });
+  await f.worker.pass();
+  await f.call('task-dsh-status');
+  assert.equal(f.composerFiles.at(-1).sessionId, sessionId);
+  assert.equal(f.composerFiles.at(-1).files[0].filename, filename);
+  const reopened = await f.call('task-dsh-attach-context');
+  const copy = f.selectedSessions.at(-1).composer.files[0];
+  assert.equal(reopened.binding.sessionId, sessionId);
+  assert.equal(copy.localName, filename);
+  assert.deepEqual(await fs.readFile(path.join(reopened.binding.directory, copy.localName)), original);
+  assert.equal(f.worker.createdSessions.length, 1);
+  assert.equal(f.worker.prompts.length, 0);
+});
+
 test('native background claim creates one task workspace, then adds the verified original to that same session',async t=>{
   const f=await fixture(t,undefined,'personal');
   const original=Buffer.from('Synthetic original document bytes');

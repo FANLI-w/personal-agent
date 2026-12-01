@@ -9,6 +9,7 @@ import { parseImportedSkill } from '@research-agent-platform/research-skills/imp
 import type { WorkInputs, HandoffInput } from '../../../../integrations/deepseek-harness/desktop/work-memory';
 import { app, BrowserWindow, dialog, ipcMain, net, shell } from "electron";
 import type { ArchiveSelection } from '../../../../integrations/deepseek-harness/desktop/material-archive';
+import type { AssistantDocumentComposer } from "../../../../integrations/deepseek-harness/desktop/assistant-document-composer";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { authority } from "./localFolderManage";
@@ -21,8 +22,10 @@ import type {
   TaskBinding,
   TaskSource,
   TaskChatContext,
+  AssistantComposerDraft,
+  DshTaskState,
 } from "../../../../integrations/deepseek-harness/desktop/task-workspace";
-const { DshTaskWorkspace, TeamExecution, taskKey, localDeviceId, digestContext, greetingOnly, WorkContext, ScopedMemorySnapshot, verifiedTaskDiscussion, effectivePersonalPreferences, nativePreferenceInput, WorkbenchSetupGrant, WorkspaceSetupChatOriginal } =
+const { DshTaskWorkspace, TeamExecution, taskKey, localDeviceId, digestContext, greetingOnly, WorkContext, ScopedMemorySnapshot, verifiedTaskDiscussion, effectivePersonalPreferences, nativePreferenceInput, WorkbenchSetupGrant, WorkspaceSetupChatOriginal, assistantDocumentSource, assistantDocumentComposer } =
   require("./localDshRuntime") as typeof import("../../../../integrations/deepseek-harness/desktop/local-runtime");
 type Connection = {
   account: Awaited<ReturnType<typeof dshAccount>>;
@@ -33,10 +36,18 @@ type Connection = {
 const workId = /^[A-Za-z0-9_-]{1,128}$/;
 const executionInProgress = (phase?: string) => phase === 'claimed' || phase === 'running' || phase === 'uncertain';
 
+type ComposerSelection = AssistantDocumentComposer & {
+  target: TaskTarget;
+  verify: () => Promise<void>;
+  saveDraft: (draft: AssistantComposerDraft) => Promise<void>;
+};
+
 /** Fixed business operations only: neither arbitrary URLs nor credentials cross IPC. */
 export function registerTaskDshBridge(
   connect: (event: Electron.IpcMainInvokeEvent) => Promise<Connection>,
-  selectSession: (sessionId:string)=>Promise<void> = async()=>{},
+  selectSession: (sessionId: string, composer?: ComposerSelection) => Promise<void> = async () => {},
+  updateComposerFiles: (sessionId: string, files: AssistantDocumentComposer["files"]) => void = () => {},
+  clearComposer: (target: TaskTarget) => void = () => {},
 ) {
   const coordinators = new Map<string, InstanceType<typeof TeamExecution>>();
   const stores = new Map<string, InstanceType<typeof DshTaskWorkspace>>();
@@ -132,23 +143,24 @@ export function registerTaskDshBridge(
     if(health?.status!=='ok'||!/^0\.(\d+)\.\d+$/.test(health.contractVersion)||Number(health.contractVersion.split('.')[1])<38)
       throw Error('当前后台尚未支持大文件共享，请更新配套后台至 0.38 或更高版本；本地工作仍可继续。');
   }
+  function taskPageMatches(event: Electron.IpcMainInvokeEvent, target: TaskTarget, pages: string[]) {
+    const hash = new URL(authority(event).contents.getURL()).hash,
+      [route, query = ""] = hash.replace(/^#/, "").split("?"),
+      page = route.replace(/\/+$/, ""),
+      params = new URLSearchParams(query);
+    return pages.includes(page) && params.get("task") === target.taskId &&
+      (params.get("taskKind") || "personal") === target.kind;
+  }
   async function authorized(
     event: Electron.IpcMainInvokeEvent,
     target: TaskTarget,
     write = false,
     native = false,
   ) {
-    const auth = authority(event);
+    authority(event);
     taskKey(target);
     // The task page and the workbench are two routes; both may work on the same task.
-    const hash = new URL(auth.contents.getURL()).hash,
-      [route, query = ""] = hash.replace(/^#/, "").split("?"),
-      page = route.replace(/\/+$/, ""),
-      params = new URLSearchParams(query);
-    if (
-      !native && (!["/workbench", "/dsh"].includes(page) ||
-      params.get("task") !== target.taskId || (params.get("taskKind") || "personal") !== target.kind)
-    )
+    if (!native && !taskPageMatches(event, target, ["/workbench", "/dsh"]))
       throw Error("请在对应任务工作页操作。");
     const c = await connect(event);
     const data = await business(
@@ -452,6 +464,12 @@ export function registerTaskDshBridge(
     work.inputs.fingerprint=digestContext({base:work.inputs.fingerprint,taskVersion:a.context.version,discussion:discussion.entries,materials:b?.sources,local:b?.localMaterials});
     return {...work,discussion};
   }
+  async function readAssistantDocument(a: Authorized, state: DshTaskState) {
+    const ref = a.context.kind === "personal" && assistantDocumentSource(a.task);
+    if (!ref) return;
+    const details = await business(a.c, `/api/v1/chat/conversations/${ref.conversationId}/messages/${ref.messageId}/details`);
+    return assistantDocumentComposer(a.task, state, details);
+  }
   ipcMain.handle('task-dsh-attach-context',async(event,target:TaskTarget,chat?:TaskChatContext)=>{
     const a=await authorized(event,target,true);
     try{
@@ -469,14 +487,35 @@ export function registerTaskDshBridge(
         }
       }
       const work=await nativeInputs(a,chat);
-      await authorized(event,target,true);await a.c.account.valid();
+      const latest = await authorized(event, target, true);
+      if (latest.c.account.identity !== a.c.account.identity || latest.c.account.lease !== a.c.account.lease)
+        throw Error("工作台连接已变化。");
+      await a.c.account.valid();
       const state=await a.store.attachContext(a.context,work.inputs,work.discussion.refs);
       if(state){
         nativeBindings.set(state.binding.sessionId,{event,target,identity:a.c.account.identity,lease:a.c.account.lease});
         while(nativeBindings.size>100)nativeBindings.delete(nativeBindings.keys().next().value!);
       }
+      if (state && taskPageMatches(event, target, ["/dsh"])) {
+        const composer = await readAssistantDocument(latest, state);
+        if (composer) {
+          const sessionId = state.binding.sessionId;
+          const verify = async () => {
+            await a.c.account.valid();
+            if (!taskPageMatches(event, target, ["/dsh"]))
+              throw Error("这项任务的工作台已关闭。");
+          };
+          await selectSession(sessionId, {
+            ...composer,
+            target,
+            verify,
+            saveDraft: (draft) => a.store.saveAssistantComposerDraft(target, sessionId, draft, a.c.account.valid),
+          });
+          return { ...state, assistantDocumentComposer: true };
+        }
+      }
       return state;
-    }catch(error){await a.store.invalidateContext(target).catch(()=>{});throw error;}
+    }catch(error){clearComposer(target);await a.store.invalidateContext(target).catch(()=>{});throw error;}
   });
   ipcMain.handle('task-dsh-knowledge',async(event,target:TaskTarget)=>{
     const a=await authorized(event,target), result=await workInputs(a);
@@ -519,8 +558,27 @@ export function registerTaskDshBridge(
     return a.store.status(target);
   });
   ipcMain.handle("task-dsh-status", async (event, target: TaskTarget) => {
-    const a = await authorized(event, target);
-    return a.store.status(target);
+    try {
+      const a = await authorized(event, target);
+      const state = await a.store.status(target);
+      if (state && target.kind === "personal" && taskPageMatches(event, target, ["/dsh"])) {
+        try {
+          const composer = await readAssistantDocument(a, state);
+          if (!composer) clearComposer(target);
+          else {
+            const names = new Set(composer.files.map(({ localName }) => localName));
+            await Promise.all(state.binding.sources.filter(({ localName }) => names.has(localName)).map(entry => source(a.c, entry, target)));
+            updateComposerFiles(state.binding.sessionId, composer.files);
+          }
+        } catch (error) {
+          if ([403, 404].includes((error as { status?: number }).status ?? 0)) clearComposer(target);
+        }
+      }
+      return state;
+    } catch (error) {
+      if (taskPageMatches(event, target, ["/dsh"])) clearComposer(target);
+      throw error;
+    }
   });
 
   type Authorized = Awaited<ReturnType<typeof authorized>>;

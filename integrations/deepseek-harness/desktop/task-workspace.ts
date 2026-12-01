@@ -35,6 +35,7 @@ export type TaskSource = {
   filename: string;
   localName: string;
 };
+export type AssistantComposerDraft = { text: string; changedAt: number };
 export type TaskBinding = TaskTarget & {
   submissionOnly?: boolean;
   sessionId: string;
@@ -42,6 +43,7 @@ export type TaskBinding = TaskTarget & {
   assistantOutput?: { requestId: string; name: string; sha256: string };
   sessionTitle?: string;
   sessionHistory?: {sessionId:string;title:string;at:string}[];
+  assistantComposerDraft?: AssistantComposerDraft;
   contextFingerprint?: string;
   contextReceipt?: ContextReceipt;
   contextAttachment?: ContextReceipt & { path: string };
@@ -75,6 +77,7 @@ export type DshTaskEvent = {
 };
 export type DshTaskState = {
   binding: TaskBinding;
+  assistantDocumentComposer?: true;
   phase: "ready" | "running" | "finished" | "interrupted" | "failed";
   events: DshTaskEvent[];
   hasMore: boolean;
@@ -276,6 +279,7 @@ export class DshTaskWorkspace {
     b.sessionId=(b.assistantManaged?'acceptcat-job-':'acceptcat-')+randomUUID();
     b.sessionTitle=`${context.title.slice(0,120)} · ${context.taskId.slice(0,8)} · ${b.sessionHistory.length+1}`;
     delete b.lastRequestId;
+    delete b.assistantComposerDraft;
     await this.save(b);
     await this.ensureSession(b,context);
   }
@@ -409,6 +413,16 @@ export class DshTaskWorkspace {
     const b = await this.load(target);
     if (!b) throw Error("请先打开任务。");
     await this.rpc("session/cancel", { sessionId: b.sessionId });
+  }
+  async saveAssistantComposerDraft(target: TaskTarget, sessionId: string, draft: AssistantComposerDraft, verify: () => Promise<void>) {
+    return this.exclusive(target, async () => {
+      const binding = await this.load(target);
+      if (!binding || binding.sessionId !== sessionId) throw Error("任务会话已变化。");
+      const previous = binding.assistantComposerDraft;
+      if (previous && (previous.text === draft.text || previous.changedAt > draft.changedAt)) return;
+      binding.assistantComposerDraft = draft;
+      await this.save(binding, verify);
+    });
   }
   async verifyAssistantPermissions(binding: TaskBinding) {
     const projection = await this.rpc("session/projections", { sessionId: binding.sessionId });
