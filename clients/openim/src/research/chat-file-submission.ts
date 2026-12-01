@@ -2,6 +2,7 @@ import type { MessageItem } from "@openim/wasm-client-sdk";
 import type { PreparedResearchSend } from "./ResearchComposer";
 import type { ComposerImage } from "./chat-image-submission";
 import { agentFileSdkKey } from "./agent-file-key";
+import { agentFileMediaType } from "./agent-file-formats";
 
 type FileSubmission = {
   text: string;
@@ -9,12 +10,6 @@ type FileSubmission = {
   fileAgentConversationId?: string;
   request?: PreparedResearchSend;
 };
-const mediaTypes = {
-  pdf: "application/pdf",
-  txt: "text/plain",
-  md: "text/markdown",
-  csv: "text/csv",
-} as const;
 
 /** The existing Agent API accepts exactly one document per model request. */
 export function assertAgentDocumentSelection(files: File[], imageCount: number) {
@@ -46,7 +41,9 @@ export async function sendSubmissionFile(
     item.request?.route === "agentFileMessage" ? item.request : undefined;
   if (!entry.file && (!entry.sent || !prepared))
     throw new Error(
-      "刷新后无法恢复待发原文件，请核对聊天记录后重新选择文件。文字记录已保留。",
+      entry.sent && agentFileMediaType(entry.name)
+        ? "刷新后无法恢复原文件。可在原文件消息菜单里选择「让 Agent 阅读」，或重新选择文件。文字记录已保留。"
+        : "刷新后无法恢复待发原文件，请核对聊天记录后重新选择文件。文字记录已保留。",
     );
   const patch = (changes: Partial<typeof entry>) => {
     entry = { ...entry, ...changes };
@@ -62,11 +59,10 @@ export async function sendSubmissionFile(
   }
   if (prepared) return prepared;
   const file = entry.file!;
-  const mediaType =
-    mediaTypes[file.name.split(".").at(-1)?.toLowerCase() as keyof typeof mediaTypes];
+  const mediaType = agentFileMediaType(file.name);
   if (!mediaType)
     throw new Error(
-      "文件已发送；助手目前只支持含文字的 PDF、TXT、Markdown 和 CSV。尚未请求回复。",
+      "文件已发送。助手可以读取含文字的 PDF、TXT、Markdown、CSV 和 HTML。尚未请求回复。",
     );
   if (file.size > 10 * 1024 * 1024)
     throw new Error(

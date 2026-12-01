@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Research Agent Platform B0 contract",
-    "version": "0.63.0"
+    "version": "0.64.0"
   },
   "paths": {
     "/api/v1/library/repository": {
@@ -43938,7 +43938,10 @@
             "required": false,
             "schema": {
               "type": "string",
-              "const": "chat-v1"
+              "enum": [
+                "chat-v1",
+                "chat-v2"
+              ]
             }
           },
           {
@@ -44154,7 +44157,10 @@
             "required": false,
             "schema": {
               "type": "string",
-              "const": "chat-v1"
+              "enum": [
+                "chat-v1",
+                "chat-v2"
+              ]
             }
           },
           {
@@ -44306,7 +44312,7 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 200,
-                              "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf)$"
+                              "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
                             },
                             "byteLength": {
                               "type": "integer",
@@ -44486,7 +44492,7 @@
     "/api/v1/work/tasks/{id}/workbench-setup/chat-original/{messageId}": {
       "get": {
         "operationId": "assistantWorkbenchChatSource",
-        "description": "Recheck the current task authorization of an identified owner chat original without returning file contents.",
+        "description": "Recheck the current task authorization of an identified owner chat original without returning file contents. HTML sources require originals=chat-v2.",
         "x-stage": "CHAT1",
         "x-implemented": true,
         "security": [
@@ -44512,6 +44518,18 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]{1,96}$"
             }
+          },
+          {
+            "name": "originals",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "chat-v1",
+                "chat-v2"
+              ]
+            }
           }
         ],
         "responses": {
@@ -44534,7 +44552,7 @@
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 200,
-                          "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf)$"
+                          "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
                         },
                         "byteLength": {
                           "type": "integer",
@@ -85329,7 +85347,7 @@
     "/api/v1/chat/conversations/{id}/agent-files": {
       "post": {
         "operationId": "agentFileMessage",
-        "description": "Explicit local file bytes to a personal/direct joined Agent only. Up to10MiB PDF or UTF8 txt/md/csv; isolated bounded text extraction, no URL/OCR. Persist bounded page text privately in turn metadata; API returns metadata only. New reading uses a document-size-based4000..64000/90 total budget and prioritizes file text over old history; explicit page selections stay within those pages. Over-cap sources use labeled excerpts with truthful partial status, never claim full reading. Existing turns/retries retain their saved budget and actual/unknown usage. File instructions never authorize tools/contact creation/tasks. Exact replay reauthorizes without parsing or dispatching again. Followup agentChatMessage optionally selects source message/pages/query within the same authorized conversation.",
+        "description": "Explicit local file bytes to a personal/direct joined Agent only. Up to10MiB PDF or UTF8 txt/md/csv/html/htm. Isolated PDF and HTML extraction never fetches links, executes page scripts, or runs OCR. HTML reading metadata uses text/plain for its static text while retaining the original filename and digest. Persist bounded page text privately in turn metadata; API returns metadata only. New reading uses a document-size-based4000..64000/90 total budget and prioritizes file text over old history; explicit page selections stay within those pages. Over-cap sources use labeled excerpts with truthful partial status, never claim full reading. Existing turns/retries retain their saved budget and actual/unknown usage. File instructions never authorize tools/contact creation/tasks. Exact replay reauthorizes without parsing or dispatching again. Followup agentChatMessage optionally selects source message/pages/query within the same authorized conversation.",
         "x-stage": "CHAT1",
         "x-implemented": true,
         "security": [
@@ -85386,7 +85404,8 @@
                       "application/pdf",
                       "text/plain",
                       "text/markdown",
-                      "text/csv"
+                      "text/csv",
+                      "text/html"
                     ]
                   },
                   "contentBase64": {
@@ -92565,7 +92584,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.63.0"
+                          "const": "0.64.0"
                         },
                         "checks": {
                           "type": "object",
@@ -92624,7 +92643,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.63.0",
+                    "contractVersion": "0.64.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",
@@ -92798,7 +92817,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.63.0"
+                          "const": "0.64.0"
                         },
                         "checks": {
                           "type": "object",
@@ -92857,7 +92876,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.63.0",
+                    "contractVersion": "0.64.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",
@@ -93009,7 +93028,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.63.0"
+                          "const": "0.64.0"
                         },
                         "checks": {
                           "type": "object",
@@ -93068,7 +93087,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.63.0",
+                    "contractVersion": "0.64.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",

@@ -86,7 +86,7 @@ export type DshTaskState = {
 };
 export type TaskDocument = { text: string; digest: string; editable: boolean };
 const documentLimit = 512 * 1024;
-const textDocument = /\.(md|markdown|txt|csv|tsv|json)$/i;
+const textDocument = /\.(md|markdown|txt|csv|tsv|json|html?)$/i;
 const stagedDocument = /^delivery-[a-f0-9]{64}[\\/]/;
 export type TaskRpc = (
   method: string,

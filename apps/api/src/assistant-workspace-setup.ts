@@ -13,12 +13,13 @@ type Row = Record<string, SQLOutputValue>
 type Original = NonNullable<WorkbenchSetupGrant['source']>
 type ChatOriginal = NonNullable<WorkbenchSetupGrant['chatSource']>
 type SetupUpdate = RequestFor<'updateAssistantWorkbenchSetup'>['body']
+type Originals = RequestFor<'updateAssistantWorkbenchSetup'>['query']['originals']
 export type AssistantWorkspaceSetup = {
   kind: 'document' | 'paper'
   requestId: string
   original?: Original & { messageId: string }
-  chatOriginal?: Pick<ChatOriginal, 'messageId' | 'sha256'>
-  lease?: { deviceId: string; token: string; until: number }
+  chatOriginal?: Pick<ChatOriginal, 'messageId' | 'sha256'> & { html?: true }
+  lease?: { deviceId: string; token: string; until: number; htmlOriginals?: true }
   workspaceReady?: boolean
   sourceImported?: boolean
 }
@@ -68,10 +69,21 @@ function chatOriginalGrant(s: ChatService, setup: AssistantWorkspaceSetup, group
   return original?.metadata.sha256 === selected.sha256 ? original : undefined
 }
 
-export function assistantWorkspaceChatSource(s: ChatService, id: string, messageId: string) {
+function isHtmlOriginal(original?: ChatOriginal) {
+  return original !== undefined && /\.html?$/i.test(original.filename)
+}
+
+function heldByAnotherDevice(s: ChatService, setup: AssistantWorkspaceSetup, deviceId: string, upgradingHtmlOriginal: boolean) {
+  const lease = setup.lease
+  if (!lease || lease.deviceId === deviceId || upgradingHtmlOriginal && !lease.htmlOriginals) return false
+  return lease.until > s.clock() || !!s.db.prepare('SELECT 1 FROM work_devices WHERE actor_id=? AND device_id=? AND seen_at>?')
+    .get(s.c.actor.id, lease.deviceId, new Date(s.clock() - 45_000).toISOString())
+}
+
+export function assistantWorkspaceChatSource(s: ChatService, id: string, messageId: string, originals?: Originals) {
   const { setup, group } = readCurrentTask(s, id)
   const original = chatOriginalGrant(s, setup, group)
-  if (!original || original.metadata.messageId !== messageId) fail('NOT_FOUND')
+  if (!original || original.metadata.messageId !== messageId || isHtmlOriginal(original.metadata) && originals !== 'chat-v2') fail('NOT_FOUND')
   return original.metadata
 }
 
@@ -80,7 +92,7 @@ export function assistantWorkspaceChatSourceContent(s: ChatService, id: string, 
   if (setup.requestId !== input.requestId || setup.lease?.deviceId !== input.deviceId ||
       setup.lease.token !== input.claimToken || setup.lease.until <= s.clock() || !setup.workspaceReady || setup.sourceImported) fail('FORBIDDEN')
   const original = chatOriginalGrant(s, setup, group)
-  if (!original) fail('NOT_FOUND')
+  if (!original || isHtmlOriginal(original.metadata) && !setup.lease.htmlOriginals) fail('NOT_FOUND')
   return readAssistantChatOriginal(original)
 }
 
@@ -98,12 +110,14 @@ export function assistantWorkspaceSetupLabel(s: ChatService, row: Row) {
   }
 }
 
-export function pendingAssistantWorkspaceSetups(s: ChatService, deviceId: string, chatOriginals = false) {
+export function pendingAssistantWorkspaceSetups(s: ChatService, deviceId: string, originals?: Originals) {
   const liveSince = new Date(s.clock() - 45_000).toISOString()
   const rows = s.db.prepare(`SELECT * FROM personal_work_tasks WHERE owner_id=? AND status='active'
     AND json_type(document,'$.workspaceSetup')='object' AND (
       json_extract(document,'$.workspaceSetup.lease.deviceId') IS NULL OR
       json_extract(document,'$.workspaceSetup.lease.deviceId')=? OR
+      (?=1 AND json_extract(document,'$.workspaceSetup.chatOriginal.html')=1 AND
+       coalesce(json_extract(document,'$.workspaceSetup.lease.htmlOriginals'),0)=0) OR
       (json_extract(document,'$.workspaceSetup.lease.until')<=? AND NOT EXISTS (
        SELECT 1 FROM work_devices d WHERE d.actor_id=personal_work_tasks.owner_id AND
        d.device_id=json_extract(personal_work_tasks.document,'$.workspaceSetup.lease.deviceId') AND d.seen_at>?
@@ -112,12 +126,15 @@ export function pendingAssistantWorkspaceSetups(s: ChatService, deviceId: string
       (json_type(document,'$.workspaceSetup.original')='object' OR
        (?=1 AND json_type(document,'$.workspaceSetup.chatOriginal')='object')) AND
       coalesce(json_extract(document,'$.workspaceSetup.sourceImported'),0)=0
-    )) ORDER BY updated_at,id`).iterate(s.c.actor.id, deviceId, s.clock(), liveSince, Number(chatOriginals))
+    )) ORDER BY updated_at,id`).iterate(s.c.actor.id, deviceId, Number(originals === 'chat-v2'), s.clock(), liveSince, Number(originals !== undefined))
   const jobs: { taskId: string; requestId: string }[] = []
   for (const row of rows) {
     try {
       const { doc, setup, group } = currentTask(s, row)
-      if (!setup.workspaceReady || !setup.sourceImported && (originalGrant(s, doc, group) || chatOriginals && chatOriginalGrant(s, setup, group)))
+      const chatSource = chatOriginalGrant(s, setup, group)?.metadata
+      const html = isHtmlOriginal(chatSource)
+      if (html && originals !== 'chat-v2' || heldByAnotherDevice(s, setup, deviceId, html)) continue
+      if (!setup.workspaceReady || !setup.sourceImported && (originalGrant(s, doc, group) || originals && chatSource))
         jobs.push({ taskId: String(row.id), requestId: setup.requestId })
       if (jobs.length === 20) break
     } catch (error) {
@@ -133,19 +150,21 @@ function readCurrentTask(s: ChatService, id: string) {
   return { row, ...currentTask(s, row) }
 }
 
-export function updateAssistantWorkspaceSetup(s: ChatService, id: string, input: SetupUpdate, chatOriginals: boolean, replay = false): WorkbenchSetupGrant {
+export function updateAssistantWorkspaceSetup(s: ChatService, id: string, input: SetupUpdate, originals?: Originals, replay = false): WorkbenchSetupGrant {
   const { row, doc, setup, group, agent } = readCurrentTask(s, id)
   if (setup.requestId !== input.requestId) fail('VERSION_CONFLICT')
   const original = originalGrant(s, doc, group)
-  const chatSource = chatOriginals ? chatOriginalGrant(s, setup, group)?.metadata : undefined
+  const chatFile = chatOriginalGrant(s, setup, group)?.metadata
+  const html = isHtmlOriginal(chatFile)
+  if (html && originals !== 'chat-v2') fail('FORBIDDEN')
+  const chatSource = originals ? chatFile : undefined
   const now = s.clock(), sameDevice = setup.lease?.deviceId === input.deviceId
   if (input.action === 'claim') {
     if (setup.workspaceReady && (setup.sourceImported || !original && !chatSource)) fail('INVALID_STATE')
-    if (!sameDevice && (replay || setup.lease && (setup.lease.until > now || s.db.prepare(
-      'SELECT 1 FROM work_devices WHERE actor_id=? AND device_id=? AND seen_at>?'
-    ).get(s.c.actor.id, setup.lease.deviceId, new Date(now - 45_000).toISOString())))) fail('ALREADY_CLAIMED')
+    if (!sameDevice && (replay || heldByAnotherDevice(s, setup, input.deviceId, html))) fail('ALREADY_CLAIMED')
     if (!replay) {
-      setup.lease = { deviceId: input.deviceId, token: sameDevice ? setup.lease!.token : randomUUID(), until: now + 120_000 }
+      setup.lease = { deviceId: input.deviceId, token: sameDevice ? setup.lease!.token : randomUUID(), until: now + 120_000,
+        ...(originals === 'chat-v2' ? { htmlOriginals: true } : {}) }
       if (!sameDevice) delete setup.workspaceReady
       saveSetup(s, row, doc)
     }
@@ -229,7 +248,8 @@ export function assistantWorkspaceChat(s: ChatService, message: ChatMessage, age
     const libraryOriginal = filename && !selectedFile && (!replyTo || namesLibrary || !s.fileDocumentForMessage(replyTo, message.conversationId))
       ? new ResearchLibraryService(s.db, s.c.actor).namedAgentOriginal(agentId, filename) : undefined
     if (chatOriginal && (!filename || filename.normalize('NFC').toLowerCase() === chatOriginal.filename.normalize('NFC').toLowerCase())) {
-      setup.chatOriginal = { messageId: chatOriginal.messageId, sha256: chatOriginal.sha256 }
+      setup.chatOriginal = { messageId: chatOriginal.messageId, sha256: chatOriginal.sha256,
+        ...(isHtmlOriginal(chatOriginal) ? { html: true } : {}) }
       delete setup.original
       hasOriginal = true
     } else if (libraryOriginal) {

@@ -11,6 +11,20 @@ export type FileDocument={metadata:AgentFileMetadata;pages:{pageNumber:number;te
 export type ParsedAgentFile=Omit<FileDocument,'metadata'>&{metadata:Omit<AgentFileMetadata,'messageId'>}
 const pagesSchema=z.array(z.strictObject({pageNumber:z.number().int().min(1).max(200),text:z.string().max(200000)})).min(1).max(200)
 const parseCodes=['FILE_ENCRYPTED','FILE_PARSE_FAILED','FILE_NO_TEXT','FILE_EXTRACTION_LIMIT'] as const
+const supportedExtensions = {
+  'application/pdf': ['pdf'],
+  'text/plain': ['txt'],
+  'text/markdown': ['md'],
+  'text/csv': ['csv'],
+  'text/html': ['html', 'htm'],
+}
+function decodeText(bytes: Uint8Array) {
+  let text: string
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+  catch { fail('FILE_INVALID_ENCODING') }
+  if (text.includes('\0')) fail('FILE_INVALID_ENCODING')
+  return text
+}
 let active=0
 export async function extractAgentFile(body:z.infer<typeof AgentFileMessage>,signal?:AbortSignal):Promise<ParsedAgentFile>{
   if(signal?.aborted)fail('INVALID_STATE')
@@ -18,17 +32,18 @@ export async function extractAgentFile(body:z.infer<typeof AgentFileMessage>,sig
   if(bytes.length<1||bytes.toString('base64')!==body.contentBase64)fail('VALIDATION_ERROR')
   if(bytes.length>10485760)fail('FILE_TOO_LARGE')
   const extension=body.filename.split('.').at(-1)?.toLowerCase()
-  if(!({ 'application/pdf':['pdf'],'text/plain':['txt'],'text/markdown':['md'],'text/csv':['csv']}[body.mediaType]).includes(extension??''))fail('FILE_UNSUPPORTED')
+  if(!supportedExtensions[body.mediaType].includes(extension??''))fail('FILE_UNSUPPORTED')
   let pages:FileDocument['pages']
-  if(body.mediaType!=='application/pdf'){
-    let text:string;try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes)}catch{fail('FILE_INVALID_ENCODING')}
-    if(text.includes('\0'))fail('FILE_INVALID_ENCODING')
+  if(body.mediaType!=='application/pdf'&&body.mediaType!=='text/html'){
+    const text=decodeText(bytes)
     if(text.length>200000)fail('FILE_EXTRACTION_LIMIT')
     if(!text.trim())fail('FILE_NO_TEXT')
     pages=[{pageNumber:1,text}]
   }else{
-    if(!bytes.subarray(0,1024).includes(Buffer.from('%PDF-')))fail('FILE_PARSE_FAILED')
+    const html = body.mediaType === 'text/html'
+    if(!html&&!bytes.subarray(0,1024).includes(Buffer.from('%PDF-')))fail('FILE_PARSE_FAILED')
     if(active>=2)fail('SERVICE_UNAVAILABLE')
+    const parseInput = html ? { html: decodeText(bytes) } : { base64: body.contentBase64 }
     active++
     try{pages=await new Promise<FileDocument['pages']>((resolve,reject)=>{
       const js=new URL('./agent-file-parser-child.js',import.meta.url),path=fileURLToPath(existsSync(js)?js:new URL('./agent-file-parser-child.ts',import.meta.url))
@@ -42,10 +57,13 @@ export async function extractAgentFile(body:z.infer<typeof AgentFileMessage>,sig
       signal?.addEventListener('abort',abort,{once:true})
       child.once('error',()=>finish('FILE_PARSE_FAILED'));child.once('exit',(code,signal)=>finish(signal==='SIGABRT'||signal==='SIGKILL'||code===134?'FILE_EXTRACTION_LIMIT':'FILE_PARSE_FAILED'))
       child.once('message',(raw:unknown)=>{const result=raw as {error?:string;pages?:unknown};if(result.error){finish(parseCodes.includes(result.error as typeof parseCodes[number])?result.error:'FILE_PARSE_FAILED');return}const parsed=pagesSchema.safeParse(result.pages);if(!parsed.success||parsed.data.reduce((n,p)=>n+p.text.length,0)>200000||!parsed.data.some(p=>p.text.trim()))finish('FILE_PARSE_FAILED');else finish(undefined,parsed.data)})
-      child.send({base64:body.contentBase64})
+      child.send(parseInput)
     })}finally{active--}
   }
-  return {pages,metadata:{filename:body.filename,mediaType:body.mediaType,byteLength:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),pageCount:pages.length,characterCount:pages.reduce((n,p)=>n+p.text.length,0)}}
+  // HTML is exposed as inert extracted text in existing chat metadata. File
+  // identity (including hash) still belongs to the original uploaded bytes.
+  const mediaType = body.mediaType === 'text/html' ? 'text/plain' : body.mediaType
+  return {pages,metadata:{filename:body.filename,mediaType,byteLength:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),pageCount:pages.length,characterCount:pages.reduce((n,p)=>n+p.text.length,0)}}
 }
 
 export function fileReadMetadata(document:FileDocument,ranges:AgentFileRead['ranges']=[]):AgentFileRead{

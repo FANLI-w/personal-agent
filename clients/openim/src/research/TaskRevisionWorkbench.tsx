@@ -39,7 +39,7 @@ export type WorkbenchRevision = {
   sources: { locator: string; label: string }[];
 };
 
-const isText = /\.(md|markdown|txt|csv|tsv|json)$/i;
+const isText = /\.(md|markdown|txt|csv|tsv|json|html?)$/i;
 const isMarkdown = /\.(md|markdown)$/i;
 const isNativeDocument =
   /\.(md|markdown|txt|csv|tsv|json|docx|xlsx|pptx|pdf|png|jpe?g|webp|gif)$/i;

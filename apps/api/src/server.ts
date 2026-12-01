@@ -27,7 +27,7 @@ import { FeishuClient, type FeishuTransport } from './integrations/feishu-client
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { contractVersion, data, Health, ErrorResponse, errorStatus, routes } from '@research-agent-platform/contracts'
+import { AgentFileUploadMediaType, contractVersion, data, Health, ErrorResponse, errorStatus, routes } from '@research-agent-platform/contracts'
 import { openDatabase, checkDatabase, transaction } from './database.js'
 import { checkStorage } from './storage.js'
 import type { Config } from './config.js'
@@ -89,7 +89,7 @@ export function createServer(config: Config, options:{imClient?:OpenImClient;ext
   })
   const authValidationMessages={username:'用户名只能使用字母、数字、下划线或短横线，长度为 1 到 100 个字符。',password:'密码至少需要 8 个字符。',inviteCode:'请输入有效的邀请码。',displayName:'请输入 1 到 200 个字符的显示名称。'} satisfies Record<AuthValidationField,string>
   function error(code: keyof typeof errorStatus, requestId: string, field?:AuthValidationField) {
-    const fileErrors:Partial<Record<keyof typeof errorStatus,string>>={EXTERNAL_CONSENT_REQUIRED:'请明确同意将本条文字发送至该 Agent 的外部服务。',EXTERNAL_FILES_UNSUPPORTED:'外部 Agent 暂不支持附件读取，请仅发送本条文字。',EXTERNAL_SCOPE_UNSUPPORTED:'外部 Agent 仅支持文字私聊，不支持任务安排。',EXTERNAL_ENDPOINT_UNSAFE:'外部服务须为公开 HTTPS 地址，不允许内部地址、重定向或 URL 凭据。',FILE_UNSUPPORTED:'仅支持 PDF、UTF8 txt、md 或 csv 文件。',FILE_TOO_LARGE:'文件不能超过 10 MiB。',FILE_INVALID_ENCODING:'文本文件必须为有效的 UTF8 编码。',FILE_ENCRYPTED:'无法读取加密 PDF，请解密后重新发送。',FILE_NO_TEXT:'文件没有可提取的文字；扫描 PDF 需要先做 OCR。',FILE_PARSE_FAILED:'文件损坏或无法解析，请换一个文件。',FILE_PARSE_TIMEOUT:'文件解析超时，请减少页数后重试。',FILE_EXTRACTION_LIMIT:'文件超过 200 页、20 万字符或解析资源上限。',FILE_PAGE_UNAVAILABLE:'选择的页码不在这个附件中。'}
+    const fileErrors:Partial<Record<keyof typeof errorStatus,string>>={EXTERNAL_CONSENT_REQUIRED:'请明确同意将本条文字发送至该 Agent 的外部服务。',EXTERNAL_FILES_UNSUPPORTED:'外部 Agent 暂不支持附件读取，请仅发送本条文字。',EXTERNAL_SCOPE_UNSUPPORTED:'外部 Agent 仅支持文字私聊，不支持任务安排。',EXTERNAL_ENDPOINT_UNSAFE:'外部服务须为公开 HTTPS 地址，不允许内部地址、重定向或 URL 凭据。',FILE_UNSUPPORTED:'仅支持 PDF 或 UTF-8 编码的 TXT、Markdown、CSV、HTML 文件。',FILE_TOO_LARGE:'文件不能超过 10 MiB。',FILE_INVALID_ENCODING:'文本文件必须为有效的 UTF8 编码。',FILE_ENCRYPTED:'无法读取加密 PDF，请解密后重新发送。',FILE_NO_TEXT:'文件没有可提取的文字。HTML 只读取静态正文，扫描 PDF 需要先做 OCR。',FILE_PARSE_FAILED:'文件损坏或无法解析，请换一个文件。',FILE_PARSE_TIMEOUT:'文件解析超时，请减少页数后重试。',FILE_EXTRACTION_LIMIT:'文件超过 200 页、20 万字符或解析资源上限。',FILE_PAGE_UNAVAILABLE:'选择的页码不在这个附件中。'}
     const message=fileErrors[code]??(code==='VALIDATION_ERROR'?(field?authValidationMessages[field]:'请检查填写内容和请求格式。'):code==='NOT_IMPLEMENTED'?'Endpoint is not implemented in B3.':'Request could not be completed.')
     return ErrorResponse.parse({ error: { code, message, requestId } })
   }
@@ -139,7 +139,7 @@ export function createServer(config: Config, options:{imClient?:OpenImClient;ext
       if(name==='researchFileContent')for(const field of ['version','offset','length'])if(typeof query[field]==='string'&&/^\d+$/.test(query[field] as string))query[field]=Number(query[field])
       if(name==='researchFileExcerpt')for(const field of ['version','pageNumber','start','end'])if(typeof query[field]==='string'&&/^\d+$/.test(query[field] as string))query[field]=Number(query[field])
       if((name==='upload'||name==='agentFileMessage') && typeof (request.body as {contentBase64?:unknown})?.contentBase64==='string' && (request.body as {contentBase64:string}).contentBase64.length>13981016) fail(name==='agentFileMessage'?'FILE_TOO_LARGE':'PAYLOAD_TOO_LARGE')
-      if(name==='agentFileMessage'&&typeof (request.body as {mediaType?:unknown})?.mediaType==='string'&&!['application/pdf','text/plain','text/markdown','text/csv'].includes((request.body as {mediaType:string}).mediaType))fail('FILE_UNSUPPORTED')
+      if(name==='agentFileMessage'&&typeof (request.body as {mediaType?:unknown})?.mediaType==='string'&&!AgentFileUploadMediaType.safeParse((request.body as {mediaType:string}).mediaType).success)fail('FILE_UNSUPPORTED')
       const parsed = route.request.safeParse({ params: request.params, query, headers: route.idempotent ? { 'Idempotency-Key': request.headers['idempotency-key'] } : {}, body: route.method === 'GET' ? null : request.body })
       if (!parsed.success) {
         const field=['login','register'].includes(name)?parsed.error.issues.find(issue=>issue.path[0]==='body'&&typeof issue.path[1]==='string'&&Object.hasOwn(authValidationMessages,issue.path[1]))?.path[1] as AuthValidationField|undefined:undefined

@@ -98,6 +98,37 @@ test("a lost API acknowledgement retries the same body and key without another S
   assert.deepEqual(f.events, ["make", "upload"]);
 });
 
+test("HTML and HTM send the original bytes and message through the agent file route", async () => {
+  for (const filename of ["team-chat-v3.html", "实验讨论.HTM"]) {
+    const f = fixture();
+    const bytes = "\ufeff<h1>团队聊天</h1>\r\n<p>要修改的内容</p>\r\n";
+    const file = new File([bytes], filename, { type: "application/octet-stream" });
+    Object.assign(f.item.files[0], { file, name: filename, size: file.size });
+    f.item.text = "帮我看一下这个，我需要改一下里面的内容";
+    const request = await sendSubmissionFile(f.item, f.io);
+    assert.equal(request.route, "agentFileMessage");
+    assert.equal(request.body.mediaType, "text/html");
+    assert.equal(request.body.filename, filename);
+    assert.equal(request.body.text, f.item.text);
+    assert.equal(Buffer.from(request.body.contentBase64, "base64").toString("utf8"), bytes);
+    assert.deepEqual(f.events, ["make", "upload"]);
+  }
+});
+
+test("retrying an already-sent HTML uses the same SDK receipt or points to the original message", async () => {
+  const f = fixture();
+  const file = new File(["<h1>团队聊天</h1>"], "team-chat-v3.html");
+  Object.assign(f.item.files[0], { file, name: file.name, sent: true, message: { clientMsgID: "original-sdk-id" } });
+  const request = await sendSubmissionFile(f.item, f.io);
+  assert.equal(request.idempotencyKey, "agent-file-send-sdk-" + createHash("sha256").update("original-sdk-id").digest("hex"));
+  assert.deepEqual(f.events, []);
+  const {file: _file, ...retained} = f.item.files[0];
+  f.item.files = [retained];
+  f.item.request = undefined;
+  await assert.rejects(sendSubmissionFile(f.item, f.io), /原文件消息菜单里选择「让 Agent 阅读」/);
+  assert.deepEqual(f.events, []);
+});
+
 test("uncertain SDK upload retries its saved message and never prepares text-only work", async () => {
   const f = fixture();
   let attempts = 0,

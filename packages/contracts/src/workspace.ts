@@ -22,7 +22,7 @@ export type PersonalWorkTask=z.infer<typeof PersonalWorkTask>
 export type WorkbenchCard=z.infer<typeof WorkbenchCard>
 export type CapabilityPublication=z.infer<typeof CapabilityPublication>
 const empty=z.strictObject({}),id=z.strictObject({id:Id}),headers=z.strictObject({'Idempotency-Key':z.string().regex(/^[A-Za-z0-9_-]{16,128}$/)}),pagination=z.strictObject({cursor:z.string().max(2048).optional(),limit:z.number().int().min(1).max(100).default(30)})
-const workbenchSetupProtocol=z.strictObject({originals:z.literal('chat-v1').optional()})
+const workbenchSetupProtocol=z.strictObject({originals:z.enum(['chat-v1','chat-v2']).optional()})
 function route<P extends z.ZodType,Q extends z.ZodType,B extends z.ZodType,R extends z.ZodType>(method:'GET'|'POST',path:string,params:P,query:Q,body:B,response:R,status:number,rule:string,idempotent=method!=='GET'){return {method,path:'/api/v1'+path,stage:'CHAT1' as const,implemented:true,access:'session',status,rule,idempotent,request:z.strictObject({params,query,headers:idempotent?headers:empty,body}),response,errors:ErrorResponse,errorStatuses:errorStatus}}
 export const workspaceRoutes={
  workbench:route('GET','/me/workbench',empty,pagination.extend({category:z.enum(['all','ongoing','awaiting_me','completed','scheduled']).default('all')}),z.null(),page(WorkbenchCard),200,'Aggregate current authorized research tasks, durable personal work and actual schedules; successful execution requires explicit result acceptance before completed.'),
@@ -32,7 +32,7 @@ export const workspaceRoutes={
   z.strictObject({action:z.literal('claim'),requestId:Id,deviceId:Id}),
   z.strictObject({action:z.literal('ready'),requestId:Id,deviceId:Id,claimToken:Id,sourceSha256:WorkspaceSetupOriginal.shape.sha256.optional()}),
  ]),data(WorkbenchSetupGrant),200,'Reauthorize the task, original, request generation and desktop lease. A workspace receipt means the local workspace was prepared, never a file delivery or task completion.'),
- assistantWorkbenchChatSource:route('GET','/work/tasks/{id}/workbench-setup/chat-original/{messageId}',z.strictObject({id:Id,messageId:Id}),empty,z.null(),data(WorkspaceSetupChatOriginal),200,'Recheck the current task authorization of an identified owner chat original without returning file contents.'),
+ assistantWorkbenchChatSource:route('GET','/work/tasks/{id}/workbench-setup/chat-original/{messageId}',z.strictObject({id:Id,messageId:Id}),workbenchSetupProtocol,z.null(),data(WorkspaceSetupChatOriginal),200,'Recheck the current task authorization of an identified owner chat original without returning file contents. HTML sources require originals=chat-v2.'),
  assistantWorkbenchChatSourceContent:route('POST','/work/tasks/{id}/workbench-setup/chat-original',id,empty,z.strictObject({requestId:Id,deviceId:Id,claimToken:Id}),z.instanceof(Uint8Array),200,'Return the original bytes for one authorized owner chat upload after checking the active task and setup lease.',false),
  personalWorkTask:route('GET','/work/tasks/{id}',id,empty,z.null(),data(PersonalWorkTask),200,'Owner or invited participant only; invitation exposes title and participation summary, not goal/results until accepted.'),
  createPersonalWorkTask:route('POST','/work/tasks',empty,empty,z.strictObject({title:Title,goal:Text,contactIds:z.array(Id).max(99),agentContactId:Id.nullable().default(null)}),data(PersonalWorkTask),201,'Create an owned durable proposal, no model call or automatic membership. Only own contacts or accepted human/Agent contacts; no research-material grant.'),
