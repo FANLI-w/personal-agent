@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 import ts from 'typescript';
-import {AssistantStickerExtension,assistantReplyText,assistantStickerFallback,OpenImResearchPointer,personalStickerInputPrefix} from '@research-agent-platform/contracts';
+import {AssistantStickerExtension,assistantReplyText,assistantStickerFallback,OpenImResearchPointer,PersonalWorkTask,personalStickerInputPrefix} from '@research-agent-platform/contracts';
 
 async function load(file,imports={}){
  const source=await readFile(new URL(file,import.meta.url),'utf8'),module={exports:{}};
@@ -281,8 +281,14 @@ test('personal reminders with a separate summary and group or system notices sta
 
 test('actual task receipt opens its exact personal task without pretending model completion',async()=>{
  const navigations=[],jsx=(type,props)=>({type,props});
+ const owner={contactId:'owner',displayName:'Task owner',kind:'human',status:'accepted'};
+ const task=PersonalWorkTask.parse({
+  id:'exact-work',title:'Research project',goal:null,owner,participants:[owner],status:'blocked',summaryOnly:false,
+  conversationId:null,sourceConversationId:null,sourceMessageId:null,agentContactId:null,turnId:null,result:null,
+  version:1,createdAt:'2026-12-01T00:00:00Z',updatedAt:'2026-12-01T00:00:00Z',allowedActions:[],
+ });
  const imports={react:{},'react/jsx-runtime':{jsx,jsxs:jsx},antd:{Button:'Button'},'react-router-dom':{useNavigate:()=>path=>navigations.push(path)},
-  './api':{},'./useResearchRead':{useResearchRead:()=>({data:{data:{title:'Research project',status:'blocked',summaryOnly:false}}})},
+  './api':{},'./useResearchRead':{useResearchRead:()=>({data:{data:task}})},
   './usePersonalOperation':{},'./PersonalAssistantPanel':{},'./personal-time':{},'./CreatedAgentChatButton':{},'./AssistantWorkTaskButton':{},
   './workbench-job-status':workbenchJobStatus,
   './workbench-links':{workbenchTaskPath:id=>'/workbench/personal/'+id},'./NativeWorkbenchTaskButton':{NativeWorkbenchTaskButton:'NativeWorkbenchTaskButton'}};
@@ -290,6 +296,18 @@ test('actual task receipt opens its exact personal task without pretending model
  all.find(node=>node.type==='Button').props.onClick();
  assert.deepEqual(navigations,['/workbench/personal/exact-work']);
  assert.ok(all.some(node=>node.type==='p'&&node.props.children==='需要处理的问题'));
+
+ task.status='ready';
+ const collaborator={contactId:'collaborator',displayName:'Collaborator',kind:'human',status:'invited'};
+ for(const [participants,expected] of [
+  [[owner],'准备开始'],
+  [[owner,collaborator],'等待成员参与'],
+  [[owner,{...collaborator,status:'accepted'}],'准备开始'],
+ ]){
+  task.participants=participants;
+  const receipt=nodes(WorkTaskReceipt({taskId:task.id}));
+  assert.equal(receipt.find(node=>node.type==='p').props.children,expected);
+ }
 });
 
 test('delivery card uses its historical text and only offers review for the current eligible result',async()=>{
