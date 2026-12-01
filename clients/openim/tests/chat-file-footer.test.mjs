@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { EventEmitter, once } from "node:events";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import ts from "typescript";
+import * as agentFileKey from "../src/research/agent-file-key.ts";
 import * as stickerMessage from "../src/research/chat-sticker-message.ts";
 
 // Exercise the actual composer events and asynchronous pump with controlled
@@ -55,6 +58,7 @@ async function fixture({
     groupID: group ? "synthetic-group" : "",
   };
   const outbox = store({ items: [], notice: "" });
+  const submissions = new EventEmitter();
   const calls = [],
     notices = [],
     drafts = new Map();
@@ -212,12 +216,15 @@ async function fixture({
       useChatOutbox: outbox,
       pendingSubmissions: (items) =>
         items.filter((item) => item.state !== "acknowledged"),
-      updateSubmission: (id, patch) =>
+      updateSubmission: (id, patch) => {
         outbox.setState({
           items: outbox
             .getState()
             .items.map((item) => (item.id === id ? { ...item, ...patch } : item)),
-        }),
+        });
+        if (patch.state === "acknowledged" || patch.state === "failed")
+          submissions.emit("settled", patch.state);
+      },
       removeSubmission: (id) =>
         outbox.setState({
           items: outbox.getState().items.filter((item) => item.id !== id),
@@ -238,6 +245,10 @@ async function fixture({
       exports: helper.exports,
       Uint8Array,
       btoa,
+      require: (name) => {
+        assert.equal(name, "./agent-file-key");
+        return agentFileKey;
+      },
     },
   );
   imports["@/research/chat-file-submission"] = helper.exports;
@@ -284,6 +295,12 @@ async function fixture({
     send() {
       find((node) => node.props?.["aria-label"] === "发送消息").props.onClick();
     },
+    async waitForSubmission(submit) {
+      const result = once(submissions, "settled", { signal: AbortSignal.timeout(5000) });
+      submit();
+      const [state] = await result;
+      return state;
+    },
     sendSticker() {
       find((node) => node.type === "Actions").props.sendSticker("wave", "挥手打招呼");
     },
@@ -294,19 +311,22 @@ const settle = async () => {
 };
 const document = () =>
   new File(["Control group\nTreatment group\n".padEnd(101, " ")], "groups.md");
+const sendKeyFor = (clientMsgID) =>
+  `agent-file-send-sdk-${createHash("sha256").update(clientMsgID).digest("hex")}`;
 
 test("real Footer send uses the uploaded Markdown bytes and question in exactly one API request", async () => {
   const f = await fixture();
   f.stage([document()]);
   f.type("How many groups?");
-  f.send();
-  await settle();
+  assert.equal(await f.waitForSubmission(f.send), "acknowledged");
   assert.deepEqual(
     f.calls.map((call) => call.kind),
     ["make", "sdk", "api"],
   );
   const api = f.calls.find((call) => call.kind === "api");
+  const sdk = f.calls.find((call) => call.kind === "sdk");
   assert.equal(api.request.route, "agentFileMessage");
+  assert.equal(api.request.idempotencyKey, sendKeyFor(sdk.args.message.clientMsgID));
   assert.equal(api.request.body.text, "How many groups?");
   assert.equal(Buffer.from(api.request.body.contentBase64, "base64").length, 101);
   assert.equal(f.outbox.getState().items[0].state, "acknowledged");
@@ -320,21 +340,20 @@ test("real Footer lost acknowledgement has one recovery owner and retries withou
   const f = await fixture({ failOnce: true });
   f.stage([document()]);
   f.type("How many groups?");
-  f.send();
-  await settle();
+  assert.equal(await f.waitForSubmission(f.send), "failed");
   f.render();
   assert.equal(f.outbox.getState().items[0].state, "failed");
   const retry = f.find(
     (node) => node.type === "Button" && node.props.children === "重试原消息",
   );
   assert.ok(retry);
-  retry.props.onClick();
-  await settle();
+  assert.equal(await f.waitForSubmission(retry.props.onClick), "acknowledged");
   assert.deepEqual(
     f.calls.map((call) => call.kind),
     ["make", "sdk", "api", "api"],
   );
   assert.deepEqual(f.calls[2], f.calls[3]);
+  assert.equal(f.calls[3].request.idempotencyKey, sendKeyFor(f.calls[1].args.message.clientMsgID));
   assert.equal(f.outbox.getState().items[0].state, "acknowledged");
 });
 
@@ -360,8 +379,7 @@ test("real Footer multi-document rejection retains question and both staged docu
 test("real Footer file-only message requests one document reading rather than dropping the attachment", async () => {
   const f = await fixture();
   f.stage([document()]);
-  f.send();
-  await settle();
+  assert.equal(await f.waitForSubmission(f.send), "acknowledged");
   assert.deepEqual(
     f.calls.map((call) => call.kind),
     ["make", "sdk", "api"],

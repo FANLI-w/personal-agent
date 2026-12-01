@@ -2,6 +2,7 @@ import { enqueueFeedback } from './feedback-queue.js'
 import { validateAssistantPageReference } from './assistant-page-context.js'
 import { assistantWorkspaceDiscussion, assistantWorkspaceRequest, workbenchArtifactRequest } from './assistant-workbench-intent.js'
 import { assistantWorkspaceChat } from './assistant-workspace-setup.js'
+import { nativeChatOriginalRevokeKey, retainAssistantChatOriginal } from './assistant-chat-originals.js'
 import { assistantProactiveSettings } from './assistant-greetings.js'
 import { checkIntakeOutputRecovery } from './intake-output-recovery.js'
 import { checkProjectExecution,projectMessageNotice,type ProjectExecution } from './assistant-project-actions.js'
@@ -29,7 +30,7 @@ import { labAiRuntime } from './lab-ai-settings.js'
 import { chatModelFingerprint, connectionRow, connectionState as connectionStateForReplay } from './agent-connections.js'
 import { personalModelRuntime } from './personal-models.js'
 import type { Config } from './config.js'
-import { fail } from './errors.js'
+import { ApiError, fail } from './errors.js'
 import { ContactDirectory, directoryCommands } from './contact-directory.js'
 import { consultationAgent, consultationPolicy, visitorAgent } from './agent-consultation.js'
 import { agentDeleted, requireActiveAgent } from './agent-lifecycle.js'
@@ -51,7 +52,7 @@ import {workspaceCommands,workspaceAuthorize,workspaceHandle,workspaceReplay,isS
 export type ChatCommand = keyof typeof chatRoutes | keyof typeof agentIntegrationRoutes | keyof typeof personalAssistantRoutes | keyof typeof assistantMemoryRoutes | keyof typeof assistantRelationshipMemoryRoutes | keyof typeof assistantTopicRoutes | keyof typeof workspaceRoutes | 'imCreateGroup' | 'imInviteContact'
 type Resource = z.infer<typeof ChatResource>
 export type TurnInput = DialogueSelection & { pageContext?:AssistantPagePromptContext; consultationVersion?:number; projectExecution?:ProjectExecution; intakeOutputLimitRecovery?:{previousTurnId:string}; librarySnapshot?:ResearchContextSnapshot; libraryRead?:ResearchReadReceipt; skill?:SkillCall; workTaskId?:string; workTaskVersion?:number; scheduledFollowupId?:string; scheduledRunId?:string; continuous?:ContinuousInput; budget: { maxTokens: number; maxSeconds: number }; context: Resource[]; conversationVersion: number; inputSequence: number; agentContextFingerprint?: string; modelSelectionFingerprint?:string; dailyChat?:boolean; personalAssistant?:boolean; assistantMode?:'coordinate'; assistantProjectEntry?:boolean; projectEntryInventory?:{specialistIds:string[];humanIds:string[];messageIds:string[];fileMessageIds:string[];taskIds:string[];projects:{id:string;commitmentIds:string[]}[];expandedRoleProfile?:true}; delegatedByTurnId?:string; personalMemoryFingerprint?:string; assistantDirectoryFingerprint?:string; assistantReceipt?:AgentTurn['assistantReceipt'];memoryReceipt?:AgentTurn['memoryReceipt'];followupReceipt?:AgentTurn['followupReceipt']; externalConsent?:boolean; externalAgent?:boolean; externalConnectionVersion?:number; purpose?:'create_agent'; createdAgent?:AgentTurn['createdAgent']; creationFailure?:'AGENT_LIMIT_REACHED'; assistantFailure?:'AGENT_LIMIT_REACHED'; fileDocument?:FileDocument; fileSource?:AgentFileSelection; fileRead?:AgentTurn['fileRead']; modelInputDiagnostic?:{budgetMaxTokens:number;inputTokenBound:number;maxOutputTokens:number;admitted:boolean}; modelOutputDiagnostic?:{stage:string;returnedTextLength:number;trimEmpty:boolean;maxOutputTokens:number;reasoningEffort:string;finishReason?:string;failure?:string;errorCategory?:string} }
-export type ChatRequest = { params: { id?: string; contactId?: string; messageId?: string; noticeId?:string }; query: { known?: string; cursor?: string; limit?: number; search?: string; afterSequence?: number; memoryKinds?: 'all'; category?: 'all'|'ongoing'|'awaiting_me'|'completed'|'scheduled'; kind?: 'all'|'human'|'agent'; view?: 'directory'|'mine'|'public'; direction?: 'all'|'incoming'|'outgoing'; status?: 'all'|'pending'|'confirmed'|'candidate'|'revoked'|'active'|'paused'|'completed'|'cancelled'; scope?: 'private_agent'|'conversation'|'local'|'global'|'personal'|'agent'; scopeId?: string; subjectId?: string; assistantId?: string; deviceId?: string; state?: 'active'|'paused'|'closed'|'all' }; headers: { 'Idempotency-Key'?: string }; body: unknown }
+export type ChatRequest = { params: { id?: string; contactId?: string; messageId?: string; noticeId?:string }; query: { known?: string; cursor?: string; limit?: number; search?: string; afterSequence?: number; memoryKinds?: 'all'; category?: 'all'|'ongoing'|'awaiting_me'|'completed'|'scheduled'; kind?: 'all'|'human'|'agent'; view?: 'directory'|'mine'|'public'; direction?: 'all'|'incoming'|'outgoing'; status?: 'all'|'pending'|'confirmed'|'candidate'|'revoked'|'active'|'paused'|'completed'|'cancelled'; scope?: 'private_agent'|'conversation'|'local'|'global'|'personal'|'agent'; scopeId?: string; subjectId?: string; assistantId?: string; deviceId?: string; originals?: 'chat-v1'; state?: 'active'|'paused'|'closed'|'all' }; headers: { 'Idempotency-Key'?: string }; body: unknown }
 type Request = ChatRequest
 const decode = (value: unknown) => JSON.parse(String(value))
 const encode = JSON.stringify
@@ -577,6 +578,9 @@ export class ChatService {
     this.ensureContacts(); this.authorize(name, req)
     if(name==='agentFileMessage'){const group=this.assertDailyConversation(req.params.id!);if(consultationAgent(this,group))fail('FORBIDDEN');const agent=group.members.find(m=>m.status==='joined'&&this.contact(m.contactId).identity.kind!=='human')!;if(connectionRow(this,agent.contactId)?.configured===1)fail('EXTERNAL_FILES_UNSUPPORTED')}
     const route = routes[name], resource = req.params.id ?? this.c.actor.labId, key = req.headers['Idempotency-Key'], fingerprint = name==='updateAgentConnection'?createHmac('sha256',signingKey(this.db)).update(canonical(req)).digest('hex'):hash(canonical(req))
+    if (name === 'agentFileMessage' && key && /^agent-file-(?:send-)?sdk-[a-f0-9]{64}$/.test(key) && this.db.prepare(
+      'SELECT 1 FROM im_callback_receipts WHERE event_key=?'
+    ).get(nativeChatOriginalRevokeKey(resource, this.c.actor.id, key))) fail('FORBIDDEN')
     const cached = route.idempotent ? this.db.prepare('SELECT request_hash,response_json FROM idempotency_results WHERE actor_id=? AND command=? AND resource_id=? AND key=?').get(this.c.actor.id, name, resource, key!) : null
     if (cached) {
       if (cached.request_hash !== fingerprint) fail('IDEMPOTENCY_CONFLICT')
@@ -743,8 +747,18 @@ export class ChatService {
       let pending=continuous&&!external?active.find(row=>row.status==='queued'&&(decode(row.request_json) as TurnInput).continuous&&this.clock()<=(decode(row.request_json) as TurnInput).continuous!.dueAt&&(decode(row.request_json) as TurnInput).continuous!.messageIds.length<100):undefined
       for(const row of active)if(row!==pending)supersedeTurn(this,String(row.id))
       const message = this.message(id, { senderContactId: this.human().id, origin: 'human', text: input.text, mentions: input.mentions, resources: input.context, actionIds: [], turnId: null })
-      linkMessageReply(this,message.id,(b as {replyToMessageId?:string}).replyToMessageId)
       const agent=input.agentContactId?this.contact(input.agentContactId):null
+      const ownsAssistant = ['agentChatMessage','agentFileMessage'].includes(name) && !external && !skill && !pageContext &&
+        group.kind === 'personal' && group.ownerMemberId === this.c.actor.id && agent?.identity.kind === 'personal_agent' &&
+        agent.identity.ownerMemberId === this.c.actor.id && agent.profile.role === 'coordinator' && !agent.agentRuntime
+      const workspaceRequest = ownsAssistant ? assistantWorkspaceRequest(input.text) : undefined
+      let replyTo = (b as {replyToMessageId?:string}).replyToMessageId, replyUnavailable = false
+      try { linkMessageReply(this, message.id, replyTo) }
+      catch (error) {
+        if (!workspaceRequest || !(error instanceof ApiError) || !['VALIDATION_ERROR', 'NOT_FOUND', 'FORBIDDEN'].includes(error.code)) throw error
+        replyTo = undefined
+        replyUnavailable = true
+      }
       const peerFileRequest=name==='agentChatMessage'?(b as RequestFor<'agentChatMessage'>['body']).peerFileRequest:undefined
       if(peerFileRequest){
         if(external||skill||group.kind!=='personal'||group.ownerMemberId!==this.c.actor.id||agent?.profile.role!=='coordinator'||agent.identity.kind!=='personal_agent'||agent.identity.ownerMemberId!==this.c.actor.id||(b as {fileSelection?:unknown}).fileSelection)fail('FORBIDDEN')
@@ -764,9 +778,11 @@ export class ChatService {
       if(style||management?.memory||management?.followup||limitation){if(pending)supersedeTurn(this,String(pending.id));const turn=this.newTurn(group,message,input.agentContactId!,{budget:input.budget!,context:[],conversationVersion:group.version,inputSequence:message.sequence,dailyChat:true,personalAssistant:true});const result=style??management?.memory??management?.followup;if(management?.memory)turn.memoryReceipt=management.memory.receipt;else if(management?.followup)turn.followupReceipt=management.followup.receipt;const response=this.message(group.id,{senderContactId:input.agentContactId!,origin:'service',text:result?.text??limitation!,mentions:[],resources:[],actionIds:[],turnId:turn.id});turn.status='succeeded';turn.failure=null;turn.outputMessageId=response.id;turn.version++;turn.updatedAt=instant();this.saveTurn(turn);message.turnId=turn.id;this.db.prepare('UPDATE chat_messages SET document=? WHERE id=?').run(encode(legacyChatMessage(message)),message.id);return {data:{message:this.projectedMessage(message.id),turn:this.turn(turn.id)}}}
       if (agent && !consultation && !external && !purpose && input.text && input.intent === 'ask_agent')
         enqueueFeedback(this.db, this.c.actor.id, this.c.labId, group.kind === 'group' ? group.id : '', 'chat', message.id)
-      let fileSource=name==='agentFileMessage'?{messageId:message.id}:name==='agentChatMessage'&&!pageContext&&!consultation&&!purpose&&!external?this.dailyFileSource(group.id,input.text,(b as {fileSelection?:AgentFileSelection}).fileSelection):undefined
+      const selectedFile=(b as {fileSelection?:AgentFileSelection}).fileSelection
+      let fileSource=name==='agentFileMessage'?{messageId:message.id}:name==='agentChatMessage'&&!workspaceRequest&&!pageContext&&!consultation&&!purpose&&!external?this.dailyFileSource(group.id,input.text,selectedFile):undefined
       const fileDocument=name==='agentFileMessage'&&parsedFile?{...parsedFile,metadata:{...parsedFile.metadata,messageId:message.id}}:undefined
       if(name==='agentFileMessage'&&!fileDocument)fail('INVALID_STATE')
+      if(fileDocument && ownsAssistant) retainAssistantChatOriginal(this, fileDocument.metadata, (b as RequestFor<'agentFileMessage'>['body']).contentBase64)
       if(fileSource){const document=fileDocument??this.fileDocument(fileSource.messageId,group.id);const questionPages=pageNumbersFromQuestion(input.text),requested=fileSource.pageNumbers??(questionPages.length?questionPages:undefined),numbers=requested?[...new Set(requested)]:undefined;if(numbers?.some(n=>!document.pages.some(page=>page.pageNumber===n)))fail('FILE_PAGE_UNAVAILABLE');fileSource={...fileSource,...(numbers?{pageNumbers:numbers}:{} )}}
       if(fileSource)input.budget=fileReadingBudget(fileDocument??this.fileDocument(fileSource.messageId,group.id),fileSource)
       const workContext=input.intent==='ask_agent'&&isSocialGroup(this,group.id)&&!isGroupAssistant(this,input.agentContactId!,group.id)?socialWorkContext(this,group.id,input.agentContactId!):{}
@@ -781,13 +797,12 @@ export class ChatService {
       if(name==='agentChatMessage'&&!external&&!purpose&&!fileSource&&!nextInput.assistantMode)nextInput.budget={maxTokens:skill?128000:16000,maxSeconds:90}
       let turn:AgentTurn|null=null
       let merge=pending
-      const workspaceAttachment = name==='agentFileMessage'||(b as {fileSelection?:AgentFileSelection}).fileSelection ? 'explicit' : fileSource ? 'inferred' : undefined
       const workspace = input.intent==='ask_agent'&&agent?.identity.kind==='personal_agent'&&agent.identity.ownerMemberId===this.c.actor.id&&
-        nextInput.assistantProjectEntry&&!pageContext&&!input.context.length&&(!artifactRequest||assistantWorkspaceRequest(input.text))
-        ? assistantWorkspaceChat(this,message,agent.id,(b as {replyToMessageId?:string}).replyToMessageId,workspaceAttachment,() => {
+        ownsAssistant&&nextInput.assistantProjectEntry&&!input.context.length&&(!artifactRequest||workspaceRequest)
+        ? assistantWorkspaceChat(this,message,agent.id,replyTo,fileDocument ? message.id : selectedFile?.messageId,() => {
           if(pending)supersedeTurn(this,String(pending.id))
           return this.newTurn(group,message,agent.id,{...nextInput,assistantMode:undefined,assistantProjectEntry:undefined})
-        }) : undefined
+        }, replyUnavailable) : undefined
       if(!workspace&&nextInput.assistantProjectEntry&&!pageContext&&!input.context.length&&!artifactRequest&&assistantWorkspaceDiscussion(input.text)){
         nextInput.assistantMode=undefined;nextInput.assistantProjectEntry=undefined;nextInput.personalAssistant=undefined
       }

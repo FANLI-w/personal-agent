@@ -14,6 +14,7 @@ import {
 import path from "node:path";
 import { archiveTaskFiles, type ArchiveReceipt, type ArchiveSelection } from './material-archive';
 import { hashLocalFile, copyLocalMaterial } from './local-material-files';
+import { WorkspaceSetupChatOriginal } from '../../../packages/contracts/src/workbench-setup';
 
 export type TaskTarget = { kind: "research" | "personal"; taskId: string };
 export type TaskContext = TaskTarget & {
@@ -27,7 +28,7 @@ export type TaskChatContext = { messages: (TaskDiscussionRef & { turnId?: string
 export type TaskPaperOrigin = { repository: string; revision: string; path: string };
 export type TaskPaperReceipt = { filename: string; existing: boolean };
 export type TaskSource = {
-  kind: "artifact" | "library";
+  kind: "artifact" | "library" | "chat";
   id: string;
   version: number;
   sha256: string;
@@ -575,12 +576,26 @@ export class DshTaskWorkspace {
         createHash("sha256").update(bytes).digest("hex") !== source.sha256
       )
         throw Error("资料大小或校验不符。");
-      const duplicate = await this.sameMaterial(b, source.sha256);
-      const localName = duplicate || `source-${source.kind}-${source.id}-v${source.version}${path
+      if (!safeId.test(source.id)) throw Error("资料标识无效。");
+      const imported = b.sources.find(s => s.kind === source.kind && s.id === source.id && s.version === source.version);
+      const duplicate = source.kind === 'chat' ? imported?.localName : await this.sameMaterial(b, source.sha256);
+      const fallbackName = `source-${source.kind}-${source.id}-v${source.version}${path
         .extname(source.filename)
         .replace(/[^.a-zA-Z0-9]/g, "")
         .slice(0, 12)}`;
-      if (!safeId.test(source.id)) throw Error("资料标识无效。");
+      let localName = duplicate || fallbackName;
+      if (source.kind === 'chat' && !imported) {
+        WorkspaceSetupChatOriginal.parse({ messageId: source.id, filename: source.filename, byteLength: bytes.length, sha256: source.sha256 });
+        // Keep the supplied basename when it does not collide with task files.
+        // Retried writes may reuse the already-copied content at the same name.
+        const entries = await readdir(await realpath(b.directory), { withFileTypes: true });
+        const existing = entries.find(entry => entry.name.toLowerCase() === source.filename.toLowerCase());
+        if (!existing) localName = source.filename;
+        else if (existing.isFile()) {
+          const prior = await hashLocalFile(await this.filePath(b, existing.name));
+          if (prior.sha256 === source.sha256) localName = existing.name;
+        }
+      }
       const file = await this.filePath(b, localName, true);
       await this.valid();
       await writeFile(file, bytes, { flag: "wx" }).catch(async (error) => {
@@ -974,7 +989,7 @@ export class DshTaskWorkspace {
           uploaded: [],
           version: context.version,
           personalSources: archived.filter(file => names.includes(file.name)).map(file => ({ kind: "note", locator: `research-library:${file.id}:v${file.version}:${file.sha256}`, label: path.basename(file.name).slice(0, 200) })),
-          sources: [...b.sources.map((s) => ({
+          sources: [...b.sources.filter(s => s.kind !== 'chat').map((s) => ({
             kind: s.kind === "artifact" ? "artifact" : "note",
             locator:
               s.kind === "artifact"

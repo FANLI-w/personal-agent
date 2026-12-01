@@ -11,7 +11,7 @@ import {ResearchLibraryService} from './research-library.js'
 import {abortChatCall} from './continuous-chat.js'
 import {requestAssistantProjectRevision} from './assistant-projects.js'
 import {assistantWorkbenchJob,assistantWorkbenchJobs,blockAssistantWorkbenchJob,recordAssistantWorkbenchResult,recordManualWorkbenchResult} from './assistant-workbench.js'
-import {assistantWorkspaceSetupLabel,pendingAssistantWorkspaceSetups,updateAssistantWorkspaceSetup,type AssistantWorkspaceSetup} from './assistant-workspace-setup.js'
+import {assistantWorkspaceChatSource,assistantWorkspaceSetupLabel,pendingAssistantWorkspaceSetups,updateAssistantWorkspaceSetup,type AssistantWorkspaceSetup} from './assistant-workspace-setup.js'
 
 export type StoredWork={title:string;goal:string;contactIds:string[];agentContactId:string|null;sourceConversationId:string|null;sourceMessageId:string|null;messageId:string|null;turnId:string|null;resultMessageId:string|null;acceptedMessageId:string|null;resultSources?:{messageId:string;sources:NonNullable<PersonalWorkTask['result']>['sources']};resultReview?:{messageId:string;comment:string;decision?:'accept'|'request_changes'};workspaceSetup?:AssistantWorkspaceSetup}
 type ResultSources=NonNullable<PersonalWorkTask['result']>['sources']
@@ -184,7 +184,7 @@ export function workspaceAuthorize(s:ChatService,name:string,req:ChatRequest){
 }
 export function workspaceReplay(s:ChatService,name:string,previous:{data:{id:string}},req:ChatRequest){
  if(!workspaceCommands.includes(name))return null
- if(name==='updateAssistantWorkbenchSetup')return {data:updateAssistantWorkspaceSetup(s,req.params.id!,req.body as RequestFor<'updateAssistantWorkbenchSetup'>['body'],true)}
+ if(name==='updateAssistantWorkbenchSetup')return {data:updateAssistantWorkspaceSetup(s,req.params.id!,req.body as RequestFor<'updateAssistantWorkbenchSetup'>['body'],(req.query as RequestFor<'updateAssistantWorkbenchSetup'>['query']).originals==='chat-v1',true)}
  if(name==='blockAssistantWorkbenchJob'){
   const job=assistantWorkbenchJob(s,req.params.id!);if(!job)fail('NOT_FOUND');return {data:job}
  }
@@ -193,8 +193,12 @@ export function workspaceReplay(s:ChatService,name:string,previous:{data:{id:str
 export function workspaceHandle(s:ChatService,name:string,req:ChatRequest):unknown{
  const id=req.params.id!,body=req.body as Record<string,unknown>
  if(name==='assistantWorkbenchJobs')return {data:assistantWorkbenchJobs(s)}
- if(name==='assistantWorkbenchSetups')return {data:pendingAssistantWorkspaceSetups(s,(req.query as RequestFor<'assistantWorkbenchSetups'>['query']).deviceId)}
- if(name==='updateAssistantWorkbenchSetup')return {data:updateAssistantWorkspaceSetup(s,id,body as RequestFor<'updateAssistantWorkbenchSetup'>['body'])}
+ if(name==='assistantWorkbenchSetups'){
+  const {deviceId,originals}=req.query as RequestFor<'assistantWorkbenchSetups'>['query']
+  return {data:pendingAssistantWorkspaceSetups(s,deviceId,originals==='chat-v1')}
+ }
+ if(name==='updateAssistantWorkbenchSetup')return {data:updateAssistantWorkspaceSetup(s,id,body as RequestFor<'updateAssistantWorkbenchSetup'>['body'],(req.query as RequestFor<'updateAssistantWorkbenchSetup'>['query']).originals==='chat-v1')}
+ if(name==='assistantWorkbenchChatSource')return {data:assistantWorkspaceChatSource(s,id,req.params.messageId!)}
  if(name==='blockAssistantWorkbenchJob'){
   const b=body as RequestFor<'blockAssistantWorkbenchJob'>['body']
   return {data:blockAssistantWorkbenchJob(s,id,b.workbenchRequestId,b.reason)}

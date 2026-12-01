@@ -17,7 +17,8 @@ const creation = /(?:生成|制作|新建|创建|导出|输出|转成|制成|做
 const documentWorkspace = '(?:(?:文档|文件)(?:的)?(?:修改(?:和?查看|审阅)?|编辑|修订|审阅)|(?:修改(?:和?查看)?|编辑|修订|审阅)(?:文档|文件))(?:的)?(?:任务|工作区)'
 const paperWorkspace = '(?:论文(?:的)?(?:写作|撰写)|(?:写|撰写)论文)(?:的)?工作区'
 const workbenchLocation = '(?:(?:在|去)(?:桌面)?工作台(?:上(?:面)?|里(?:面)?)?\\s*)?'
-const documentWorkspaceCommand = new RegExp(`^${workbenchLocation}(?:来|做|建|新建|建立|创建|开|开设|安排)(?:一个|一项|个|项)?\\s*${documentWorkspace}$`, 'u')
+const documentWorkspaceCommand = new RegExp(`^${workbenchLocation}(?:来|做|建|新建|建立|创建|创立|开|开设|安排)(?:一个|一项|个|项)?\\s*${documentWorkspace}$`, 'u')
+const createRequestedWorkspace = /^(?:(?:请)?(?:帮|替|给)我|请)\s*(?:建|新建|建立|创建|创立|开|开设)(?:一个|一项|个|项)$/u
 const paperWorkspaceCommand = new RegExp(`^${workbenchLocation}(?:建|新建|建立|创建|开|开设|准备)(?:一个|个)?\\s*${paperWorkspace}$`, 'u')
 const workspaceMention = new RegExp(`${documentWorkspace}|${paperWorkspace}`, 'u')
 const requestFor = /^(?:(?:请)?给我|我要|我想要|我需要|i need)\s*(?=一(?:版|份|个|件)|\b(?:a|an)\b|(?:pptx?|powerpoint|word|docx|excel|xlsx|pdf|latex|tex)(?!\w)|文件|工作簿|幻灯片|演示文稿)/iu
@@ -47,8 +48,12 @@ export function assistantWorkspaceRequest(text: string): 'document' | 'paper' | 
   const command = request.replace(prefix, '')
   if (documentWorkspaceCommand.test(command)) return 'document'
   if (paperWorkspaceCommand.test(command)) return 'paper'
-  const [first, second, ...rest] = text.split(/[，,。；;\n]/u).filter(part => part.trim())
-  if (!rest.length && first && second && assistantWorkspaceRequest(first) === 'document' && assistantWorkspaceOriginalName(second)) return 'document'
+  const [first, second, ...rest] = request.split(/[，,。；;\n]/u).map(part => part.trim()).filter(Boolean)
+  if (!rest.length && first && second && assistantWorkspaceRequest(first) === 'document' &&
+      (createRequestedWorkspace.test(second) || assistantWorkspaceOriginalName(second))) return 'document'
+  // The unquoted form above removes quoted basenames along with quoted prose.
+  const [commandText, sourceText, ...tail] = text.split(/[，,。；;\n]/u).filter(part => part.trim())
+  if (!tail.length && commandText && sourceText && assistantWorkspaceRequest(commandText) === 'document' && assistantWorkspaceOriginalName(sourceText)) return 'document'
   return undefined
 }
 

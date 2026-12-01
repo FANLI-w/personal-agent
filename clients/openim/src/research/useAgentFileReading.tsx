@@ -12,6 +12,7 @@ import { ResearchTurnStatus } from "./ResearchTurnStatus";
 import type { SentFileContext } from "./useScopedFileSender";
 import { firstPartyFile, maxAgentFileBytes } from "./firstPartyFile";
 import { retryableAgentFileError } from "./agent-file-errors";
+import { agentFileSdkKey } from "./agent-file-key";
 import { isVisitingPersonalAgent } from "./agent-consultation";
 
 type ReadBody = RequestFor<"agentFileMessage">["body"];
@@ -49,9 +50,7 @@ function failureMessage(error: unknown) {
   return error instanceof Error ? error.message : "阅读未完成，请稍后重试。";
 }
 async function fileKey(clientMsgID?: string) {
-  if (!clientMsgID) return crypto.randomUUID();
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(clientMsgID));
-  return `agent-file-sdk-${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")}`;
+  return await agentFileSdkKey(clientMsgID) ?? crypto.randomUUID();
 }
 export function canReadSdkFile(message: MessageItem) {
   const conversation = useConversationStore.getState().currentConversation;
@@ -219,7 +218,7 @@ function AgentFileReadingStatus({ entry, onRetry, onCompleted }: {
           <p className="truncate font-medium" title={entry.filename}>{entry.filename}</p>
           <p className="text-amber-800" role="alert">
             {entry.failureStage === "fetch" ? "本次未能取回文件：" : "文件已发送，但本次 Agent 读取失败："}{entry.error}
-            {entry.failureStage === "fetch" && " 如已有解析或回复回执，可从该回执继续阅读全文；旧回执不受本次取回失败影响。"}
+            {entry.failureStage === "fetch" && " 如果聊天中已有「继续阅读全文」，可以从那里继续。"}
           </p>
           {entry.canRetry && <Button size="small" onClick={onRetry}>重试阅读（不重复发送文件）</Button>}
         </div>

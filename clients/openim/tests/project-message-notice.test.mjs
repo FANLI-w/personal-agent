@@ -17,6 +17,7 @@ const {createProjectNoticeReader,isProjectNoticeCandidate}=await load('../src/re
 const taskNotice=await load('../src/research/task-notice.ts');
 const agentProgressState=await load('../src/research/agent-progress-state.ts');
 const workbenchJobStatus=await load('../src/research/workbench-job-status.ts');
+const {agentFileReadCoverage}=await load('../src/research/AgentFileReadSummary.tsx',{'react/jsx-runtime':{}});
 const fact={id:'decision',conversationId:'personal',sequence:5,senderContactId:'coordinator',origin:'service',text:'本轮实验数量具体是多少？',turnId:null,resources:[],actionIds:[],mentions:[]};
 const reply={messageId:'owner-request',sequence:1,senderContactId:'owner',text:'持续跟进这次研究',withdrawn:false};
 const notice={projectId:'project',taskId:'work',kind:'decision'};
@@ -76,6 +77,7 @@ async function renderMessage(projectNotice,messageFact=fact,turn,previousMessage
   './chat-message-read':{},'./useChatRecordChanges':{useChatRecordChanges(){}},'./chat-transcript-sync':{watchTranscriptMessage(){}},
   './chat-timeline':{researchPointer:message=>message.pointer,timelineScope:(generation,imId)=>`${generation}:${imId}`,locateMessage:(scope,locator)=>locations.push({scope,locator})},
   '@/pages/chat/queryChat/MessageItem/message-item.module.scss':{__esModule:true,default:{bubble:'bubble'}},
+  './AgentFileReadSummary':{AgentFileReadSummary:'AgentFileReadSummary',agentFileReadCoverage},
   './PersonalReceiptCard':{PersonalReceiptCard:'PersonalReceiptCard',WorkTaskReceipt:'WorkTaskReceipt'},
   './ChatProjectDelivery':{ChatProjectDelivery:'ChatProjectDelivery'},
   './chat-reply':{
@@ -86,7 +88,7 @@ async function renderMessage(projectNotice,messageFact=fact,turn,previousMessage
   './SafeMessageMarkdown':{__esModule:true,default:'SafeMessageMarkdown'},
   './ChatSticker':{__esModule:true,default:'ChatSticker',getChatSticker:id=>id==='wave'?{id}:undefined,getPersonalStickerId:text=>text===`${personalStickerInputPrefix}挥手打招呼`?'wave':undefined},
  };
- for(const name of ['./GroupNoticeCard','./ResearchActionCard','./ResearchTaskCard','./ResearchTurnStatus','./CreatedAgentChatButton','./AgentFileReadSummary','./ContinueAgentFileReadingButton','./ResearchReadSummary','./GroupMessageStatuses'])imports[name]={[name.slice(2)]:name.slice(2)};
+ for(const name of ['./GroupNoticeCard','./ResearchActionCard','./ResearchTaskCard','./ResearchTurnStatus','./CreatedAgentChatButton','./ContinueAgentFileReadingButton','./ResearchReadSummary','./GroupMessageStatuses'])imports[name]={[name.slice(2)]:name.slice(2)};
  const component=(await load('../src/research/ResearchMessageRender.tsx',imports)).default;
  return {tree:component({message:{clientMsgID:'sdk-decision',contentType:110,sendID,customElem:{data:JSON.stringify(pointer),extension}},previousMessage,onReadableText:text=>readable.push(text)}),queries,locations,readable,registered};
 }
@@ -109,6 +111,28 @@ test('direct-chat input registers active progress, while historical failures ret
  const turn={id:'turn',status:'cancelled',agentContactId:'coordinator',conversationId:fact.conversationId};
  const {tree}=await renderMessage(null,outgoing,turn,undefined,{replyTo:null,stoppedInTimeline:true});
  assert.equal(nodes(tree).some(node=>node.type==='ResearchTurnStatus'),false);
+});
+
+test('private chat hides attachment diagnostics while retaining actual reading actions',async()=>{
+ const file={messageId:'attachment',filename:'synthetic.md',pageCount:1,characterCount:36};
+ const input={...fact,id:file.messageId,origin:'human',senderContactId:'owner',text:'读一下这份材料',turnId:'turn',files:[file]};
+ const output={...fact,id:'file-answer',origin:'model',text:'这是这份材料的要点。',turnId:'turn'};
+ const fileRead={...file,partial:false,ranges:[{pageNumber:1,start:0,end:36}]};
+ const complete={id:'turn',conversationId:fact.conversationId,inputMessageId:input.id,outputMessageId:output.id,status:'succeeded',fileRead};
+ const partial={...complete,fileRead:{...fileRead,partial:true,ranges:[{pageNumber:1,start:0,end:16}]}};
+ const failed={...complete,status:'failed',outputMessageId:null};
+ for(const [message,turn,canContinue] of [
+  [input,undefined,false], [input,complete,false], [output,complete,false],
+  [output,partial,true], [input,failed,true],
+ ]){
+  const {tree}=await renderMessage(null,message,turn,undefined,{replyTo:null});
+  const all=nodes(tree);
+  assert.equal(all.find(node=>node.type==='SafeMessageMarkdown').props.text,message.text);
+  assert.equal(all.some(node=>node.type==='AgentFileReadSummary'),false);
+  const continuation=all.find(node=>node.type==='ContinueAgentFileReadingButton');
+  assert.equal(continuation?.props.messageId,canContinue?file.messageId:undefined);
+  assert.equal(all.some(node=>node.type==='ResearchTurnStatus'),turn===failed);
+ }
 });
 
 test('host project questions and deadline notices render a single card with their original text and task',async()=>{

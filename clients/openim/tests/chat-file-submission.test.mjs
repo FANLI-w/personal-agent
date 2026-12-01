@@ -5,6 +5,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 
 const require = createRequire(import.meta.url);
 const esbuild = createRequire(require.resolve("vite/package.json"))("esbuild");
@@ -72,6 +73,7 @@ test("101-byte Markdown and the companion question become one canonical file req
   assert.equal(request.route, "agentFileMessage");
   assert.equal(request.body.text, f.item.text);
   assert.equal(request.body.mediaType, "text/markdown");
+  assert.equal(request.idempotencyKey, `agent-file-send-sdk-${createHash('sha256').update('same-sdk-id').digest('hex')}`);
   assert.equal(
     Buffer.from(request.body.contentBase64, "base64").toString("utf8"),
     f.content,
@@ -86,7 +88,7 @@ test("a lost API acknowledgement retries the same body and key without another S
     requests = [];
   async function pump(fail) {
     const request = await sendSubmissionFile(f.item, f.io);
-    requests.push({ key: f.item.id, request: structuredClone(request) });
+    requests.push({ key: request.idempotencyKey || f.item.id, request: structuredClone(request) });
     if (fail) throw Error("synthetic response lost");
   }
   await assert.rejects(pump(true), /response lost/);

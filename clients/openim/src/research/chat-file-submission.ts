@@ -1,6 +1,7 @@
 import type { MessageItem } from "@openim/wasm-client-sdk";
 import type { PreparedResearchSend } from "./ResearchComposer";
 import type { ComposerImage } from "./chat-image-submission";
+import { agentFileSdkKey } from "./agent-file-key";
 
 type FileSubmission = {
   text: string;
@@ -72,6 +73,7 @@ export async function sendSubmissionFile(
       "文件已发送，但超过助手 10 MiB 读取上限，请拆分或减小文件。尚未请求回复。",
     );
   const bytes = new Uint8Array(await file.arrayBuffer());
+  const sdkKey = await agentFileSdkKey(entry.message?.clientMsgID, 'send');
   current();
   let binary = "";
   for (let offset = 0; offset < bytes.length; offset += 8192)
@@ -79,6 +81,7 @@ export async function sendSubmissionFile(
   const request: PreparedResearchSend = {
     route: "agentFileMessage",
     conversationId: item.fileAgentConversationId,
+    ...(sdkKey ? { idempotencyKey: sdkKey } : {}),
     body: {
       filename: file.name,
       mediaType,

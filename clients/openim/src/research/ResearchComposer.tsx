@@ -42,6 +42,7 @@ export type PreparedResearchSend =
       route: "agentFileMessage";
       conversationId: string;
       body: RequestFor<"agentFileMessage">["body"];
+      idempotencyKey?: string;
     };
 
 export function useResearchComposer() {
@@ -363,7 +364,7 @@ export function useResearchComposer() {
           ? await researchApi("agentFileMessage", {
               params: { id: prepared.conversationId },
               body: prepared.body,
-              idempotencyKey,
+              idempotencyKey: prepared.idempotencyKey || idempotencyKey,
               signal,
             })
           : await researchApi("agentChatMessage", {

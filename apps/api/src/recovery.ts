@@ -26,7 +26,10 @@ function regular(path:string){if(!lstatSync(path).isFile()||lstatSync(path).isSy
 function separate(parent:string,child:string){const r=relative(parent,child);if(!r||(!r.startsWith('..')&&!isAbsolute(r)))throw new Error('PATHS_MUST_BE_SEPARATE')}
 function validateBlobs(db:ReturnType<typeof openDatabase>,root:string){
  const libraryExists=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_file_versions'").get()
- const rows=db.prepare(`SELECT blob_key,document FROM artifacts ${libraryExists?"UNION ALL SELECT blob_key,json_object('sha256',json_extract(document,'$.sha256'),'size',json_extract(document,'$.byteLength')) document FROM research_file_versions":''} ORDER BY blob_key`).all()
+ const chatOriginalsExist=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='assistant_chat_originals'").get()
+ const rows=db.prepare(`SELECT blob_key,document FROM artifacts
+  ${libraryExists?"UNION ALL SELECT blob_key,json_object('sha256',json_extract(document,'$.sha256'),'size',json_extract(document,'$.byteLength')) document FROM research_file_versions":''}
+  ${chatOriginalsExist?"UNION ALL SELECT blob_key,json_object('sha256',sha256,'size',byte_length) document FROM assistant_chat_originals":''} ORDER BY blob_key`).all()
  return rows.map(row=>{
   const key=String(row.blob_key);if(!/^[a-f0-9-]+\.blob$/.test(key))throw new Error('INVALID_BLOB_KEY')
   const doc=JSON.parse(String(row.document)) as {sha256:string;size:number},path=join(root,key);regular(path)
