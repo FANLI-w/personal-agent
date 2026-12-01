@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import ts from "typescript";
 import * as agentFileKey from "../src/research/agent-file-key.ts";
+import * as agentFileFormats from "../src/research/agent-file-formats.ts";
 import * as stickerMessage from "../src/research/chat-sticker-message.ts";
 
 // Exercise the actual composer events and asynchronous pump with controlled
@@ -246,8 +247,9 @@ async function fixture({
       Uint8Array,
       btoa,
       require: (name) => {
-        assert.equal(name, "./agent-file-key");
-        return agentFileKey;
+        if (name === "./agent-file-key") return agentFileKey;
+        assert.equal(name, "./agent-file-formats");
+        return agentFileFormats;
       },
     },
   );
