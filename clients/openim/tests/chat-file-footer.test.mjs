@@ -378,16 +378,21 @@ test("real Footer multi-document rejection retains question and both staged docu
   assert.equal(tray.props.children.length, 2);
 });
 
-test("real Footer file-only message requests one document reading rather than dropping the attachment", async () => {
+test("real Footer file-only HTML sends the original bytes in one assistant request", async () => {
   const f = await fixture();
-  f.stage([document()]);
+  const html = "<h1>设计稿</h1>\r\n<p>请看这一段。</p>";
+  f.stage([new File([html], "team-chat-v3.html")]);
   assert.equal(await f.waitForSubmission(f.send), "acknowledged");
   assert.deepEqual(
     f.calls.map((call) => call.kind),
     ["make", "sdk", "api"],
   );
-  assert.equal(f.calls[2].request.route, "agentFileMessage");
-  assert.equal(f.calls[2].request.body.text, undefined);
+  const { route, body } = f.calls[2].request;
+  assert.equal(route, "agentFileMessage");
+  assert.equal(body.filename, "team-chat-v3.html");
+  assert.equal(body.mediaType, "text/html");
+  assert.equal(body.text, undefined);
+  assert.equal(Buffer.from(body.contentBase64, "base64").toString("utf8"), html);
 });
 
 test("consultation rejects attachments and sends text only to the canonical Agent endpoint", async () => {

@@ -68,7 +68,7 @@ test("rules are summarised instead of asking for more input", async () => {
 
 // Execute the actual work page against returned service snapshots. Transport and
 // the React host are controlled; no account data or desktop IPC is touched.
-async function workPageHost({ kind = "research", status = "completed", deliveries = [], result, localState, allowedActions = [], bridge, materialsOpen = false } = {}) {
+async function workPageHost({ kind = "research", status = "completed", deliveries = [], result, localState, allowedActions = [], bridge, materialsOpen = false, cancellation } = {}) {
   const ts = (await import("typescript")).default;
   const vm = await import("node:vm");
   const source = await read("../src/research/TaskWorkPage.tsx");
@@ -84,21 +84,26 @@ async function workPageHost({ kind = "research", status = "completed", deliverie
     }, useRef: value => ({ current: value }), useEffect() {} },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
     "react-router-dom": { useNavigate: () => () => {}, Link: "Link" },
-    antd: { Alert: "Alert", Button: "Button", Checkbox: "Checkbox", Input: { TextArea: "TextArea" }, Select: "Select" },
+    antd: { Alert: "Alert", App: { useApp: () => ({ modal: { confirm: cancellation?.confirm } }) }, Button: "Button", Checkbox: "Checkbox", Input: { TextArea: "TextArea" }, Select: "Select" },
     "./task-delivery-command": { deliveryFilename: name => name.split(/[\\/]/).at(-1), deliveryDisplaySummary: summary => summary.replace(/delivery-[a-f0-9]{64}[\\/]/g, "") },
-    "./api": { researchApi: async () => { throw Error("render must not write"); } },
-    "./useResearchRead": { useResearchRead: (_read, key) => ({ data: key.startsWith("work-page:") ? { task, artifacts: [], deliverables: deliveries } : undefined, refresh: async () => {} }) },
-    "./usePersonalOperation": { usePersonalOperation: () => ({ scope: "synthetic", capture: () => ({ isCurrent: () => true }) }) },
+    "./api": { researchApi: async (route, request) => {
+      if (!cancellation?.write) throw Error("render must not write");
+      await cancellation.write(route, request, task);
+      task.status = "cancelled";
+      task.allowedActions = [];
+    } },
+    "./useResearchRead": { useResearchRead: (_read, key) => ({ data: key.startsWith("work-page:") ? { task, artifacts: [], deliverables: deliveries } : undefined, refresh: async () => cancellation?.refresh?.(), invalidate: () => cancellation?.invalidate?.() }) },
+    "./usePersonalOperation": { usePersonalOperation: () => ({ scope: "synthetic", capture: () => ({ isCurrent: () => cancellation?.isCurrent?.() ?? true }) }) },
     "./task-dsh-events": { taskEventRows: () => [] },
     "./task-planning": { taskStateLabels: { completed: "已验收" } },
-    "./workspace-labels": { workspaceStatusLabel: { completed: "已完成" } },
+    "./workspace-labels": { workspaceStatusLabel: { completed: "已完成", cancelled: "已取消" } },
   };
   const module = { exports: {} };
-  const context = { module, exports: module.exports, window: { electronAPI: { localDsh: bridge } }, require: name => dependencies[name] || new Proxy({}, { get: (_, key) => String(key) }) };
+  const context = { module, exports: module.exports, Error, window: { electronAPI: { localDsh: bridge } }, require: name => dependencies[name] || new Proxy({}, { get: (_, key) => String(key) }) };
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, context);
   return () => {
     hook = 0;
-    return module.exports.TaskWorkPage({ taskId: task.id, kind, materialsOpen, onChanged: async () => {}, children: () => "Arrangement controls" });
+    return module.exports.TaskWorkPage({ taskId: task.id, kind, materialsOpen, onChanged: async () => cancellation?.onChanged?.(), children: () => "Arrangement controls" });
   };
 }
 async function renderWorkPage(options) {
@@ -109,6 +114,97 @@ function renderText(node) {
   if (node && typeof node === "object") return [node.props?.text || "", renderText(node.props?.children)].join(" ");
   return typeof node === "string" || typeof node === "number" ? String(node) : "";
 }
+
+test("personal work and result headers cancel only after confirmation and preserve results", async () => {
+  for (const { status, actions, page, changesRequested } of [
+    { status: "proposed", actions: [], page: "任务工作页" },
+    { status: "ready", actions: [], page: "任务工作页", changesRequested: true },
+    { status: "awaiting_review", actions: ["review"], page: "稿件审阅", changesRequested: false },
+    { status: "ready", actions: ["submit"], page: "退回修改详情", changesRequested: true },
+  ]) {
+    let confirmation;
+    const events = [];
+    const render = await workPageHost({
+      kind: "personal",
+      status,
+      allowedActions: ["cancel", ...actions],
+      result: changesRequested === undefined ? undefined : {
+        messageId: "previous_result", summary: "Keep the earlier result", changesRequested,
+      },
+      cancellation: {
+        confirm: (options) => { confirmation = options; },
+        write: async (route, request) => events.push([route, JSON.parse(JSON.stringify(request))]),
+        invalidate: () => events.push("invalidate task"),
+        refresh: () => events.push("refresh task"),
+        onChanged: () => events.push("refresh inbox"),
+      },
+    });
+    const rendered = render();
+    const isCancel = (node) => node.type === "Button" && node.props.children === "取消任务";
+    assert.equal(rendered.props["aria-label"], page);
+    assert.equal(nodes(rendered).filter(isCancel).length, 1);
+    const header = nodes(rendered).find(node => node.type === "header");
+    nodes(header).find(isCancel).props.onClick();
+    assert.equal(confirmation.okText, "取消任务");
+    assert.equal(confirmation.cancelText, "保留任务");
+    assert.deepEqual(events, []);
+    await confirmation.onOk();
+    assert.deepEqual(events, [
+      ["cancelPersonalWorkTask", { params: { id: "synthetic_task" }, body: { expectedVersion: 3 } }],
+      "invalidate task", "refresh task", "refresh inbox",
+    ]);
+    const cancelled = render();
+    assert.match(renderText(cancelled), /已取消/);
+    if (changesRequested !== undefined) assert.match(renderText(cancelled), /Keep the earlier result/);
+    assert.equal(nodes(cancelled).some(isCancel), false);
+  }
+});
+
+test("only a current personal task with a cancel grant can invoke cancellation", async () => {
+  const hasCancel = (tree) => nodes(tree).some(node => node.type === "Button" && node.props.children === "取消任务");
+  assert.equal(hasCancel(await renderWorkPage({ kind: "personal", status: "ready" })), false);
+  assert.equal(hasCancel(await renderWorkPage({ kind: "personal", status: "completed", allowedActions: ["cancel"], result: { accepted: true, summary: "An accepted result" } })), false);
+  assert.equal(hasCancel(await renderWorkPage({ kind: "research", status: "in_progress", allowedActions: ["cancel"] })), false);
+
+  let current = true, confirmation;
+  const render = await workPageHost({
+    kind: "personal",
+    status: "ready",
+    allowedActions: ["cancel"],
+    cancellation: { confirm: (options) => { confirmation = options; }, isCurrent: () => current, write: async () => assert.fail("stale task cannot be cancelled") },
+  });
+  nodes(render()).find(node => node.type === "Button" && node.props.children === "取消任务").props.onClick();
+  current = false;
+  await confirmation.onOk();
+});
+
+test("a stale cancellation refreshes the task permissions and active inbox", async () => {
+  let confirmation;
+  const events = [];
+  const render = await workPageHost({
+    kind: "personal",
+    status: "ready",
+    allowedActions: ["cancel"],
+    cancellation: {
+      confirm: (options) => { confirmation = options; },
+      write: async (_route, _request, task) => {
+        task.status = "cancelled";
+        task.allowedActions = [];
+        throw Error("任务版本已变化");
+      },
+      invalidate: () => events.push("invalidate task"),
+      refresh: () => events.push("refresh task"),
+      onChanged: () => events.push("refresh inbox"),
+    },
+  });
+  nodes(render()).find(node => node.type === "Button" && node.props.children === "取消任务").props.onClick();
+  await confirmation.onOk();
+  assert.deepEqual(events, ["invalidate task", "refresh task", "refresh inbox"]);
+  const updated = render();
+  assert.equal(nodes(updated).some(node => node.type === "Button" && node.props.children === "取消任务"), false);
+  assert.ok(nodes(updated).some(node => node.type === "Alert" && node.props.message === "任务版本已变化"));
+});
+
 test("a task materials link opens the persisted PDF with its source path and checksum", async () => {
   const state = { phase: "ready", events: [], files: [], binding: {
     directory: "http-fixture", sources: [], localMaterials: [{ filename: "demo.pdf", localName: "paper-demo.pdf",
@@ -203,7 +299,7 @@ async function statusHost(readStatus) {
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
     "react-router-dom": { useNavigate: () => () => {}, Link: "Link" },
-    antd: { Alert: "Alert", Button: "Button", Checkbox: "Checkbox", Input: { TextArea: "TextArea" }, Select: "Select" },
+    antd: { Alert: "Alert", App: { useApp: () => ({ modal: {} }) }, Button: "Button", Checkbox: "Checkbox", Input: { TextArea: "TextArea" }, Select: "Select" },
     "./usePersonalOperation": { usePersonalOperation: () => ({ scope: "synthetic", capture: () => ({ isCurrent: () => true }) }) },
     "./useResearchRead": { useResearchRead: (_read, key) => ({ data: key.startsWith("work-page:") ? { task: { id: "synthetic_task", title: "Synthetic task", status: "completed", allowedActions: [] }, artifacts: [], deliverables: [] } : undefined, refresh: async () => {} }) },
     "./task-dsh-events": { taskEventRows: () => [] },

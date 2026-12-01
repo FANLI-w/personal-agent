@@ -7,7 +7,7 @@ import { ApiError, fail } from './errors.js'
 import { ResearchLibraryService } from './research-library.js'
 import { createActiveAssistantWork, type StoredWork } from './workspace.js'
 import { assistantWorkspaceContinuation, assistantWorkspaceNamesLibraryOriginal, assistantWorkspaceOriginalName, assistantWorkspaceRequest } from './assistant-workbench-intent.js'
-import { assistantChatOriginal, readAssistantChatOriginal } from './assistant-chat-originals.js'
+import { adjacentAssistantChatUpload, assistantChatOriginal, readAssistantChatOriginal } from './assistant-chat-originals.js'
 
 type Row = Record<string, SQLOutputValue>
 type Original = NonNullable<WorkbenchSetupGrant['source']>
@@ -45,7 +45,7 @@ function currentTask(s: ChatService, row: Row) {
   return { doc, setup, group, agent }
 }
 
-function originalGrant(s: ChatService, doc: StoredWork, group: Conversation): Original | undefined {
+function originalGrant(s: ChatService, doc: StoredWork, group: Conversation): (Original & { filename: string }) | undefined {
   const original = doc.workspaceSetup?.original
   if (!original) return undefined
   try {
@@ -55,7 +55,7 @@ function originalGrant(s: ChatService, doc: StoredWork, group: Conversation): Or
     const { row, metadata } = library.pageSource(original.id, original.version)
     if (metadata.sha256 !== original.sha256 || !library.bindings(doc.agentContactId!).collectionIds.includes(String(row.collection_id))) return undefined
     const { id, version, sha256 } = original
-    return { id, version, sha256 }
+    return { id, version, sha256, filename: metadata.filename }
   } catch (error) {
     if (!(error instanceof ApiError)) throw error
     return undefined
@@ -177,14 +177,15 @@ export function updateAssistantWorkspaceSetup(s: ChatService, id: string, input:
       if (imported) setup.sourceImported = true
       saveSetup(s, row, doc)
       const response = s.message(group.id, { senderContactId: agent.id, origin: 'service', text: imported
-        ? '原件已添加到同一项任务的工作区，可以打开查看。'
+        ? `「${(original ?? chatSource)!.filename}」已添加到这项任务的工作区。`
         : '桌面工作区已为这项任务创建，可以打开查看。', mentions: [], resources: [], actionIds: [], turnId: null })
       linkMessageReply(s, response.id, imported ? (original ? setup.original!.messageId : chatSource!.messageId) : doc.sourceMessageId!)
     }
   }
   if (!setup.lease) fail('INVALID_STATE')
   return { requestId: setup.requestId, claimToken: setup.lease.token, workspaceReady: !!setup.workspaceReady,
-    ...(!setup.sourceImported && original ? { source: original } : {}), ...(!setup.sourceImported && chatSource ? { chatSource } : {}) }
+    ...(!setup.sourceImported && original ? { source: { id: original.id, version: original.version, sha256: original.sha256 } } : {}),
+    ...(!setup.sourceImported && chatSource ? { chatSource } : {}) }
 }
 
 function relatedSetup(s: ChatService, message: ChatMessage, replyTo: string | undefined) {
@@ -205,27 +206,6 @@ function relatedSetup(s: ChatService, message: ChatMessage, replyTo: string | un
   catch (error) { if (!(error instanceof ApiError)) throw error; return undefined }
 }
 
-function adjacentChatUpload(s: ChatService, message: ChatMessage) {
-  const recent = s.db.prepare(`SELECT m.id,m.sequence,json_extract(m.document,'$.createdAt') created_at,
-    json_extract(m.document,'$.turnId') turn_id,
-    EXISTS(SELECT 1 FROM chat_turns t WHERE t.id=json_extract(m.document,'$.turnId') AND t.owner_id=?
-      AND json_type(t.request_json,'$.fileDocument')='object') has_file
-    FROM chat_messages m WHERE m.conversation_id=? AND m.sequence<? AND json_extract(m.document,'$.origin')='human'
-    AND json_extract(m.document,'$.senderContactId')=? ORDER BY m.sequence DESC LIMIT 2`)
-    .all(s.c.actor.id, message.conversationId, message.sequence, message.senderContactId!)
-  const [last, before] = recent
-  const fresh = (row: Row | undefined) => {
-    const elapsed = Date.parse(message.createdAt) - Date.parse(String(row?.created_at))
-    return elapsed >= 0 && elapsed <= 120_000
-  }
-  if (last?.has_file !== 1 || !fresh(last) || before?.has_file === 1 && fresh(before)) return undefined
-  // A reply to this upload may sit between the file and the request. Other
-  // conversation traffic makes the intended source uncertain.
-  const intervening = s.db.prepare(`SELECT 1 FROM chat_messages WHERE conversation_id=? AND sequence>? AND sequence<?
-    AND json_extract(document,'$.turnId') IS NOT ? LIMIT 1`).get(message.conversationId, last.sequence!, message.sequence, last.turn_id!)
-  return intervening ? undefined : String(last.id)
-}
-
 export function assistantWorkspaceChat(s: ChatService, message: ChatMessage, agentId: string,
   replyTo: string | undefined, selectedFile: string | undefined, startTurn: () => AgentTurn, replyUnavailable = false) {
   const text = message.text ?? ''
@@ -235,42 +215,64 @@ export function assistantWorkspaceChat(s: ChatService, message: ChatMessage, age
   const filename = assistantWorkspaceOriginalName(originalAnswer)
   const identifiesAttachment = (selectedFile || replyTo) && /^(?:(?:就)?(?:是|用|改|修改))?(?:这|上面(?:的)?)?(?:份|个)?(?:原件|文档|文件|附件)?[。！!]*$/u.test(text.replace(/^\s*>[^\n]*$/gmu, '').trim())
   if (!kind && !continuation && !filename && !identifiesAttachment) return undefined
-  const previous = replyUnavailable ? undefined : relatedSetup(s, message, replyTo)
+  let previous = replyUnavailable ? undefined : relatedSetup(s, message, replyTo)
   if (!kind && !(previous && (continuation || previous.setup.kind === 'document' && (filename || identifiesAttachment)))) return undefined
-  const setup = previous && (!kind || kind === previous.setup.kind) ? previous.setup : { kind: kind!, requestId: randomUUID() }
-  const existing = setup === previous?.setup ? previous : undefined
-  const turn = startTurn()
-  let hasOriginal = !!existing && !!(originalGrant(s, existing.doc, existing.group) || chatOriginalGrant(s, setup, existing.group))
-  if (setup.kind === 'document' && !hasOriginal) {
+  if (kind && previous?.setup.kind !== kind) previous = undefined
+  const setupKind = kind ?? previous!.setup.kind
+  let turn: AgentTurn | undefined
+  let chatOriginal: ChatOriginal | undefined, libraryOriginal: Original | undefined
+  if (setupKind === 'document') {
     const namesLibrary = assistantWorkspaceNamesLibraryOriginal(originalAnswer)
-    const upload = selectedFile ?? (replyUnavailable ? undefined : replyTo ?? (!filename && kind ? adjacentChatUpload(s, message) : undefined))
-    const chatOriginal = upload && !namesLibrary ? assistantChatOriginal(s, message.conversationId, upload)?.metadata : undefined
-    const libraryOriginal = filename && !selectedFile && (!replyTo || namesLibrary || !s.fileDocumentForMessage(replyTo, message.conversationId))
-      ? new ResearchLibraryService(s.db, s.c.actor).namedAgentOriginal(agentId, filename) : undefined
-    if (chatOriginal && (!filename || filename.normalize('NFC').toLowerCase() === chatOriginal.filename.normalize('NFC').toLowerCase())) {
-      setup.chatOriginal = { messageId: chatOriginal.messageId, sha256: chatOriginal.sha256,
-        ...(isHtmlOriginal(chatOriginal) ? { html: true } : {}) }
-      delete setup.original
-      hasOriginal = true
-    } else if (libraryOriginal) {
-      setup.original = { ...libraryOriginal, messageId: message.id }
-      delete setup.chatOriginal
-      hasOriginal = true
+    const replyFile = replyTo && s.fileDocumentForMessage(replyTo, message.conversationId)
+    const upload = selectedFile ?? (replyFile ? replyTo : !replyTo && !replyUnavailable && kind ? adjacentAssistantChatUpload(s, message) : undefined)
+    const old = previous?.setup
+    if (upload === message.id) {
+      if (!kind && (old?.chatOriginal || old?.original)) return undefined
+      // A file supplied with this same instruction is indexed by the turn.
+      turn = startTurn()
     }
-    if (hasOriginal) {
-      setup.requestId = randomUUID()
-      delete setup.sourceImported
-      if (existing) saveSetup(s, existing.row, existing.doc)
+    const chatFile = upload && !namesLibrary ? assistantChatOriginal(s, message.conversationId, upload)?.metadata : undefined
+    const comparableName = (name: string) => name.normalize('NFC').toLowerCase()
+    if (chatFile && (!filename || comparableName(filename) === comparableName(chatFile.filename))) chatOriginal = chatFile
+    libraryOriginal = filename && !chatOriginal && !selectedFile && !replyUnavailable && (!upload || namesLibrary)
+      ? new ResearchLibraryService(s.db, s.c.actor).namedAgentOriginal(agentId, filename) : undefined
+
+    // Never put a replacement into a workspace that may already contain a
+    // different original. A fresh creation command does not implicitly select
+    // the prior task's document when the latest upload has no retained bytes.
+    if (old?.chatOriginal || old?.original) {
+      const sameOriginal = chatOriginal ? old.chatOriginal?.messageId === chatOriginal.messageId && old.chatOriginal.sha256 === chatOriginal.sha256
+        : libraryOriginal ? old.original?.id === libraryOriginal.id && old.original.version === libraryOriginal.version && old.original.sha256 === libraryOriginal.sha256
+          : !filename && !upload && (!kind || !!replyTo)
+      if (!sameOriginal) {
+        if (!kind) return undefined
+        previous = undefined
+      }
     }
   }
-  const taskId = existing ? String(existing.row.id) : createActiveAssistantWork(s, {
+  turn ??= startTurn()
+  const setup: AssistantWorkspaceSetup = previous?.setup ?? { kind: setupKind, requestId: randomUUID() }
+  if (!setup.chatOriginal && !setup.original && (chatOriginal || libraryOriginal)) {
+    if (chatOriginal) setup.chatOriginal = { messageId: chatOriginal.messageId, sha256: chatOriginal.sha256,
+      ...(isHtmlOriginal(chatOriginal) ? { html: true } : {}) }
+    else if (libraryOriginal) setup.original = { ...libraryOriginal, messageId: message.id }
+    if (previous) {
+      setup.requestId = randomUUID()
+      delete setup.sourceImported
+      saveSetup(s, previous.row, previous.doc)
+    }
+  }
+  const filenameInTask = chatOriginal?.filename ?? (libraryOriginal
+    ? new ResearchLibraryService(s.db, s.c.actor).pageSource(libraryOriginal.id, libraryOriginal.version).metadata.filename
+    : previous && (chatOriginalGrant(s, setup, previous.group)?.metadata.filename ?? originalGrant(s, previous.doc, previous.group)?.filename))
+  const taskId = previous ? String(previous.row.id) : createActiveAssistantWork(s, {
     title: setup.kind === 'paper' ? '论文写作' : '文档修改', goal: text,
     contactIds: [agentId], agentContactId: agentId,
   }, { turnId: turn.id, conversationId: message.conversationId, messageId: message.id }, setup).id
-  const response = setup.kind === 'document' && !hasOriginal
-    ? '要改哪份文档？'
-    : setup.sourceImported ? '原件已在这项任务的工作区，可以打开查看。'
-      : hasOriginal ? existing ? '工作台接手后会把原件加到这项任务的工作区。' : '文档修改任务建好了，工作台接手后会把原件放进去。'
-        : setup.workspaceReady ? '论文写作工作区已创建，可以打开查看。' : '论文写作任务已创建，等待桌面工作台创建工作区。'
+  const response = setup.kind === 'document'
+    ? !filenameInTask ? '要改哪份文档？'
+      : setup.sourceImported ? `「${filenameInTask}」已在这项任务的工作区。`
+        : `${previous ? '' : '文档修改任务建好了。'}工作台接手后会添加「${filenameInTask}」。`
+    : setup.workspaceReady ? '论文写作工作区已创建，可以打开查看。' : '论文写作任务已创建，等待桌面工作台创建工作区。'
   return { taskId, response, turn }
 }

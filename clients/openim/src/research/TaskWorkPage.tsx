@@ -1,7 +1,7 @@
 import "./task-work-page.scss";
 
 import { CommentOutlined, PaperClipOutlined, ProfileOutlined, UserOutlined } from "@ant-design/icons";
-import { Alert, Button, Checkbox, Input, Select } from "antd";
+import { Alert, App, Button, Checkbox, Input, Select } from "antd";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
@@ -189,6 +189,7 @@ export function TaskWorkPage({
 }) {
   const bridge = window.electronAPI?.localDsh;
   const navigate = useNavigate();
+  const { modal } = App.useApp();
   const target = { taskId, kind },
     operation = usePersonalOperation(true, `task-work:${kind}:${taskId}`);
   const [section, setSection] = useState<Record<string, boolean>>({}),
@@ -287,7 +288,9 @@ export function TaskWorkPage({
     latestDelivery?.review?.decision !== "accepted"
       ? "已结束 · 验收记录待核对"
       : kind === "personal"
-      ? personalResult?.changesRequested
+      ? serviceStatus === "cancelled"
+        ? workspaceStatusLabel.cancelled
+        : personalResult?.changesRequested
         ? "待修改"
         : personalResult?.accepted
         ? "已验收"
@@ -302,6 +305,11 @@ export function TaskWorkPage({
   const canClaim = kind === "research" && actions.includes("claim") && Boolean(version);
   const canActivate =
     kind === "personal" && actions.includes("activate") && Boolean(version);
+  const canCancel =
+    kind === "personal" &&
+    !completed &&
+    actions.includes("cancel") &&
+    version !== undefined;
   const isOpen = (id: string) => {
     if (section[id] !== undefined) return section[id];
     if (id === "materials") return materialsOpen;
@@ -387,8 +395,9 @@ export function TaskWorkPage({
       await action();
       if (isCurrent()) {
         await refresh();
+        if (!isCurrent()) return;
         await detail.refresh();
-        await onChanged();
+        if (isCurrent()) await onChanged();
       }
     } catch (e) {
       if (isCurrent()) {
@@ -407,6 +416,50 @@ export function TaskWorkPage({
     if (version === undefined) throw new Error("任务版本尚未读取，请刷新后重试。");
     return version;
   };
+  const cancelTask = () => {
+    const { isCurrent } = operation.capture();
+    modal.confirm({
+      title: "取消这项任务？",
+      content: "取消后，任务会从我的待办中移除。已有的聊天、用量和成果会保留。",
+      okText: "取消任务",
+      cancelText: "保留任务",
+      okButtonProps: { danger: true },
+      onOk: () => {
+        if (!isCurrent()) return;
+        return command(async () => {
+          try {
+            await researchApi("cancelPersonalWorkTask", {
+              params: { id: taskId },
+              body: { expectedVersion: currentVersion() },
+            });
+          } catch (failure) {
+            if (isCurrent()) {
+              detail.invalidate();
+              await detail.refresh();
+              if (isCurrent()) await onChanged();
+            }
+            throw failure;
+          }
+          if (isCurrent()) {
+            detail.invalidate();
+            setNotice("任务已取消。");
+          }
+        });
+      },
+    });
+  };
+  const cancelAction = canCancel && (
+    <Button size="small" danger disabled={busy} onClick={cancelTask}>
+      取消任务
+    </Button>
+  );
+  const commandError = (error || detail.error) && (
+    <Alert
+      type="error"
+      message={error || detail.error}
+      action={<Button onClick={() => void command(async () => {})}>刷新核对</Button>}
+    />
+  );
   const reviewShortcut = (
     <Button size="small" type="primary" onClick={() => setShowTaskDetails(false)}>
       查看成果并验收
@@ -524,8 +577,10 @@ export function TaskWorkPage({
                 <span>{[submittedBy && `${submittedBy} 提交`,
                   reviewDelivery ? `第 ${reviewDelivery.revision} 版` : "当前版本"].filter(Boolean).join(" · ")}</span>
                 {submittedAt && <time dateTime={submittedAt}>{taskDate(submittedAt)}</time>}
+                {cancelAction}
               </div>
             </header>
+            {commandError}
             <SafeMessageMarkdown className="task-review-prose" text={deliveryDisplaySummary(currentResult.summary)} />
             {sources.length > 0 && (
               <div className="task-review-sources">
@@ -581,8 +636,10 @@ export function TaskWorkPage({
               <div className="blue-task-review-meta">
                 <span>{[submittedBy, returnedDelivery ? `第 ${returnedDelivery.revision} 版` : "上一版"].filter(Boolean).join(" · ")}</span>
                 {date && <time dateTime={date}>{taskDate(date)}</time>}
+                {cancelAction}
               </div>
             </header>
+            {commandError}
             <dl className="blue-task-feedback">
               {submittedBy && <div><dt><UserOutlined aria-hidden /> 提交人</dt><dd>{submittedBy}</dd></div>}
               <div><dt><ProfileOutlined aria-hidden /> 状态</dt><dd><span>待修改</span></dd></div>
@@ -625,6 +682,7 @@ export function TaskWorkPage({
                 {workbenchJob ? workbenchJobLabel(workbenchJob) : statusLabel}
               </span>
             )}
+            {cancelAction}
           </div>
           {latestAccepted && (
             <p className="task-work-accepted-note">
@@ -665,15 +723,7 @@ export function TaskWorkPage({
           </span>
         </div>
       )}
-      {(error || detail.error) && (
-        <Alert
-          type="error"
-          message={error || detail.error}
-          action={
-            <Button onClick={() => void command(async () => {})}>刷新核对</Button>
-          }
-        />
-      )}
+      {commandError}
       {connectionError && (
         <Alert
           type="warning"
