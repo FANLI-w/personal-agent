@@ -123,6 +123,8 @@ export function LocalDshPage() {
   const [attempt, setAttempt] = useState(0);
   const [materialReceipt, setMaterialReceipt] = useState("");
   const [attachedScope, setAttachedScope] = useState("");
+  const [assistantDocumentScope, setAssistantDocumentScope] = useState("");
+  const [filesFallbackScope, setFilesFallbackScope] = useState("");
   const [connectedScope, setConnectedScope] = useState("");
   const [canStage, setCanStage] = useState(false);
   const [view, setView] = useState<{ scope: string; mode: "assistant" | "files" }>();
@@ -242,6 +244,7 @@ export function LocalDshPage() {
     setBusy(false);
     setAttachedScope("");
     setConnectedScope("");
+    setFilesFallbackScope("");
     setCanStage(false);
     if (!target || !bridge || !memberId || !labId || !serviceOrigin) return;
     const controller = new AbortController();
@@ -258,6 +261,7 @@ export function LocalDshPage() {
         setCanStage(false);
         setConnectedScope("");
         setAttachedScope("");
+        setFilesFallbackScope("");
       }
     };
     const verifyService = async () => {
@@ -276,6 +280,7 @@ export function LocalDshPage() {
     let lastBriefRead = Date.now(),
       polling = false,
       initializing = true,
+      taskOpened = false,
       resumedRunning = false;
     const refresh = async () => {
       if (polling || initializing || !current()) return;
@@ -326,6 +331,7 @@ export function LocalDshPage() {
         const bound = await bridge.taskOpen(target, false);
         if (!(await verifyService())) return;
         if (!bound) throw Error("任务工作区尚未连接，请重试。");
+        taskOpened = true;
         setWorkspace(bound);
         if (bound.phase === "running") {
           resumedRunning = true;
@@ -363,6 +369,8 @@ export function LocalDshPage() {
         if (!attached?.binding.contextAttachment)
           throw Error("任务背景尚未获得接入回执，请重试。");
         setWorkspace(attached);
+        setAssistantDocumentScope(attached.assistantDocumentComposer ? routeScope : "");
+        if (attached.assistantDocumentComposer && nonce) setView(undefined);
         setAttachedScope(routeScope);
         setConnectedScope(routeScope);
         clearNativeWorkbenchHandoff(nonce, actorScope, target);
@@ -387,8 +395,17 @@ export function LocalDshPage() {
       } catch (failure) {
         if (current()) {
           const reason = taskStatusFailure(failure, "任务背景暂未接上，请重试。");
-          clearDeniedTask(failure, reason);
-          setError(reason);
+          // A withdrawn discussion can block the composer while the account
+          // still has access to the task's previously copied local files.
+          const fallback = taskOpened && bridge.taskReadDocument
+            ? await bridge.taskStatus(target).catch(() => undefined) : undefined;
+          if (current()) {
+            if (fallback && (await verifyService().catch(() => false))) {
+              setFilesFallbackScope(routeScope);
+              setWorkspace(fallback);
+            } else clearDeniedTask(failure, reason);
+            if (current()) setError(reason);
+          }
         }
       } finally {
         initializing = false;
@@ -431,12 +448,13 @@ export function LocalDshPage() {
   }, [bridge]);
 
   const connected = connectedScope === routeScope && brief ? workspace : undefined;
+  const fileWorkspace = connected ?? (filesFallbackScope === routeScope && brief ? workspace : undefined);
   const viewScope = `${accountScope}:${serviceOrigin}:${target?.kind}:${target?.taskId}`;
   const selectedView = view?.scope === viewScope ? view.mode : undefined;
-  const fileView = !!bridge?.taskReadDocument && !!connected && !!target &&
-    (selectedView === "files" || selectedView !== "assistant" && params.get("mode") !== "assistant" &&
-      !instruction && (!brief?.revision || !brief.canWork) && connected.phase !== "running" &&
-      (connected.files.length > 0 || !brief?.canWork));
+  const fileView = !!bridge?.taskReadDocument && !!fileWorkspace && !!target &&
+    (selectedView === "files" || !!connected && (!brief?.canWork || selectedView !== "assistant" &&
+      params.get("mode") !== "assistant" && assistantDocumentScope !== routeScope &&
+      !instruction && !brief.revision && connected.phase !== "running" && connected.files.length > 0));
   useEffect(() => {
     if (fileView && !selectedView) setView({ scope: viewScope, mode: "files" });
   }, [fileView, selectedView, viewScope]);
@@ -649,14 +667,17 @@ export function LocalDshPage() {
     .join(" · ");
   return (
     <section className="local-dsh-page" aria-label="工作台">
-      {fileView && bridge && target && connected && brief ? (
+      {fileView && bridge && target && fileWorkspace && brief ? (
         <TaskRevisionWorkbench key={viewScope} bridge={bridge} target={target} title={brief.title}
-          revision={revision} workspace={connected} version={brief.version} status={brief.status}
+          revision={revision} workspace={fileWorkspace} version={brief.version} status={brief.status}
           canSubmit={brief.canSubmit} filesSupported={brief.filesSupported}
           verified={verifyWorkspace} refresh={() => refreshWorkspace()} onResult={() => refreshWorkspace(true)}
           onTasks={() => setTasksOpen(true)}
           onTaskDetail={() => navigate(workbenchTaskPath(target.taskId, target.kind))}
-          onAssistant={brief.canWork ? () => setView({ scope: viewScope, mode: "assistant" }) : undefined} />
+          onAssistant={brief.canWork ? () => {
+            setView({ scope: viewScope, mode: "assistant" });
+            if (!connected) setAttempt((value) => value + 1);
+          } : undefined} />
       ) : <>
       <header className="local-dsh-header">
         <h1 className="deepchat-brand"><img src={deepchatAvatar} alt="" />DeepChat</h1>
@@ -674,7 +695,7 @@ export function LocalDshPage() {
               取回已保存文件
             </Button>
           )}
-          {attachedWorkspace && bridge?.taskReadDocument && (
+          {fileWorkspace && bridge?.taskReadDocument && (
             <Button onClick={() => setView({ scope: viewScope, mode: "files" })}>任务文件</Button>
           )}
           <Button onClick={() => setTasksOpen(true)}>任务与交付</Button>

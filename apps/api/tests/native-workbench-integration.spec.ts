@@ -24,6 +24,7 @@ const nativeRuntime: any = { WorkContext, ScopedMemorySnapshot,
   ...await loadDesktop('task-workspace.ts'), ...await loadDesktop('work-memory.ts'),
   ...await loadDesktop('team-execution.ts'), ...await loadDesktop('native-task-context.ts'),
   ...await loadDesktop('native-task-context-plugin.ts'),
+  ...await loadDesktop('assistant-document-composer.ts'),
   ...await import(pathToFileURL(path.join(repo, 'packages/research-core/src/personal-preferences.ts')).href),
 }
 const require = createRequire(path.join(client, 'electron/main/taskDshManage.ts'))

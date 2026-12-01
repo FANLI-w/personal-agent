@@ -205,6 +205,7 @@ export { ScopedMemorySnapshot } from "../../../packages/contracts/src/scoped-mem
 
 export { TeamExecution } from './team-execution';
 export { verifiedTaskDiscussion, nativePreferenceInput } from './native-task-context';
+export { assistantComposerDraftLimit, assistantDocumentSource, assistantDocumentComposer } from './assistant-document-composer';
 export { effectivePersonalPreferences } from '../../../packages/research-core/src/personal-preferences';
-export { nativeTaskContextPlugin } from './native-task-context-plugin';
+export { nativeTaskContextPlugin, buildNativeTaskContextClient } from './native-task-context-plugin';
 export { allowedWorkbenchPanel } from './workbench-panel';

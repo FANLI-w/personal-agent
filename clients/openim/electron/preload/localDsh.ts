@@ -32,6 +32,14 @@ if (process.isMainFrame && location.protocol === "http:" && location.hostname ==
     report: (id: unknown) => ipcRenderer.invoke("dsh-workbench-panel-report",
       typeof id === "string" && /^research-[a-z-]{1,40}$/.test(id) ? id : null),
   });
+  contextBridge.exposeInMainWorld("__DSH_ASSISTANT_COMPOSER__", {
+    saveDraft: (sessionId: string, token: string, revision: number, value: string, changedAt: number) =>
+      ipcRenderer.invoke("dsh-assistant-composer-draft", sessionId, token, revision, value, changedAt),
+  });
+  for (const channel of ["dsh-assistant-composer-files", "dsh-assistant-composer-clear"])
+    ipcRenderer.on(channel, (_event, value) => {
+      window.dispatchEvent(new CustomEvent(channel, { detail: value }));
+    });
   ipcRenderer.on("dsh-workbench-panel-request", () => {
     window.dispatchEvent(new Event("dsh-workbench-panel-request"));
   });

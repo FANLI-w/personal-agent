@@ -66,7 +66,7 @@ test('embedded workbench overrides the official DSH brand slots and supplies a r
         slots: {
           inject(name, callback) { callback()?.[Symbol.iterator]?.()?.next(); },
           register({ name, priority }, component) {
-            if (name !== 'sidebar.panellist.actions')
+            if (name !== 'sidebar.panellist.actions' && name !== 'conversation.input.dock')
               assert.ok(priority < 0, 'brand must precede the built-in slot at priority zero');
             components.set(name, component);
           },
@@ -114,10 +114,11 @@ test('installed extension reports the documented native panel snapshot and unsub
     removeEventListener: name => events.delete(name),
     dispatchEvent() {},
     __ModuleLoader__: { load({ factory }) {
-      const plugin = factory();
+      const plugin = factory(() => ({}));
       assert.ok(plugin.inject.includes('layout'));
       plugin.apply({
         effect: run => cleanups.push(run()),
+        slots: { inject() {} },
         layout: { panelInfo: {
           getSnapshot: () => ({ activePanelId }),
           subscribe: callback => { onChange = callback; return () => { onChange = undefined; }; },

@@ -30,6 +30,8 @@ const {
   nativePreferenceInput,
   effectivePersonalPreferences,
   nativeTaskContextPlugin,
+  buildNativeTaskContextClient,
+  assistantDocumentComposer,
 } = module.exports;
 const task = {
   kind: "personal",
@@ -38,6 +40,149 @@ const task = {
   goal: "Fixture goal",
   version: 2,
 };
+
+const documentRequest = "帮我建个文档修改任务";
+const documentTask = {
+  id: "document_task", title: "文档修改", goal: documentRequest,
+  owner: { contactId: "owner_contact" }, turnId: null,
+  conversationId: "assistant_chat", sourceConversationId: "assistant_chat", sourceMessageId: "instruction",
+  fileDeliverySupported: true, allowedActions: ["submit", "cancel"],
+};
+const instruction = {
+  withdrawn: false, message: {
+    id: "instruction", conversationId: "assistant_chat",
+    origin: "human", senderContactId: "owner_contact", text: documentRequest,
+  },
+};
+const copiedFile = { filename: "原始文稿.pdf", localName: "original.pdf" };
+const documentWorkspace = {
+  binding: {
+    kind: "personal", taskId: "document_task", sessionId: "acceptcat-document-session",
+    sources: [{ kind: "chat", ...copiedFile }, { kind: "chat", filename: "Removed.pdf", localName: "removed.pdf" }],
+  },
+  phase: "ready", events: [], hasMore: false,
+  files: [{ name: "original.pdf" }, { name: "other.pdf" }],
+};
+
+test("assistant document handoff uses the exact owner request and present task copies only", () => {
+  const draft = assistantDocumentComposer(documentTask, documentWorkspace, instruction);
+  assert.equal(draft.draft, documentRequest);
+  assert.equal(JSON.stringify(draft.files), JSON.stringify([copiedFile]));
+  assert.equal(assistantDocumentComposer(documentTask, { ...documentWorkspace, files: [] }, instruction).files.length, 0);
+  for (const task of [
+    { ...documentTask, sourceConversationId: null },
+    { ...documentTask, allowedActions: ["review"] },
+    { ...documentTask, allowedActions: ["submit", "run"] },
+    { ...documentTask, workbenchJob: {} },
+    { ...documentTask, result: { changesRequested: true } },
+    { ...documentTask, title: "论文写作" },
+  ]) assert.equal(assistantDocumentComposer(task, documentWorkspace, instruction), undefined);
+  for (const details of [
+    { ...instruction, withdrawn: true },
+    { ...instruction, message: { ...instruction.message, senderContactId: "other_contact" } },
+    { ...instruction, message: { ...instruction.message, text: "different text" } },
+  ]) assert.equal(assistantDocumentComposer(documentTask, documentWorkspace, details), undefined);
+  assert.equal(assistantDocumentComposer(documentTask, { ...documentWorkspace, phase: "finished" }, instruction).draft, undefined);
+  const draftAfterUserEdit = text => assistantDocumentComposer(documentTask, {
+    ...documentWorkspace, binding: { ...documentWorkspace.binding, assistantComposerDraft: { text, changedAt: 10 } },
+  }, instruction).draft;
+  assert.equal(draftAfterUserEdit("修改后的要求"), "修改后的要求");
+  assert.equal(draftAfterUserEdit(""), "");
+  const afterSend = changedAt => assistantDocumentComposer(documentTask, {
+    ...documentWorkspace, phase: "finished",
+    binding: { ...documentWorkspace.binding, assistantComposerDraft: { text: documentRequest, changedAt } },
+    events: [{ type: "user/message", time: 20, data: { content: [{ type: "text", text: documentRequest }] } }],
+  }, instruction).draft;
+  assert.equal(afterSend(10), "", "the recorded send wins if it precedes saving the cleared draft");
+  assert.equal(afterSend(30), documentRequest, "a later edit can intentionally repeat the same text");
+});
+
+test("the pinned DSH client binds the draft and original list to the exact editable composer without submitting", async () => {
+  const bindings = new Map(), opened = [], writes = [], seeded = [], slots = new Map(), effects = [];
+  const window = new EventTarget();
+  window.__DSH_ASSISTANT_COMPOSER__ = { saveDraft: async (...args) => writes.push(args) };
+  function bindingFor(id) {
+    const state = { draft: "" }, observers = new Set();
+    const ctx = { id }, binding = { ctx, state, change(text) { state.draft = text; observers.forEach(listener => listener()); } };
+    binding.input = { state: {
+      getSnapshot: () => state,
+      subscribe: (listener) => { observers.add(listener); return () => observers.delete(listener); },
+    } };
+    bindings.set(id, binding);
+    return binding;
+  }
+  const document = bindingFor("acceptcat-document-session"), other = bindingFor("acceptcat-other-session");
+  const ctx = {
+    effect: (fn) => effects.push(fn()),
+    slots: { inject: (name, fn) => slots.set(name, fn()), register: (_opts, render) => render },
+    layout: {},
+    sessions: {
+      refresh: async () => {},
+      list: { getSnapshot: () => ({ byId: Object.fromEntries([...bindings.keys()].map(id => [
+        id, { retainedBy: { mainView: Number(opened.at(-1) === id) } },
+      ])) }) },
+      binding: id => bindings.get(id),
+    },
+    uiWorkspace: { openSession: id => opened.push(id) },
+    conversation: { input: {
+      requestDraftInitialization(binding, options) {
+        seeded.push(binding.ctx.id);
+        assert.equal(options.whenDraftExists, "keep");
+        if (!binding.state.draft) binding.change(options.prompt);
+      },
+      for: ctx => bindings.get(ctx.id).input,
+    } },
+  };
+  const load = (id) => id === "react" ? { useSyncExternalStore: (_subscribe, get) => get() }
+    : { jsx: (tag, props) => ({ tag, props }) };
+  window.__ModuleLoader__ = { load: ({ factory }) => factory(load).apply(ctx) };
+  vm.runInNewContext(buildNativeTaskContextClient(""), {
+    window, Event, CustomEvent, queueMicrotask, setTimeout,
+  });
+  let nonce = 0;
+  function open(sessionId, composer) {
+    return new Promise((resolve, reject) => {
+      const value = ++nonce;
+      const opened = ({ detail }) => {
+        if (detail.nonce !== value) return;
+        window.removeEventListener("acceptcat-task-opened", opened);
+        if (detail.error) reject(Error(detail.error));
+        else resolve(detail.sessionId);
+      };
+      window.addEventListener("acceptcat-task-opened", opened);
+      window.dispatchEvent(new CustomEvent("acceptcat-open-task", { detail: { sessionId, nonce: value, composer } }));
+    });
+  }
+  const render = slots.get("conversation.input.dock");
+  const sessionId = document.ctx.id;
+  assert.equal(await open(sessionId, { draft: documentRequest, files: [], token: "document_1" }), sessionId);
+  assert.equal(document.state.draft, documentRequest);
+  assert.equal(render({ sessionId }).props.children.props.children, "工作区暂无已带入的原件");
+  assert.equal(render({ sessionId: other.ctx.id }), null);
+  window.dispatchEvent(new CustomEvent("dsh-assistant-composer-files", {
+    detail: { sessionId, token: "document_1", files: [copiedFile] },
+  }));
+  assert.equal(render({ sessionId }).props.children[1].props.children, copiedFile.filename);
+  document.change("用户修改后的要求");
+  await open(other.ctx.id);
+  assert.equal(other.state.draft, "");
+  await open(sessionId, { draft: documentRequest, files: [copiedFile], token: "document_2" });
+  assert.equal(document.state.draft, "用户修改后的要求");
+  document.change("");
+  await open(sessionId, { draft: documentRequest, files: [copiedFile], token: "document_3" });
+  assert.equal(document.state.draft, "");
+  assert.deepEqual(seeded, [sessionId]);
+  assert.ok(writes.some(([id, token, rev, text]) => id === sessionId && token === "document_1" && rev === 2 && text === "用户修改后的要求"));
+  assert.ok(writes.some(([id, token, _rev, text]) => id === sessionId && token === "document_3" && text === ""));
+  window.dispatchEvent(new CustomEvent("dsh-assistant-composer-clear", {
+    detail: { sessionId, token: "document_3" },
+  }));
+  assert.equal(render({ sessionId }), null);
+  const oldWrites = writes.length;
+  document.change("不再写入以前的草稿");
+  assert.equal(writes.length, oldWrites);
+  effects.forEach(cleanup => cleanup?.());
+});
 
 test('the native task plugin denies arbitrary tools in managed jobs and only exposes the scoped writer and sources', async () => {
   const events = new Map(), registered = new Map(), requests = [], cleanup = [], masks = [];

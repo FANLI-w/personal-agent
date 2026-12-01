@@ -109,6 +109,8 @@ function host({
   promptFailOnce = false,
   withDocuments = false,
   returned = false,
+  assistantDocument = false,
+  readOnly = false,
 } = {}) {
   let index = 0,
     tree;
@@ -144,7 +146,7 @@ function host({
     taskAttachContext: async (target, chat) => {
       calls.push(["attach", target, chat]);
       if (attachFails) throw Error("Synthetic attachment failure");
-      return nextSnapshot();
+      return { ...nextSnapshot(), ...(assistantDocument ? { assistantDocumentComposer: true } : {}) };
     },
     taskPrompt: async (...args) => {
       calls.push(["prompt", ...args]);
@@ -219,15 +221,16 @@ function host({
       nativeWorkbenchTaskPath: (taskId, kind) => `/dsh?task=${taskId}&taskKind=${kind}`,
     },
     "./api": {
-      researchApi: async () => ({
-        data: {
-          task: {
+      researchApi: async (operation) => {
+        const task = {
             id: "task_1",
             title: "Synthetic task",
             goal: "Test evidence",
-            allowedActions: ["submit"],
+            allowedActions: readOnly ? ["review"] : ["submit"],
             ...(returned ? { status: "changes_requested" } : {}),
-          },
+        };
+        return { data: operation === "personalWorkTask" ? task : {
+          task,
           ...(returned ? {
             deliverables: [{
               revision: 2,
@@ -235,8 +238,8 @@ function host({
               sources: [{ label: "prior.md", locator: "research-library:prior:v1:" + "a".repeat(64) }],
             }],
           } : {}),
-        },
-      }),
+        } };
+      },
     },
     "./store": { useResearchStore: (selector) => selector(store) },
     "./team-material-selection": selection,
@@ -324,6 +327,41 @@ test("workbench header pairs DeepChat with the assistant avatar and keeps the ta
   assert.equal(find(header, node => node.type === "p").length, 0);
   assert.ok(find(header, node => node.props.children === "任务与交付").length);
   assert.ok(find(header, node => node.props.to === "/library").length);
+});
+
+test("assistant document continuation opens the composer and keeps the file preview an explicit action", async () => {
+  const page = host({ params: "task=task_1", withDocuments: true, assistantDocument: true });
+  page.render();
+  await page.settle();
+  assert.equal(find(page.tree, node => node.type === "TaskRevisionWorkbench").length, 0);
+  const [files] = find(page.tree, node => node.props.children === "任务文件");
+  assert.ok(files);
+  assert.ok(!page.calls.some(call => call[0] === "prompt"));
+  files.props.onClick();
+  page.render();
+  assert.ok(find(page.tree, node => node.type === "TaskRevisionWorkbench").length);
+});
+
+test("read-only task viewing still uses the preview when the route asks for the composer", async () => {
+  const page = host({ params: "task=task_1&mode=assistant", withDocuments: true, readOnly: true });
+  page.render();
+  await page.settle();
+  assert.ok(find(page.tree, node => node.type === "TaskRevisionWorkbench").length);
+  assert.ok(!page.calls.some(call => ["open", "attach", "prompt"].includes(call[0])));
+});
+
+test("a failed handoff can still explicitly open authorized files without mounting the native composer", async () => {
+  const page = host({ params: "task=task_1", withDocuments: true, attachFails: true });
+  page.render();
+  await page.settle();
+  assert.ok(find(page.tree, node => node.type === "Alert" && /Synthetic attachment failure/.test(node.props.message)).length);
+  assert.equal(find(page.tree, node => node.type === "TaskRevisionWorkbench").length, 0);
+  const [files] = find(page.tree, node => node.props.children === "任务文件");
+  assert.ok(files);
+  files.props.onClick();
+  const preview = find(page.render(), node => node.type === "TaskRevisionWorkbench")[0];
+  assert.ok(preview?.props.workspace.files.some(file => file.name === "input.pdf"));
+  assert.ok(!page.calls.some(call => call[0] === "prompt"));
 });
 test("arrival restores exact task, imports pinned materials and attaches context without a model prompt", async () => {
   const page = host({
