@@ -125,7 +125,9 @@ test('native background claim creates one task workspace, then adds the verified
   await f.worker.pass();
   assert.deepEqual(f.worker.setupRequests.map(body=>body.action),['claim','ready']);
   assert.equal(f.worker.createdSessions.length,1);
-  assert.ok(f.worker.workDirectory().startsWith(path.join(f.root,'task-workspaces',accountIdentity,'files')));
+  const workspaceRoot=await fs.realpath(path.join(f.root,'task-workspaces',accountIdentity,'files'));
+  const workDirectory=await fs.realpath(f.worker.workDirectory());
+  assert.equal(path.relative(workspaceRoot,workDirectory),'personal-Synthetic-task-syntheti');
   assert.deepEqual(await fs.readdir(f.worker.workDirectory()),[]);
   assert.equal(f.worker.prompts.length,0);
   assert.equal(f.submissions.length,0);
