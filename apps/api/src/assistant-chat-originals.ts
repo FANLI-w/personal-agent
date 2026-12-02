@@ -27,6 +27,11 @@ export function nativeChatOriginalRevokeKey(conversationId: string, ownerId: str
   return hash(`revoke-agent-file:${conversationId}:${ownerId}:${apiKey}`)
 }
 
+export function isRecentAssistantChatMessage(message: ChatMessage, source: Pick<ChatMessage, 'createdAt'>) {
+  const elapsed = Date.parse(message.createdAt) - Date.parse(source.createdAt)
+  return elapsed >= 0 && elapsed <= 120_000
+}
+
 export function adjacentAssistantChatUpload(s: ChatService, message: ChatMessage) {
   // Only consecutive owner messages identify an implicit attachment. Agent
   // replies and asynchronous task receipts do not change that order.
@@ -36,10 +41,8 @@ export function adjacentAssistantChatUpload(s: ChatService, message: ChatMessage
     FROM chat_messages m WHERE m.conversation_id=? AND m.sequence<? AND json_extract(m.document,'$.origin')='human'
     AND json_extract(m.document,'$.senderContactId')=? ORDER BY m.sequence DESC LIMIT 2`)
     .all(s.c.actor.id, message.conversationId, message.sequence, message.senderContactId!)
-  const isRecentUpload = (row: typeof recent[number] | undefined) => {
-    const elapsed = Date.parse(message.createdAt) - Date.parse(String(row?.created_at))
-    return row?.has_file === 1 && elapsed >= 0 && elapsed <= 120_000
-  }
+  const isRecentUpload = (row: typeof recent[number] | undefined) =>
+    row?.has_file === 1 && isRecentAssistantChatMessage(message, { createdAt: String(row.created_at) })
   const [last, before] = recent
   return last && isRecentUpload(last) && !isRecentUpload(before) ? String(last.id) : undefined
 }

@@ -19,7 +19,7 @@ import { PersonalFollowupWorker,outsideQuiet } from '../src/personal-followups.j
 import { reminderRequest } from '../src/personal-time.js'
 import { nextRecurring,scheduledRequest } from '../src/recurring-time.js'
 import { personalWorkRequest } from '../src/personal-assistant.js'
-import { workbenchArtifactRequest, workbenchRequestedMaterials } from '../src/assistant-workbench-intent.js'
+import { assistantWorkspaceRequest, workbenchArtifactRequest, workbenchRequestedMaterials } from '../src/assistant-workbench-intent.js'
 import { readAssistantStickerReply } from '../src/assistant-sticker.js'
 import { agentCreationBoundary } from '../src/agent-creation.js'
 import { chatInputTokenBound } from '../src/chat-model-input.js'
@@ -1048,6 +1048,134 @@ describe('assistant task workspace setup over the regular private chat route',{t
  const htmlBytes=Buffer.from('<h1>合成团队聊天</h1>\r\n<p>需要修改群聊列表。</p>\r\n')
  const html={filename:'team-chat-v3.html',mediaType:'text/html',contentBase64:htmlBytes.toString('base64')}
  const htmlSha256=createHash('sha256').update(htmlBytes).digest('hex')
+ const webpageRequest='我想在工作台做一个网页修改'
+ const moveRequest='弄到工作台里面去'
+ const webpageReview='帮我看一下这个，我需要改一下里面的内容，把群聊列表移到左侧。'
+
+ it.each([
+  ['在工作台改网页','webpage'],
+  ['我想在桌面工作台上修改这个网页','webpage'],
+  ['把这个网页放到工作台','handoff'],
+  ['请把刚才发的附件带到工作台里','handoff'],
+ ])('recognizes %s as an explicit workbench request', (text,kind)=>{
+  expect(assistantWorkspaceRequest(text)).toBe(kind)
+ })
+
+ it.each(['current review','1.0.17 review','1.0.17 unhandled first request'])('hands off the active HTML and its instructions from the %s',async mode=>{
+  const s=await setup(),{conversation:{id}}=await s.own(),deviceId=randomUUID(),modern='?originals=chat-v2'
+  const mdUpload=await s.call('agentFileMessage',md,{id})
+  expect(mdUpload.status,mdUpload.text).toBe(201)
+  expect(await s.tick(async()=>modelResult('读到了之前的 Markdown。'))).toBe(true)
+  await s.send(id,'之前的论文先放着。')
+  expect(await s.tick(async()=>modelResult('好。'))).toBe(true)
+  const upload=await s.call('agentFileMessage',html,{id})
+  expect(upload.status,upload.text).toBe(201)
+  const messageId=upload.value.data.message.id
+  expect(await s.tick(async()=>modelResult('读到了这份 HTML。'))).toBe(true)
+  const ownerReview=await s.send(id,webpageReview)
+  expect(await s.tick(async input=>{
+   const prompt=JSON.parse(input.prompt)
+   expect(prompt.fileRead.messageId).toBe(messageId)
+   expect(prompt).not.toHaveProperty('projectEntrySources')
+   return modelResult('我看到需要修改的是群聊列表。')
+  })).toBe(true)
+  expect(await s.turn(ownerReview.turn.id)).not.toHaveProperty('assistantReceipt')
+  expect(s.count('personal_work_tasks')).toBe(0)
+  if(mode!=='current review') s.db.prepare("UPDATE chat_turns SET request_json=json_remove(request_json,'$.workbenchReviewSource') WHERE id=?").run(ownerReview.turn.id)
+  const legacyFirst=mode==='1.0.17 unhandled first request'
+  if(legacyFirst){
+   const old=await s.send(id,'先说说工作台能做什么。')
+   expect(await s.tick(async()=>modelResult('你是在这台设备上改网页吗？'))).toBe(true)
+   s.db.prepare("UPDATE chat_messages SET document=json_set(document,'$.text',?) WHERE id=?").run(webpageRequest,old.message.id)
+  }
+  const attempts=s.count('chat_attempts'),handoff=async(text:string,key=randomUUID())=>{
+   const result=await s.call('agentChatMessage',{text,continuous:true},{id},0,'',key)
+   expect(result.status,result.text).toBe(201)
+   const {turn}=result.value.data
+   expect(turn).toMatchObject({status:'succeeded',assistantReceipt:{kind:'work_task',conversationId:id,status:'ready'}})
+   const reply=(await s.call('chatMessageDetails',null,{id,messageId:turn.outputMessageId})).value.data
+   expect(reply.message).toMatchObject({origin:'service',text:`工作台接手后会添加「${html.filename}」。`})
+   expect(reply.replyTo.messageId).toBe(result.value.data.message.id)
+   return turn
+  }
+  const key=randomUUID(),text=legacyFirst?moveRequest:webpageRequest,first=await handoff(text,key)
+  const taskId=first.assistantReceipt.taskId
+  expect((await handoff(moveRequest)).assistantReceipt.taskId).toBe(taskId)
+  expect((await handoff(text,key)).id).toBe(first.id)
+  expect(s.count('personal_work_tasks')).toBe(1)
+  expect(s.count('assistant_projects')).toBe(0)
+  expect(s.count('chat_attempts')).toBe(attempts)
+  expect(await s.tick(async()=>{throw Error('Workspace setup must not call a model')})).toBe(false)
+  const task=await s.call('personalWorkTask',null,{id:taskId})
+  expect(task.value.data).toMatchObject({title:`网页修改 · ${html.filename}`,
+   goal:[webpageReview,webpageRequest,...(legacyFirst?[moveRequest]:[])].join('\n\n'),status:'ready',result:null})
+  expect((await s.call('assistantWorkbenchChatSource',null,{id:taskId,messageId:mdUpload.value.data.message.id},0,modern)).status).toBe(404)
+  const jobs=(actor=0)=>s.call('assistantWorkbenchSetups',null,{},actor,`?deviceId=${deviceId}&originals=chat-v2`)
+  expect((await jobs(1)).value.data).toEqual([])
+  const pending=(await jobs()).value.data
+  expect(pending).toEqual([{taskId,requestId:expect.any(String)}])
+  const [{requestId}]=pending,update=(body:unknown)=>s.call('updateAssistantWorkbenchSetup',body,{id:taskId},0,modern)
+  const claim=(await update({action:'claim',requestId,deviceId})).value.data
+  expect(claim).toMatchObject({chatSource:{messageId,filename:html.filename,byteLength:htmlBytes.length,sha256:htmlSha256},workspaceReady:false})
+  const lease={requestId,deviceId,claimToken:claim.claimToken}
+  expect((await update({action:'ready',...lease})).status).toBe(200)
+  expect((await s.call('assistantWorkbenchChatSourceContent',lease,{id:taskId})).value).toEqual(htmlBytes)
+  expect((await update({action:'ready',...lease,sourceSha256:htmlSha256})).status).toBe(200)
+  expect((await jobs()).value.data).toEqual([])
+  const repeated=await s.send(id,moveRequest)
+  expect(repeated.turn.assistantReceipt.taskId).toBe(taskId)
+  expect((await s.call('chatMessageDetails',null,{id,messageId:repeated.turn.outputMessageId})).value.data.message.text)
+   .toBe(`「${html.filename}」已在这项任务的工作区。`)
+  expect(s.count('personal_work_tasks')).toBe(1)
+ })
+
+ it.each(['older original','withdrawn original','unretained original','ambiguous uploads','different subject'])('does not infer a workbench source from %s',async reason=>{
+  const s=await setup(),{conversation:{id}}=await s.own()
+  if(reason==='ambiguous uploads') expect((await s.call('agentFileMessage',md,{id})).status).toBe(201)
+  const upload=await s.call('agentFileMessage',html,{id})
+  expect(upload.status,upload.text).toBe(201)
+  const messageId=upload.value.data.message.id
+  expect(await s.tick(async()=>modelResult('读到了网页。'))).toBe(true)
+  if(reason!=='ambiguous uploads'){
+   const review=await s.send(id,webpageReview)
+   expect(await s.tick(async()=>modelResult('可以先处理群聊列表。'))).toBe(true)
+   expect((await s.turn(review.turn.id)).fileRead.messageId).toBe(messageId)
+  }
+  if(reason==='older original') s.db.prepare("UPDATE chat_messages SET document=json_set(document,'$.createdAt','2025-01-01T00:00:00.000Z') WHERE id=?").run(messageId)
+  if(reason==='withdrawn original') expect((await s.call('withdrawChatMessage',{expectedVersion:1},{id,messageId})).status).toBe(200)
+  if(reason==='unretained original') s.db.prepare('DELETE FROM assistant_chat_originals WHERE message_id=?').run(messageId)
+  if(reason==='different subject'){
+   await s.send(id,'另外聊聊明天的安排。')
+   expect(await s.tick(async()=>modelResult('明天有什么安排？'))).toBe(true)
+  }
+  const attempts=s.count('chat_attempts'),request=await s.send(id,webpageRequest)
+  expect(request.turn.status).toBe('succeeded')
+  expect(request.turn).not.toHaveProperty('assistantReceipt')
+  expect((await s.call('chatMessageDetails',null,{id,messageId:request.turn.outputMessageId})).value.data.message.text)
+   .toBe('请发送要修改的网页文件，或直接引用聊天里的原件。')
+  expect(s.count('personal_work_tasks')).toBe(0)
+  expect(s.count('chat_attempts')).toBe(attempts)
+  expect(await s.tick(async()=>{throw Error('Missing original must not call a model')})).toBe(false)
+ })
+
+ it.each([
+  `他说“${webpageRequest}”，是什么意思？`,
+  `只是引用：\n> ${moveRequest}`,
+  '别把这个网页放到工作台',
+  '要弄到工作台里面去，还是在这里聊？',
+ ])('keeps %s in the chat even with a current file',async text=>{
+  const s=await setup(),{conversation:{id}}=await s.own()
+  expect((await s.call('agentFileMessage',html,{id})).status).toBe(201)
+  expect(await s.tick(async()=>modelResult('读到了网页。'))).toBe(true)
+  const request=await s.send(id,text)
+  expect(await s.tick(async input=>{
+   expect(JSON.parse(input.prompt)).not.toHaveProperty('projectEntrySources')
+   return modelResult(JSON.stringify(project(text,request.message.id)))
+  })).toBe(true)
+  expect(await s.turn(request.turn.id)).not.toHaveProperty('assistantReceipt')
+  expect(s.count('personal_work_tasks')).toBe(0)
+  expect(s.count('assistant_projects')).toBe(0)
+ })
 
  it('creates a durable task without a model, queues the workstation, and makes the screenshot followups refer to one task',async()=>{
   const s=await setup(false),own=await s.own(),id=own.conversation.id
@@ -1263,13 +1391,12 @@ describe('assistant task workspace setup over the regular private chat route',{t
   expect((await claim(current)).value.data.source).toMatchObject({id:imported.value.data.id,sha256:imported.value.data.sha256})
  })
 
- it('uses the current HTML in conversational review without allowing a project receipt',async()=>{
+ it.each(['帮我看一下这个，我需要改一下里面的内容','帮我修改这份网页'])('uses the current HTML for chat-only review: %s',async text=>{
   const s=await setup(),{conversation:{id}}=await s.own()
   const upload=await s.call('agentFileMessage',html,{id})
   expect(upload.status,upload.text).toBe(201)
   const messageId=upload.value.data.message.id
   expect(await s.tick(async()=>modelResult('收到这份网页。'))).toBe(true)
-  const text='帮我看一下这个，我需要改一下里面的内容'
   const review=await s.send(id,text)
   expect(await s.tick(async input=>{
    const prompt=JSON.parse(input.prompt)

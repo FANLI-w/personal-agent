@@ -19,7 +19,10 @@ const bundled = await esbuild.build({ entryPoints: [path.join(client, 'electron/
   plugins: [{ name: 'isolated-window-authority', setup(build) { build.onLoad({filter:/teamLibraryManage\.ts$/},()=>({contents:'export const teamLibraryContext=e=>globalThis.teamLibraryFixture(e);',loader:'js'}));build.onLoad({ filter: /localFolderManage\.ts$/ }, () => ({ contents: 'export const authority=e=>({contents:e.sender});', loader: 'js' })); } }],
 });
 const runtimeCode = buildLocalDshRuntime(client).outputFiles[0].text;
-async function fixture(t, library, kind = "research", { scopedMemory = false, legacySetup = false, instruction } = {}) {
+async function fixture(t, library, kind = "research", {
+  scopedMemory = false, legacySetup = false, instruction,
+  title = instruction ? '文档修改' : 'Synthetic task', goal = instruction || 'Local work',
+} = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'acceptcat-material-bridge-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, 'work'));
@@ -95,7 +98,7 @@ async function fixture(t, library, kind = "research", { scopedMemory = false, le
     }
     if(knownChatSource&&url.split('?')[0].endsWith(`/workbench-setup/chat-original/${knownChatSource.messageId}`))return {data:knownChatSource};
     if(url.endsWith('/workbench-job/blocked')){blocked.push(body);job.status='blocked';return{data:job};}
-    if(url==='/api/v1/work/tasks/synthetic-task')return{data:{id:target.taskId,title:instruction?'文档修改':'Synthetic task',goal:instruction||'Local work',version:1,fileDeliverySupported,workbenchJob:job,allowedActions:canSubmit?['submit']:[],result:submissions.length?{sources:submissions.at(-1).sources||[]}:null,
+    if(url==='/api/v1/work/tasks/synthetic-task')return{data:{id:target.taskId,title,goal,version:1,fileDeliverySupported,workbenchJob:job,allowedActions:canSubmit?['submit']:[],result:submissions.length?{sources:submissions.at(-1).sources||[]}:null,
       ...(instruction&&{owner:{contactId:'synthetic-owner'},conversationId:'assistant-chat',sourceConversationId:'assistant-chat',sourceMessageId:'document-request'})}};
     if(url==='/api/v1/chat/conversations/assistant-chat/messages/document-request/details')return {data:{version:1,withdrawn:false,
       message:{id:'document-request',conversationId:'assistant-chat',origin:'human',senderContactId:'synthetic-owner',text:instruction,resources:[]}}};
@@ -162,6 +165,35 @@ test('document task continuation hands the exact private request and copied orig
   assert.deepEqual(await fs.readFile(path.join(reopened.binding.directory, copy.localName)), original);
   assert.equal(f.worker.createdSessions.length, 1);
   assert.equal(f.worker.prompts.length, 0);
+});
+
+test('webpage handoff opens one editable session with the original HTML and full owner instructions', async t => {
+  const instruction = '弄到工作台里面去';
+  const goal = `首页标题改为「研究进展」。\n\n我想在工作台做一个网页修改\n\n${instruction}`;
+  const filename = '组会网页.html';
+  const f = await fixture(t, undefined, 'personal', { instruction, title: `网页修改 · ${filename}`, goal });
+  const original = Buffer.from('<!doctype html>\r\n<h1>组会草稿</h1>\r\n');
+  const sha256 = createHash('sha256').update(original).digest('hex');
+  f.set({ hash: '#/chat', original });
+  f.worker.setup({ requestId: 'create-webpage-workspace', claimToken: 'setup-token', workspaceReady: false,
+    chatSource: { messageId: 'synthetic-html', filename, byteLength: original.length, sha256 } });
+  await f.worker.pass();
+  assert.equal(f.worker.createdSessions.length, 1);
+  const [sessionId] = f.worker.createdSessions;
+  f.set({ hash: '#/dsh?task=synthetic-task&taskKind=personal' });
+  await f.call('task-dsh-open');
+  const prepared = await f.call('task-dsh-attach-context');
+  assert.equal(prepared.assistantDocumentComposer, true);
+  const selected = f.selectedSessions.at(-1);
+  assert.equal(selected.sessionId, sessionId);
+  assert.equal(selected.composer.draft, goal);
+  assert.equal(selected.composer.files.length, 1);
+  const copy = selected.composer.files[0];
+  assert.equal(copy.filename, filename);
+  assert.equal(copy.localName, filename);
+  assert.deepEqual(await fs.readFile(path.join(prepared.binding.directory, copy.localName)), original);
+  assert.equal(f.worker.prompts.length, 0);
+  assert.equal(f.submissions.length, 0);
 });
 
 test('native background claim creates one task workspace, then adds the verified original to that same session',async t=>{
