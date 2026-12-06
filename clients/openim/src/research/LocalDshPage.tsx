@@ -543,7 +543,9 @@ export function LocalDshPage() {
         return;
       const names = await bridge.taskStageDelivery(target);
       if (visibleScope.current === scope && names.length)
-        navigate(workbenchTaskPath(target.taskId, target.kind) + "&delivery=1");
+        navigate(workbenchTaskPath(target.taskId, target.kind) + "&delivery=1", {
+          state: { stagedDelivery: { ...target, actorId: memberId, generation, names } },
+        });
     } catch (failure) {
       if (visibleScope.current === scope)
         setError(

@@ -68,11 +68,11 @@ test("rules are summarised instead of asking for more input", async () => {
 
 // Execute the actual work page against returned service snapshots. Transport and
 // the React host are controlled; no account data or desktop IPC is touched.
-async function workPageHost({ kind = "research", status = "completed", deliveries = [], result, localState, allowedActions = [], bridge, materialsOpen = false, cancellation } = {}) {
+async function workPageHost({ kind = "research", status = "completed", deliveries = [], result, localState, allowedActions = [], bridge, materialsOpen = false, cancellation, conversationId, sourceConversationId, onOpenConversation } = {}) {
   const ts = (await import("typescript")).default;
   const vm = await import("node:vm");
   const source = await read("../src/research/TaskWorkPage.tsx");
-  const task = { id: "synthetic_task", title: "Synthetic report", goal: "Compare the evidence", acceptanceCriteria: "Show source limitations", version: 3, status, allowedActions, ...(kind === "personal" ? { result } : {}) };
+  const task = { id: "synthetic_task", title: "Synthetic report", goal: "Compare the evidence", acceptanceCriteria: "Show source limitations", version: 3, status, allowedActions, ...(kind === "personal" ? { result, conversationId, sourceConversationId } : {}) };
   const jsx = (type, props) => typeof type === "function" ? type(props) : { type, props };
   let hook = 0;
   const state = [];
@@ -83,9 +83,10 @@ async function workPageHost({ kind = "research", status = "completed", deliverie
       return [state[index], (next) => { state[index] = typeof next === "function" ? next(state[index]) : next; }];
     }, useRef: value => ({ current: value }), useEffect() {} },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
-    "react-router-dom": { useNavigate: () => () => {}, Link: "Link" },
+    "react-router-dom": { useNavigate: () => () => {}, useLocation: () => ({ key: "work-page" }), Link: "Link" },
+    "./workspace-api": { useWorkspaceConversation: () => async (id, isCurrent, kind) => { if (isCurrent()) onOpenConversation?.(id, kind); } },
     antd: { Alert: "Alert", App: { useApp: () => ({ modal: { confirm: cancellation?.confirm } }) }, Button: "Button", Checkbox: "Checkbox", Input: { TextArea: "TextArea" }, Select: "Select" },
-    "./task-delivery-command": { deliveryFilename: name => name.split(/[\\/]/).at(-1), deliveryDisplaySummary: summary => summary.replace(/delivery-[a-f0-9]{64}[\\/]/g, "") },
+    "./task-delivery-command": { stagedDeliveryNames: () => undefined, deliveryFilename: name => name.split(/[\\/]/).at(-1), deliveryDisplaySummary: summary => summary.replace(/delivery-[a-f0-9]{64}[\\/]/g, "") },
     "./api": { researchApi: async (route, request) => {
       if (!cancellation?.write) throw Error("render must not write");
       await cancellation.write(route, request, task);
@@ -268,6 +269,23 @@ test("the document can scroll independently while the exact review action remain
   assert.equal(tree.props.children[1].type, "TaskResultReview");
 });
 
+test("a confirmed personal result returns to its exact source conversation", async () => {
+  const opened = [];
+  const options = {
+    kind: "personal", status: "awaiting_review", allowedActions: ["review"],
+    conversationId: "original_chat", sourceConversationId: "original_chat",
+    result: { messageId: "delivered", summary: "Completed update", accepted: false },
+    onOpenConversation: (...args) => opened.push(args),
+  };
+  const read = viewer => nodes(viewer).find(node => node.type === "Button" && node.props.children === "返回个人助理");
+  const action = read(await renderWorkPage(options));
+  assert.ok(action);
+  action.props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(opened, [["original_chat", "personal"]]);
+  assert.equal(read(await renderWorkPage({ ...options, sourceConversationId: "other_conversation" })), undefined);
+});
+
 async function statusHost(readStatus) {
   const ts = (await import("typescript")).default;
   const vm = await import("node:vm");
@@ -298,7 +316,9 @@ async function statusHost(readStatus) {
       },
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
-    "react-router-dom": { useNavigate: () => () => {}, Link: "Link" },
+    "react-router-dom": { useNavigate: () => () => {}, useLocation: () => ({ key: "status-page" }), Link: "Link" },
+    "./workspace-api": { useWorkspaceConversation: () => async () => {} },
+    "./task-delivery-command": { stagedDeliveryNames: () => undefined },
     antd: { Alert: "Alert", App: { useApp: () => ({ modal: {} }) }, Button: "Button", Checkbox: "Checkbox", Input: { TextArea: "TextArea" }, Select: "Select" },
     "./usePersonalOperation": { usePersonalOperation: () => ({ scope: "synthetic", capture: () => ({ isCurrent: () => true }) }) },
     "./useResearchRead": { useResearchRead: (_read, key) => ({ data: key.startsWith("work-page:") ? { task: { id: "synthetic_task", title: "Synthetic task", status: "completed", allowedActions: [] }, artifacts: [], deliverables: [] } : undefined, refresh: async () => {} }) },

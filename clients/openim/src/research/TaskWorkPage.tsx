@@ -3,7 +3,7 @@ import "./task-work-page.scss";
 import { CommentOutlined, PaperClipOutlined, ProfileOutlined, UserOutlined } from "@ant-design/icons";
 import { Alert, App, Button, Checkbox, Input, Select } from "antd";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import type {
   DshTaskState,
@@ -15,7 +15,8 @@ import { researchScopeLabels } from "./research-library-api";
 import SafeMessageMarkdown from "./SafeMessageMarkdown";
 import { taskEventRows } from "./task-dsh-events";
 import { TaskResultReview } from "./TaskResultReview";
-import { deliveryFilename, deliveryDisplaySummary } from "./task-delivery-command";
+import { deliveryFilename, deliveryDisplaySummary, stagedDeliveryNames } from "./task-delivery-command";
+import { useWorkspaceConversation } from "./workspace-api";
 import { TaskDeliveryPanel } from "./TaskDeliveryPanel";
 import { TaskDeliveryDownload } from "./TaskDeliveryDownload";
 import { taskStateLabels } from "./task-planning";
@@ -189,9 +190,12 @@ export function TaskWorkPage({
 }) {
   const bridge = window.electronAPI?.localDsh;
   const navigate = useNavigate();
+  const location = useLocation();
+  const openConversation = useWorkspaceConversation();
   const { modal } = App.useApp();
   const target = { taskId, kind },
     operation = usePersonalOperation(true, `task-work:${kind}:${taskId}`);
+  const initialDeliveryNames = stagedDeliveryNames(location.state, target, operation.actorId, operation.generation);
   const [section, setSection] = useState<Record<string, boolean>>({}),
     [state, setState] = useState<DshTaskState>(),
     [error, setError] = useState(""),
@@ -555,6 +559,15 @@ export function TaskWorkPage({
         setSection((value) => ({ ...value, plan: true, materials: false }));
       }
     }, true);
+  const sourceConversation = personalResult && task && "sourceConversationId" in task &&
+    task.sourceConversationId === task.conversationId ? task.sourceConversationId : undefined;
+  const returnToAssistant = sourceConversation && (
+    <Button disabled={busy} onClick={() => void command(async () => {
+      await openConversation(sourceConversation, operation.capture().isCurrent, "personal");
+    })}>
+      返回个人助理
+    </Button>
+  );
   const currentResult = reviewDelivery || (reviewMessageId ? personalResult : undefined);
   const returnedDelivery = serviceStatus === "changes_requested" &&
     latestDelivery?.review?.decision === "changes_requested" ? latestDelivery : undefined;
@@ -578,6 +591,7 @@ export function TaskWorkPage({
                   reviewDelivery ? `第 ${reviewDelivery.revision} 版` : "当前版本"].filter(Boolean).join(" · ")}</span>
                 {submittedAt && <time dateTime={submittedAt}>{taskDate(submittedAt)}</time>}
                 {cancelAction}
+                {returnToAssistant}
               </div>
             </header>
             {commandError}
@@ -637,6 +651,7 @@ export function TaskWorkPage({
                 <span>{[submittedBy, returnedDelivery ? `第 ${returnedDelivery.revision} 版` : "上一版"].filter(Boolean).join(" · ")}</span>
                 {date && <time dateTime={date}>{taskDate(date)}</time>}
                 {cancelAction}
+                {returnToAssistant}
               </div>
             </header>
             {commandError}
@@ -749,6 +764,7 @@ export function TaskWorkPage({
                   : "待核对结果"}
               </strong>
               {reviewMessageId && reviewShortcut}
+              {returnToAssistant}
             </div>
             <SafeMessageMarkdown
               text={deliveryDisplaySummary(personalResult.summary)}
@@ -825,8 +841,9 @@ export function TaskWorkPage({
           (submitted && !hasServerDelivery)) &&
           bridge?.taskStageDelivery && (
             <TaskDeliveryPanel
-              key={operation.scope}
+              key={`${operation.scope}:${location.key}`}
               target={target}
+              initialNames={initialDeliveryNames}
               title={task?.title || "当前任务"}
               outputs={outputs}
               currentStatus={serviceStatus}

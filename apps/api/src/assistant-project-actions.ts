@@ -7,6 +7,7 @@ import { requireActiveAgent } from './agent-lifecycle.js'
 import { isMessageRetracted, linkMessageReply } from './chat-message-actions.js'
 import { chatInputTokenBound } from './chat-model-input.js'
 import { personalWork } from './workspace.js'
+import { assistantWorkspaceResultNotice } from './assistant-workspace-setup.js'
 import { modelAgentProfile } from './agent-roles.js'
 import { researchConversationPolicy } from './conversation-policy.js'
 import { personalModelRuntime } from './personal-models.js'
@@ -188,12 +189,13 @@ export function sendProjectDecision(s:ChatService,project:ProjectActionContext,d
 }
 
 /** Host-only idempotency receipts bind the exact service message to its task. */
-export function projectMessageNotice(s:ChatService,conversationId:string,messageId:string){
+export function projectMessageNotice(s:ChatService,conversationId:string,messageId:string,includeWorkbench=false){
  const message=s.projectedMessage(messageId)
  if(message.conversationId!==conversationId)fail('NOT_FOUND')
  if(message.origin!=='service'||message.turnId)return null
  const row=s.db.prepare("SELECT i.resource_id,i.key,i.request_hash,p.work_task_id,p.conversation_id FROM idempotency_results i JOIN assistant_projects p ON p.id=i.resource_id AND p.owner_id=i.actor_id WHERE i.actor_id=? AND i.command='assistantProjectDecision' AND json_extract(i.response_json,'$.messageId')=?").get(s.c.actor.id,messageId)
- if(!row||row.conversation_id!==conversationId||row.request_hash!==hash(message.text??''))return null
+ if(!row)return includeWorkbench?assistantWorkspaceResultNotice(s,message):null
+ if(row.conversation_id!==conversationId||row.request_hash!==hash(message.text??''))return null
  personalWork(s,String(row.work_task_id))
  return {projectId:String(row.resource_id),taskId:String(row.work_task_id),kind:row.key==='ready'||/^ready:\d+$/.test(String(row.key))||String(row.key).startsWith('ready:workbench:')?'result' as const:row.key==='deadline'?'update' as const:'decision' as const}
 }

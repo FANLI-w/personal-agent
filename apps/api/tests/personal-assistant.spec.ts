@@ -40,12 +40,12 @@ export async function setup(models=true){
   mkdirSync(config.blobRoot);const db=openDatabase(config.databasePath,true);cleanup.push(()=>db.close());migrate(db)
   let app=createServer(config),url=await app.listen({host:'127.0.0.1',port:0});cleanup.push(()=>app.close())
   const clients:{cookie:string;csrf:string;id:string;username:string}[]=[]
-  const raw=async(path:string,body:unknown,method:string,actor:number,key:string)=>{
-    const response=await fetch(url+path,{method,headers:{origin:config.origin,'content-type':'application/json','idempotency-key':key,...(clients[actor]?{cookie:clients[actor].cookie,'x-csrf-token':clients[actor].csrf}:{})},...(method==='GET'?{}:{body:JSON.stringify(body)})})
+  const raw=async(path:string,body:unknown,method:string,actor:number,key:string,extraHeaders:Record<string,string>)=>{
+    const response=await fetch(url+path,{method,headers:{origin:config.origin,'content-type':'application/json','idempotency-key':key,...extraHeaders,...(clients[actor]?{cookie:clients[actor].cookie,'x-csrf-token':clients[actor].csrf}:{})},...(method==='GET'?{}:{body:JSON.stringify(body)})})
     if(response.headers.get('content-type')==='application/octet-stream')return {status:response.status,value:Buffer.from(await response.arrayBuffer()),text:'[binary response]',cookie:''}
     const text=await response.text();return {status:response.status,value:JSON.parse(text),text,cookie:response.headers.get('set-cookie')?.split(';')[0]??''}
   }
-  const call=async(name:RouteName,body:unknown=null,params:Record<string,string>={},actor=0,query='',key=randomUUID())=>{const route=routes[name];return raw(route.path.replace(/\{(\w+)\}/g,(_,k:string)=>params[k]!)+query,body,route.method,actor,key)}
+  const call=async(name:RouteName,body:unknown=null,params:Record<string,string>={},actor=0,query='',key=randomUUID(),extraHeaders:Record<string,string>={})=>{const route=routes[name];return raw(route.path.replace(/\{(\w+)\}/g,(_,k:string)=>params[k]!)+query,body,route.method,actor,key,extraHeaders)}
   for(const actor of [0,1]){
     const username=`creation_${actor}_${randomUUID().slice(0,8)}`,password='12345678'
     expect((await call('register',{username,password,displayName:`合成创建者${actor}`},{},actor)).status).toBe(201)
@@ -1127,6 +1127,95 @@ describe('assistant task workspace setup over the regular private chat route',{t
   expect((await s.call('chatMessageDetails',null,{id,messageId:repeated.turn.outputMessageId})).value.data.message.text)
    .toBe(`「${html.filename}」已在这项任务的工作区。`)
   expect(s.count('personal_work_tasks')).toBe(1)
+ })
+
+
+ it('returns the confirmed HTML delivery to the original personal assistant chat',async()=>{
+  const s=await setup(false),{conversation:{id},agent}=await s.own(),deviceId=randomUUID(),modern='?originals=chat-v2'
+  const upload=await s.call('agentFileMessage',html,{id})
+  expect(upload.status,upload.text).toBe(201)
+  const handoff=await s.send(id,webpageRequest)
+  const taskId=handoff.turn.assistantReceipt.taskId,task={id:taskId}
+  const [{requestId}]=(await s.call('assistantWorkbenchSetups',null,{},0,`?deviceId=${deviceId}&originals=chat-v2`)).value.data
+  const claim=(await s.call('updateAssistantWorkbenchSetup',{action:'claim',requestId,deviceId},task,0,modern)).value.data
+  const lease={requestId,deviceId,claimToken:claim.claimToken}
+  expect((await s.call('updateAssistantWorkbenchSetup',{action:'ready',...lease},task,0,modern)).status).toBe(200)
+  expect((await s.call('assistantWorkbenchChatSourceContent',lease,task)).value).toEqual(htmlBytes)
+  expect((await s.call('updateAssistantWorkbenchSetup',{action:'ready',...lease,sourceSha256:htmlSha256},task,0,modern)).status).toBe(200)
+  const current=(await s.call('personalWorkTask',null,task)).value.data
+  expect(current).toMatchObject({conversationId:id,sourceConversationId:id,sourceMessageId:handoff.message.id,result:null})
+  const foreign=(await s.own(1)).conversation.id
+  const staged=Buffer.from('<h1>合成新版</h1><p>群聊列表已移到左侧。</p>')
+  const uploadResult=async(taskId:string,label:string)=>{
+   const created=await s.call('createResearchCollection',{name:label,scope:'task_scoped',taskIds:[taskId]})
+   expect(created.status,created.text).toBe(201)
+   const collection=created.value.data
+   const file=await s.call('importResearchFile',{filename:'revised.html',mediaType:'application/octet-stream',
+    expectedCollectionVersion:collection.version,contentBase64:staged.toString('base64')},{id:collection.id})
+   expect(file.status,file.text).toBe(201)
+   expect(file.value.data.sha256).toBe(createHash('sha256').update(staged).digest('hex'))
+   return {kind:'note',locator:`research-library:${file.value.data.id}:v1:${file.value.data.sha256}`,label:'revised.html'}
+  }
+  const unrelated=(await s.call('createPersonalWorkTask',{goal:'合成独立任务',title:'另一项任务',contactIds:[]})).value.data
+  expect((await s.call('activatePersonalWorkTask',{expectedVersion:unrelated.version},{id:unrelated.id})).status).toBe(200)
+  const wrongSource=await uploadResult(unrelated.id,'其他任务的交付')
+  const source=await uploadResult(taskId,'网页任务的交付')
+  const turns=s.count('chat_turns'),messages=s.count('chat_messages')
+  const request={expectedVersion:current.version,text:'已调整群聊列表的位置。',sources:[source]},key=randomUUID()
+  const submit=(body:unknown,requestKey=randomUUID(),actor=0)=>s.call('submitPersonalWorkResult',body,task,actor,'',requestKey,{'x-acceptcat-task-files':'files-v1'})
+  expect((await submit({...request,sources:[wrongSource]})).status).toBe(403)
+  expect([403,404]).toContain((await submit(request,randomUUID(),1)).status)
+  expect(s.count('chat_messages')).toBe(messages)
+
+  const submitted=await submit(request,key)
+  expect(submitted.status,submitted.text).toBe(200)
+  const result=submitted.value.data, messageId=result.result.messageId
+  expect(result).toMatchObject({status:'awaiting_review',result:{summary:request.text,sources:[source],accepted:false}})
+  const deliveryFile={id:result.result.sources[0].locator.split(':')[1]}
+  const downloaded=await s.call('researchFileContent',null,deliveryFile,0,'?version=1')
+  expect(downloaded.status).toBe(200)
+  expect(downloaded.value).toEqual(staged)
+  expect((await s.call('researchFileContent',null,deliveryFile,1,'?version=1')).status).toBe(404)
+  const receipt=await s.call('chatMessageDetails',null,{id,messageId})
+  expect(receipt.value.data).toMatchObject({
+   message:{conversationId:id,senderContactId:agent.id,origin:'service',text:request.text,resources:[],turnId:null},
+   replyTo:{messageId:handoff.message.id,withdrawn:false},
+  })
+  const notice=(conversationId:string,receiptId=messageId,actor=0)=>s.call('chatProjectNotice',null,{id:conversationId,messageId:receiptId},actor,'?workbench=result-v1')
+  expect((await notice(id)).value.data).toEqual({taskId,kind:'workbench_result'})
+  expect((await notice(id,handoff.turn.outputMessageId)).value.data).toBeNull()
+  expect((await s.call('chatProjectNotice',null,{id,messageId})).value.data).toBeNull()
+  expect((await notice(foreign,messageId,1)).status).toBe(404)
+  expect([403,404]).toContain((await notice(id,messageId,1)).status)
+  expect((await submit(request,key)).value.data.result.messageId).toBe(messageId)
+  expect((await submit({...request,text:'不同内容'},key)).status).toBe(409)
+  expect(s.count('chat_messages')).toBe(messages+1)
+
+  const revised=await submit({...request,expectedVersion:result.version,text:'已核对第二版。'})
+  expect(revised.status,revised.text).toBe(200)
+  const latest=revised.value.data
+  expect(latest.result.messageId).not.toBe(messageId)
+  expect((await s.call('reviewPersonalWorkResult',{decision:'accept',expectedVersion:latest.version,messageId:latest.result.messageId},task)).status).toBe(200)
+  expect((await notice(id)).value.data).toEqual({taskId,kind:'workbench_result'})
+  expect((await notice(id,latest.result.messageId)).value.data).toEqual({taskId,kind:'workbench_result'})
+  expect(s.count('chat_turns')).toBe(turns)
+  expect(s.count('personal_memories')).toBe(0)
+ })
+
+ it.each(['request','original'])('rejects delivery after the %s is withdrawn',async withdrawn=>{
+  const s=await setup(false),{conversation:{id}}=await s.own()
+  const upload=await s.call('agentFileMessage',html,{id})
+  expect(upload.status,upload.text).toBe(201)
+  const handoff=await s.send(id,webpageRequest),task={id:handoff.turn.assistantReceipt.taskId}
+  const revokeId=withdrawn==='request'?handoff.message.id:upload.value.data.message.id
+  expect((await s.call('withdrawChatMessage',{expectedVersion:1},{id,messageId:revokeId})).status).toBe(200)
+  const current=(await s.call('personalWorkTask',null,task)).value.data
+  expect(current.allowedActions).not.toContain('submit')
+  const messages=s.count('chat_messages')
+  const rejected=await s.call('submitPersonalWorkResult',{expectedVersion:current.version,text:'已完成合成修改。'},task)
+  expect(rejected.status,rejected.text).toBe(403)
+  expect((await s.call('personalWorkTask',null,task)).value.data.result).toBeNull()
+  expect(s.count('chat_messages')).toBe(messages)
  })
 
  it.each(['older original','withdrawn original','unretained original','ambiguous uploads','different subject'])('does not infer a workbench source from %s',async reason=>{

@@ -70924,7 +70924,7 @@
     "/api/v1/chat/conversations/{id}/messages/{messageId}/project-notice": {
       "get": {
         "operationId": "chatProjectNotice",
-        "description": "Owner-only exact host project notice metadata; ordinary messages return null. Message text never grants project/task authority. Legacy message payloads remain unchanged.",
+        "description": "Owner-only exact host project notice metadata. workbench=result-v1 also returns direct workbench delivery receipts. Ordinary messages return null. Message text never grants project or task authority. Legacy message payloads remain unchanged.",
         "x-stage": "CHAT1",
         "x-implemented": true,
         "security": [
@@ -70950,6 +70950,15 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]{1,96}$"
             }
+          },
+          {
+            "name": "workbench",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "result-v1"
+            }
           }
         ],
         "responses": {
@@ -70964,31 +70973,53 @@
                     "data": {
                       "anyOf": [
                         {
-                          "type": "object",
-                          "properties": {
-                            "projectId": {
-                              "type": "string",
-                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "projectId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                },
+                                "taskId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                },
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "decision",
+                                    "result",
+                                    "update"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "projectId",
+                                "taskId",
+                                "kind"
+                              ],
+                              "additionalProperties": false
                             },
-                            "taskId": {
-                              "type": "string",
-                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
-                            },
-                            "kind": {
-                              "type": "string",
-                              "enum": [
-                                "decision",
-                                "result",
-                                "update"
-                              ]
+                            {
+                              "type": "object",
+                              "properties": {
+                                "taskId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                },
+                                "kind": {
+                                  "type": "string",
+                                  "const": "workbench_result"
+                                }
+                              },
+                              "required": [
+                                "taskId",
+                                "kind"
+                              ],
+                              "additionalProperties": false
                             }
-                          },
-                          "required": [
-                            "projectId",
-                            "taskId",
-                            "kind"
-                          ],
-                          "additionalProperties": false
+                          ]
                         },
                         {
                           "type": "null"

@@ -40,7 +40,7 @@ export function ChatProjectDelivery({
   const task = read.data?.data.id === taskId ? read.data.data : undefined;
   const result = task?.result?.messageId === messageId ? task.result : undefined;
   const canReview =
-    (kind === "result" || kind === "receipt") &&
+    (kind === "result" || kind === "receipt" || kind === "workbench_result") &&
     task &&
     !task.summaryOnly &&
     result &&
@@ -54,6 +54,7 @@ export function ChatProjectDelivery({
     ? text.replace(/^整理好了，你看一下。\r?\n\r?\n/, "")
     : text;
   const label = kind === "update" ? "任务进展"
+    : kind === "workbench_result" ? "工作台交付"
     : kind === "result" || (kind === "receipt" && result) ? "任务交付"
     : "任务安排";
 

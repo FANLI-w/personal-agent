@@ -24,12 +24,15 @@ export const workspaceApi = {
 /** Opening a workspace item still requires current canonical membership and a real SDK mapping. */
 export function useWorkspaceConversation() {
   const { toSpecifiedConversation } = useConversationToggle();
-  return async (conversationId: string, isCurrent: () => boolean) => {
+  return async (conversationId: string, isCurrent: () => boolean, kind?: "personal") => {
     if (!isCurrent()) return false;
     const authorized = await researchApi("chatConversation", {
       params: { id: conversationId },
     });
     if (!isCurrent()) return false;
+    if (kind === "personal" && (authorized.data.kind !== "personal" ||
+        authorized.data.ownerMemberId !== useResearchStore.getState().actor?.member.id))
+      throw new Error("当前账号无法打开这项任务的个人助理对话。");
     const mapping = await researchApi("imSyncConversation", {
       params: { id: conversationId },
       body: {},

@@ -1,5 +1,25 @@
+import type { TaskTarget } from "../../../../integrations/deepseek-harness/desktop/task-workspace";
+
 export const deliveryFilename = (name: string) => name.split(/[\\/]/).at(-1) || name;
 export const maxTaskDeliveryFiles = 5;
+
+export function stagedDeliveryNames(
+  state: unknown,
+  target: TaskTarget,
+  actorId: string | undefined,
+  generation: number,
+): string[] | undefined {
+  if (!actorId || !state || typeof state !== "object" || !("stagedDelivery" in state)) return;
+  const staged = state.stagedDelivery as Partial<TaskTarget & {
+    actorId: string; generation: number; names: string[];
+  }> | undefined;
+  if (staged?.taskId !== target.taskId || staged.kind !== target.kind ||
+      staged.actorId !== actorId || staged.generation !== generation) return;
+  const names = staged.names;
+  if (Array.isArray(names) && names.length <= maxTaskDeliveryFiles &&
+      names.every(name => typeof name === "string" && /^delivery-[a-f0-9]{64}[\\/][^\\/]+$/.test(name)))
+    return [...new Set(names)];
+}
 
 export function deliveryFileDetails(name: string, size?: number) {
   const parts = name.split(/[\\/]/);

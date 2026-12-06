@@ -342,6 +342,11 @@ test('delivery card uses its historical text and only offers review for the curr
  assert.equal(located[0].sequence,reply.sequence);
  assert.equal(all.find(node=>node.type==='NativeWorkbenchTaskButton').props.target.taskId,'work');
 
+ const workbench=nodes(ChatProjectDelivery({...props,kind:'workbench_result',text:'已完成工作台上的修改。'}));
+ assert.equal(workbench[0].props['aria-label'],'工作台交付');
+ assert.equal(workbench.find(node=>node.type==='SafeMessageMarkdown').props.text,'已完成工作台上的修改。');
+ assert.equal(workbench.find(node=>node.type==='Button').props.children,'查看并验收');
+
  const update=nodes(ChatProjectDelivery({...props,kind:'update',text:'项目已到约定时间。仍有一项待交付。'}));
  assert.equal(shouldPoll(),false);
  assert.equal(update[0].props['aria-label'],'任务进展');

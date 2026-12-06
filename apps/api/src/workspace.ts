@@ -11,7 +11,7 @@ import {ResearchLibraryService} from './research-library.js'
 import {abortChatCall} from './continuous-chat.js'
 import {requestAssistantProjectRevision} from './assistant-projects.js'
 import {assistantWorkbenchJob,assistantWorkbenchJobs,blockAssistantWorkbenchJob,recordAssistantWorkbenchResult,recordManualWorkbenchResult} from './assistant-workbench.js'
-import {assistantWorkspaceChatSource,assistantWorkspaceSetupLabel,pendingAssistantWorkspaceSetups,updateAssistantWorkspaceSetup,type AssistantWorkspaceSetup} from './assistant-workspace-setup.js'
+import {assistantWorkspaceChatSource,assistantWorkspaceSetupLabel,canDeliverAssistantWorkspace,pendingAssistantWorkspaceSetups,recordAssistantWorkspaceResult,updateAssistantWorkspaceSetup,type AssistantWorkspaceSetup} from './assistant-workspace-setup.js'
 
 export type StoredWork={title:string;goal:string;contactIds:string[];agentContactId:string|null;sourceConversationId:string|null;sourceMessageId:string|null;messageId:string|null;turnId:string|null;resultMessageId:string|null;acceptedMessageId:string|null;resultSources?:{messageId:string;sources:NonNullable<PersonalWorkTask['result']>['sources']};resultReview?:{messageId:string;comment:string;decision?:'accept'|'request_changes'};workspaceSetup?:AssistantWorkspaceSetup}
 type ResultSources=NonNullable<PersonalWorkTask['result']>['sources']
@@ -119,7 +119,7 @@ export function personalWork(s:ChatService,id:string):PersonalWorkTask{
  if(row.status==='active'){
   if(viewer==='invited')actions.push('accept','decline')
   if(full){
-   if(!workbenchJob||['pending_device','blocked'].includes(workbenchJob.status)&&workbenchJob.failure!=='authority_changed')actions.push('submit')
+   if(doc.workspaceSetup?canDeliverAssistantWorkspace(s,row):!workbenchJob||['pending_device','blocked'].includes(workbenchJob.status)&&workbenchJob.failure!=='authority_changed')actions.push('submit')
    if(status!=='running'&&!project&&!doc.workspaceSetup)actions.push('run')
    if(viewer==='owner'){
     if(row.conversation_id&&isSocialGroup(s,String(row.conversation_id)))actions.push('invite')
@@ -267,6 +267,7 @@ export function workspaceHandle(s:ChatService,name:string,req:ChatRequest):unkno
   if(body.workbenchRequestId!==undefined&&(!owner||!job))fail('FORBIDDEN')
   checkResultSources(s,id,sources,job?.format)
   const messageId=typeof body.workbenchRequestId==='string'?recordAssistantWorkbenchResult(s,id,body.workbenchRequestId)
+   :doc.workspaceSetup?recordAssistantWorkspaceResult(s,row,String(body.text))
    :s.message(group.id,{senderContactId:s.human().id,origin:'human',text:String(body.text),mentions:[],resources:[],actionIds:[],turnId:null}).id
   if(job&&body.workbenchRequestId===undefined)recordManualWorkbenchResult(s,id,messageId)
   doc.resultMessageId=messageId;doc.resultSources={messageId,sources};doc.acceptedMessageId=null;save(s,row,doc)
