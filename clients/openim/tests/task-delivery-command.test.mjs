@@ -6,7 +6,7 @@ import vm from "node:vm";
 const require = createRequire(import.meta.url);
 const esbuild = createRequire(require.resolve("vite"))("esbuild");
 const result = await esbuild.build({ entryPoints: [fileURLToPath(new URL("../src/research/task-delivery-command.ts", import.meta.url))], bundle: true, write: false, format: "esm", platform: "node" });
-const { prepareTaskDelivery, deliveryReceiptLabel, deliveryDisplaySummary } = await import("data:text/javascript;base64," + Buffer.from(result.outputFiles[0].text).toString("base64"));
+const { prepareTaskDelivery, deliveryReceiptLabel, deliveryDisplaySummary, stagedDeliveryNames } = await import("data:text/javascript;base64," + Buffer.from(result.outputFiles[0].text).toString("base64"));
 const files = ["delivery-a/报告.pdf", "delivery-b/实验图.png"];
 test("submission matching never silently drops an explicitly missing file", () => {
   assert.deepEqual(prepareTaskDelivery("把报告.pdf和不存在.pdf提交到这项任务", "组会", files, []).names, []);
@@ -124,6 +124,27 @@ test("personal tasks can explicitly confirm a selected file", async () => {
   button(host.render(), "确认提交").props.onClick();
   await settle();
   assert.deepEqual(calls, [["report.pdf"]]);
+});
+
+
+test("staged files follow only their task and account into an explicit confirmation", async () => {
+  const target = { kind: "personal", taskId: "staged_task" };
+  const name = `delivery-${"a".repeat(64)}\\revised.html`;
+  const state = { stagedDelivery: { ...target, actorId: "owner", generation: 1, names: [name] } };
+  const names = stagedDeliveryNames(state, target, "owner", 1);
+  assert.deepEqual(names, [name]);
+  assert.equal(stagedDeliveryNames(state, { ...target, taskId: "other" }, "owner", 1), undefined);
+  assert.equal(stagedDeliveryNames(state, { ...target, kind: "research" }, "owner", 1), undefined);
+  assert.equal(stagedDeliveryNames(state, target, "other", 1), undefined);
+  assert.equal(stagedDeliveryNames(state, target, "owner", 2), undefined);
+  assert.equal(stagedDeliveryNames({ stagedDelivery: { ...state.stagedDelivery, names: ["outside.html"] } }, target, "owner", 1), undefined);
+  const calls = [];
+  const host = panelHost({ target, initialNames: names, submit: async selection => calls.push(plain(selection)) });
+  assert.deepEqual(calls, []);
+  button(host.render(), "确认提交").props.onClick();
+  await settle();
+  assert.deepEqual(calls, [[name]]);
+  assert.equal(button(host.render(), "确认提交"), undefined);
 });
 
 test("research file staging requires an explicit confirmation and retains selection on failure", async () => {

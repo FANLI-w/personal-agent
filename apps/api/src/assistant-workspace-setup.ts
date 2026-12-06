@@ -69,6 +69,44 @@ function chatOriginalGrant(s: ChatService, setup: AssistantWorkspaceSetup, group
   return original?.metadata.sha256 === selected.sha256 ? original : undefined
 }
 
+function deliveryTask(s: ChatService, row: Row) {
+  const task = currentTask(s, row)
+  const { doc, setup, group } = task
+  if (doc.sourceConversationId !== group.id || (setup.original && !originalGrant(s, doc, group)) ||
+      (setup.chatOriginal && !chatOriginalGrant(s, setup, group))) fail('FORBIDDEN')
+  return task
+}
+
+export function canDeliverAssistantWorkspace(s: ChatService, row: Row) {
+  try {
+    deliveryTask(s, row)
+    return true
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error
+    return false
+  }
+}
+
+export function recordAssistantWorkspaceResult(s: ChatService, row: Row, summary: string) {
+  const { doc, group, agent } = deliveryTask(s, row)
+  const message = s.message(group.id, { senderContactId: agent.id, origin: 'service', text: summary,
+    mentions: [], resources: [], actionIds: [], turnId: null })
+  linkMessageReply(s, message.id, doc.sourceMessageId!)
+  return message.id
+}
+
+export function assistantWorkspaceResultNotice(s: ChatService, message: ChatMessage) {
+  // Every submitted revision has its own durable idempotency receipt. A more
+  // recent submission may replace the task's current result but not its history.
+  const task = s.db.prepare(`SELECT w.id FROM idempotency_results i JOIN personal_work_tasks w
+    ON w.id=i.resource_id AND w.owner_id=i.actor_id WHERE i.actor_id=? AND i.command='submitPersonalWorkResult'
+    AND w.conversation_id=? AND json_extract(w.document,'$.sourceConversationId')=?
+    AND json_type(w.document,'$.workspaceSetup')='object' AND json_extract(w.document,'$.agentContactId')=?
+    AND json_extract(i.response_json,'$.data.result.messageId')=?`).get(s.c.actor.id, message.conversationId,
+      message.conversationId, message.senderContactId, message.id)
+  return task ? { taskId: String(task.id), kind: 'workbench_result' as const } : null
+}
+
 function isHtmlOriginal(original?: ChatOriginal) {
   return original !== undefined && /\.html?$/i.test(original.filename)
 }

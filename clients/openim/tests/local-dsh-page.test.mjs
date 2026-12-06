@@ -157,7 +157,7 @@ function host({
     },
     taskStageDelivery: async (target) => {
       calls.push(["stage", target]);
-      return ["delivery-savedhash/edited-result.pptx"];
+      return [`delivery-${"a".repeat(64)}/edited-result.pptx`];
     },
     taskReveal: async (...args) => calls.push(["reveal", ...args]),
     ...(withDocuments ? { taskReadDocument: async () => ({}) } : {}),
@@ -505,6 +505,10 @@ test("saved plugin results use explicit native file selection before returning t
     page.calls.find((call) => call[0] === "navigate")[1],
     "/workbench?task=task_1&taskKind=research&delivery=1",
   );
+  assert.deepEqual(JSON.parse(JSON.stringify(page.calls.find((call) => call[0] === "navigate")[2])), {
+    state: { stagedDelivery: { taskId: "task_1", kind: "research", actorId: "member_1", generation: 1,
+      names: [`delivery-${"a".repeat(64)}/edited-result.pptx`] } },
+  });
   assert.match(text(page.tree), /保存并下载「工作副本」/);
 });
 

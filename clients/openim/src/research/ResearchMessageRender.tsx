@@ -4,7 +4,7 @@ import { ChatSourceQuote } from "./ChatSourceQuote";
 import {GroupNoticeCard} from './GroupNoticeCard';
 import { AssistantStickerExtension, assistantStickerFallback, OpenImResearchPointer, type AssistantStickerId } from "@research-agent-platform/contracts";
 import { IMessageItemProps } from "@/pages/chat/queryChat/MessageItem";
-import { researchApi, supportsTranscriptSync } from "./api";
+import { ResearchApiError, researchApi, supportsTranscriptSync } from "./api";
 import { useResearchRead } from "./useResearchRead";
 import { ResearchActionCard } from "./ResearchActionCard";
 import { LegacyTaskInviteCard, ResearchTaskCard } from "./ResearchTaskCard";
@@ -43,9 +43,16 @@ import { watchTranscriptMessage } from './chat-transcript-sync';
 import { locateMessage, researchPointer, timelineScope } from "./chat-timeline";
 import ChatSticker, { getChatSticker, getPersonalStickerId } from "./ChatSticker";
 
-const readProjectNotice=createProjectNoticeReader(async(conversationId,messageId)=>
-  (await researchApi('chatProjectNotice',{params:{id:conversationId,messageId}})).data,
-);
+const readProjectNotice=createProjectNoticeReader(async(conversationId,messageId)=>{
+  const params={id:conversationId,messageId};
+  try {
+    return (await researchApi('chatProjectNotice',{params,query:{workbench:'result-v1'}})).data;
+  } catch (error) {
+    // Earlier servers reject the opt-in query but still have project notices.
+    if (!(error instanceof ResearchApiError) || error.status!==400 || error.code!=='VALIDATION_ERROR') throw error;
+    return (await researchApi('chatProjectNotice',{params})).data;
+  }
+});
 
 export default function ResearchMessageRender({
   message,

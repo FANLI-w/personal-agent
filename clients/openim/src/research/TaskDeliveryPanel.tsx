@@ -29,6 +29,7 @@ export function TaskDeliveryPanel({
   currentStatus = "",
   canSubmit = true,
   filesSupported = true,
+  initialNames = [],
 }: {
   target: TaskTarget;
   title: string;
@@ -43,14 +44,15 @@ export function TaskDeliveryPanel({
   currentStatus?: string;
   canSubmit?: boolean;
   filesSupported?: boolean;
+  initialNames?: string[];
 }) {
   const filesAllowed = filesSupported && taskDeliveryMode(target.kind) === "files";
   const [over, setOver] = useState(false),
     [assistant, setAssistant] = useState(false);
   const [resultText, setResultText] = useState("");
   const [text, setText] = useState(""),
-    [selection, setSelection] = useState<string[]>([]);
-  const [attached, setAttached] = useState<string[]>([]);
+    [selection, setSelection] = useState<string[]>(initialNames);
+  const [attached, setAttached] = useState<string[]>(initialNames);
   const [alternatives, setAlternatives] = useState<string[][]>([]);
   const [question, setQuestion] = useState(""),
     [error, setError] = useState("");
