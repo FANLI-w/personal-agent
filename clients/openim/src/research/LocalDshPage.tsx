@@ -5,9 +5,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ExportOutlined } from "@ant-design/icons";
 import { TaskRevisionWorkbench, type WorkbenchRevision } from "./TaskRevisionWorkbench";
 import { taskStatusFailure, taskStatusRouteMatches } from "./task-status-read";
-import { taskEventRows } from "./task-dsh-events";
 import {
-  nativeWorkbenchTaskPath,
   workbenchTaskPath,
   workbenchTaskTarget,
 } from "./workbench-links";
@@ -20,8 +18,6 @@ import {
   readWorkbenchServiceOrigin,
 } from "./native-workbench-handoff";
 import {
-  readRecentWorkbench,
-  recentWorkbenchKey,
   workbenchOutputs,
   readWorkbenchInstruction,
   workbenchInstructionKey,
@@ -154,10 +150,6 @@ export function LocalDshPage() {
     materialId = materialIds.join(",");
   const materialRevision = params.get("teamRevision"),
     nonce = params.get("handoff");
-  const recentKey =
-    memberId && labId && serviceOrigin
-      ? recentWorkbenchKey(serviceOrigin, memberId, labId)
-      : undefined;
   const instructionKey =
     memberId && labId && serviceOrigin && target
       ? workbenchInstructionKey({ memberId, labId, serviceOrigin, generation }, target)
@@ -192,51 +184,6 @@ export function LocalDshPage() {
       cancelled = true;
     };
   }, [accountScope, attempt]);
-
-  // The sidebar restores a pointer only after the server confirms current access.
-  useEffect(() => {
-    if (task.id || !recentKey || !bridge) return;
-    const recent = readRecentWorkbench(localStorage, recentKey);
-    if (!recent) return;
-    const controller = new AbortController();
-    void (async () => {
-      try {
-        const response =
-          recent.kind === "research"
-            ? await researchApi("task", {
-                params: { id: recent.taskId },
-                signal: controller.signal,
-              })
-            : await researchApi("personalWorkTask", {
-                params: { id: recent.taskId },
-                signal: controller.signal,
-              });
-        const value = "task" in response.data ? response.data.task : response.data;
-        if ((await readWorkbenchServiceOrigin()) !== serviceOrigin)
-          throw Error("科研服务已切换。");
-        if (
-          !controller.signal.aborted &&
-          visibleScope.current === routeScope &&
-          value.id === recent.taskId
-        )
-          navigate(nativeWorkbenchTaskPath(recent.taskId, recent.kind), {
-            replace: true,
-          });
-      } catch (failure) {
-        if (controller.signal.aborted || visibleScope.current !== routeScope) return;
-        const status = (failure as { status?: number }).status;
-        if ([401, 403, 404].includes(status || 0)) {
-          try {
-            localStorage.removeItem(recentKey);
-          } catch {
-            /* optional pointer */
-          }
-        }
-        setError("最近任务暂时无法恢复，请从任务与交付重新打开。");
-      }
-    })();
-    return () => controller.abort();
-  }, [bridge, recentKey, task.id, routeScope, navigate]);
 
   // Opening a task connects its context and exact saved session; it never starts a model run.
   useEffect(() => {
@@ -287,14 +234,13 @@ export function LocalDshPage() {
       resumedRunning = false,
       automaticEdit = false;
     const refresh = async () => {
-      if (polling || initializing || !current()) return;
+      if (automaticEdit || polling || initializing || !current()) return;
       polling = true;
       try {
         if (!(await verifyService())) return;
         const next = await bridge.taskStatus(target);
         if (current()) {
           setWorkspace(next);
-          if (automaticEdit) setConnectedScope(next ? routeScope : "");
           if (resumedRunning && next && next.phase !== "running") {
             resumedRunning = false;
             setAttempt((value) => value + 1);
@@ -322,12 +268,18 @@ export function LocalDshPage() {
     void (async () => {
       try {
         const details = await readTaskBrief(target, controller.signal);
-        if (!current()) return;
-        setCanStage(details.canSubmit);
-        setBrief({ ...details, scope: routeScope });
         if (!(await verifyService())) return;
         automaticEdit = Boolean(details.automaticEdit);
-        if (automaticEdit || bridge.taskReadDocument && !details.canWork) {
+        if (automaticEdit) {
+          const existing = await bridge.taskOpen(target, false);
+          if (!(await verifyService())) return;
+          if (!existing) throw Error("这台电脑还没有这次执行的会话。");
+          navigate("/dsh", { replace: true });
+          return;
+        }
+        setCanStage(details.canSubmit);
+        setBrief({ ...details, scope: routeScope });
+        if (bridge.taskReadDocument && !details.canWork) {
           const existing = await bridge.taskStatus(target);
           if (!(await verifyService())) return;
           setWorkspace(existing);
@@ -344,12 +296,6 @@ export function LocalDshPage() {
           setConnectedScope(routeScope);
           if (materialId || nonce)
             setError("助手正在执行本轮工作；新增背景与资料会在本轮结束后接入。");
-          if (recentKey)
-            try {
-              localStorage.setItem(recentKey, JSON.stringify(target));
-            } catch {
-              /* optional pointer */
-            }
           return;
         }
         if (materialId && materialRevision) {
@@ -392,12 +338,6 @@ export function LocalDshPage() {
             next.delete(key);
           navigate("/dsh?" + next.toString(), { replace: true });
         }
-        if (recentKey)
-          try {
-            localStorage.setItem(recentKey, JSON.stringify(target));
-          } catch {
-            /* optional pointer */
-          }
       } catch (failure) {
         if (current()) {
           const reason = taskStatusFailure(failure, "任务背景暂未接上，请重试。");
@@ -457,9 +397,8 @@ export function LocalDshPage() {
   const fileWorkspace = connected ?? (filesFallbackScope === routeScope && brief ? workspace : undefined);
   const viewScope = `${accountScope}:${serviceOrigin}:${target?.kind}:${target?.taskId}`;
   const selectedView = view?.scope === viewScope ? view.mode : undefined;
-  const executionView = Boolean(brief?.automaticEdit && (selectedView !== "files" || !fileWorkspace));
   const fileView = !!bridge?.taskReadDocument && !!fileWorkspace && !!target &&
-    !executionView && (selectedView === "files" || !!connected && (!brief?.canWork || selectedView !== "assistant" &&
+    (selectedView === "files" || !!connected && (!brief?.canWork || selectedView !== "assistant" &&
       params.get("mode") !== "assistant" && assistantDocumentScope !== routeScope &&
       !instruction && !brief.revision && connected.phase !== "running" && connected.files.length > 0));
   useEffect(() => {
@@ -507,7 +446,7 @@ export function LocalDshPage() {
       window.removeEventListener("resize", resize);
       void bridge.show(null).catch(() => {});
     };
-  }, [bridge, state?.pageReady, connectedScope, routeScope, target?.taskId, fileView, executionView]);
+  }, [bridge, state?.pageReady, connectedScope, routeScope, target?.taskId, fileView]);
 
   const reconnect = async () => {
     if (!bridge) return;
@@ -676,41 +615,14 @@ export function LocalDshPage() {
     .join(" · ");
   return (
     <section className="local-dsh-page" aria-label="工作台">
-      {executionView && target && brief ? (
-        <section className="local-dsh-execution" aria-label="执行记录">
-          <header className="local-dsh-header">
-            <h1 className="deepchat-brand">{brief.title}</h1>
-            <nav aria-label="任务详情入口">
-              {fileWorkspace && bridge?.taskReadDocument && (
-                <Button onClick={() => setView({ scope: viewScope, mode: "files" })}>任务文件</Button>
-              )}
-              <Link to={workbenchTaskPath(target.taskId, target.kind)}>查看任务</Link>
-            </nav>
-          </header>
-          <div className="local-dsh-execution-records">
-            <h2>执行记录</h2>
-            {error && <Alert type="warning" showIcon message={error} />}
-            {!connected && <p role="status">{busy ? "正在读取执行记录…" : "这台电脑还没有该任务的执行记录。"}</p>}
-            {connected?.phase === "running" && <p role="status">正在执行，记录会持续更新。</p>}
-            {connected && taskEventRows(connected.events).map(row => (
-              <article key={row.seq}>
-                <strong>{row.role === "user" ? "任务指令" : row.role === "assistant" ? "工作助手" : "工具"}</strong>
-                <p>{row.text}</p>
-                {row.detail && <details><summary>查看工具详情</summary><pre>{row.detail}</pre></details>}
-              </article>
-            ))}
-            {connected && !connected.events.length && connected.phase !== "running" && <p>这项任务还没有执行记录。</p>}
-          </div>
-        </section>
-      ) : fileView && bridge && target && fileWorkspace && brief ? (
+      {fileView && bridge && target && fileWorkspace && brief ? (
         <TaskRevisionWorkbench key={viewScope} bridge={bridge} target={target} title={brief.title}
           revision={revision} workspace={fileWorkspace} version={brief.version} status={brief.status}
           canSubmit={brief.canSubmit} filesSupported={brief.filesSupported}
           verified={verifyWorkspace} refresh={() => refreshWorkspace()} onResult={() => refreshWorkspace(true)}
           onTasks={() => setTasksOpen(true)}
           onTaskDetail={() => navigate(workbenchTaskPath(target.taskId, target.kind))}
-          assistantLabel={brief.automaticEdit ? "查看执行记录" : undefined}
-          onAssistant={brief.automaticEdit || brief.canWork ? () => {
+          onAssistant={brief.canWork ? () => {
             setView({ scope: viewScope, mode: "assistant" });
             if (!connected) setAttempt((value) => value + 1);
           } : undefined} />

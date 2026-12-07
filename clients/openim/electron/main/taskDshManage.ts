@@ -549,7 +549,11 @@ export function registerTaskDshBridge(
     const a = await authorized(event, target);
     if (a.task.workbenchJob?.format === 'html') {
       const state = await a.store.status(target);
-      if (state) await selectSession(state.binding.sessionId);
+      if (!state) return;
+      await a.c.account.valid();
+      if (!taskPageMatches(event, target, ["/workbench", "/dsh"]))
+        throw Error("任务工作页已切换，请从对应任务重新打开会话。");
+      await selectSession(state.binding.sessionId);
       return state;
     }
     await authorized(event, target, true);

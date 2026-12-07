@@ -111,12 +111,15 @@ function host({
   returned = false,
   assistantDocument = false,
   readOnly = false,
+  automaticEdit = false,
+  existingSession = true,
 } = {}) {
   let index = 0,
     tree;
   const hooks = [],
     pendingEffects = [],
     calls = [],
+    reads = [],
     storage = new Map();
   const actor = { member: { id: "member_1", labId: "lab_1" } };
   const store = { actor, generation: 1 };
@@ -137,7 +140,7 @@ function host({
     taskOpen: async (target, pick) => {
       calls.push(["open", target, pick]);
       if (openWait) await openWait;
-      return nextSnapshot();
+      if (existingSession) return nextSnapshot();
     },
     taskImportTeamLibrary: async (target, selected) => {
       calls.push(["import", target, selected]);
@@ -218,15 +221,16 @@ function host({
         valid: !!values.get("task"),
       }),
       workbenchTaskPath: (taskId, kind) => `/workbench?task=${taskId}&taskKind=${kind}`,
-      nativeWorkbenchTaskPath: (taskId, kind) => `/dsh?task=${taskId}&taskKind=${kind}`,
     },
     "./api": {
       researchApi: async (operation) => {
+        reads.push(operation);
         const task = {
             id: "task_1",
             title: "Synthetic task",
             goal: "Test evidence",
             allowedActions: readOnly ? ["review"] : ["submit"],
+            ...(automaticEdit ? { workbenchJob: { format: "html" } } : {}),
             ...(returned ? { status: "changes_requested" } : {}),
         };
         return { data: operation === "personalWorkTask" ? task : {
@@ -276,6 +280,7 @@ function host({
     require: (name) => dependencies[name],
     URLSearchParams,
     AbortController,
+    Error,
     localStorage,
     sessionStorage: localStorage,
     window: {
@@ -306,6 +311,7 @@ function host({
     render,
     settle,
     calls,
+    reads,
     store,
     storage,
     values,
@@ -442,21 +448,7 @@ test("an account switch fences a delayed task-open result before any context tra
   assert.doesNotMatch(text(page.tree), /已接上/);
 });
 
-test("recent pointers are isolated by service, account and lab, and output candidates exclude inputs", () => {
-  const key = helper.recentWorkbenchKey("https://one.test", "member_1", "lab_1");
-  for (const args of [
-    ["https://two.test", "member_1", "lab_1"],
-    ["https://one.test", "member_2", "lab_1"],
-    ["https://one.test", "member_1", "lab_2"],
-  ])
-    assert.notEqual(key, helper.recentWorkbenchKey(...args));
-  assert.equal(
-    helper.readRecentWorkbench(
-      { getItem: () => '{"taskId":"../wrong","kind":"research"}' },
-      key,
-    ),
-    undefined,
-  );
+test("workbench output candidates exclude inputs", () => {
   assert.deepEqual(
     Array.from(helper.workbenchOutputs(snapshot()), (item) => item.name),
     ["report.md"],
@@ -530,22 +522,37 @@ test("a service change with identical actor IDs cannot attach the previous servi
   assert.doesNotMatch(text(page.tree), /已接上/);
 });
 
-test("sidebar restores only the service-specific recent task after verifying current server access", async () => {
+test("sidebar opens the native workbench even with a recent task saved by an older client", async () => {
   const page = host({ params: "" });
   page.storage.set(
-    helper.recentWorkbenchKey("https://business.test", "member_1", "lab_1"),
+    'acceptcat-workbench-recent:v1:["https://business.test","member_1","lab_1"]',
     JSON.stringify({ taskId: "task_1", kind: "research" }),
-  );
-  page.storage.set(
-    helper.recentWorkbenchKey("https://synthetic.test", "member_1", "lab_1"),
-    JSON.stringify({ taskId: "wrong_renderer_task", kind: "research" }),
   );
   page.render();
   await page.settle();
-  assert.equal(
-    page.calls.find((call) => call[0] === "navigate")[1],
-    "/dsh?task=task_1&taskKind=research",
-  );
+  assert.deepEqual(page.calls, []);
+  assert.deepEqual(page.reads, []);
+  assert.ok(find(page.tree, node => node.props.className === "local-dsh-seat").length);
+});
+
+test("an existing automatic edit link selects the session through the native bridge", async () => {
+  const page = host({ params: "task=task_1&mode=assistant", automaticEdit: true, withDocuments: true, readOnly: true });
+  page.render();
+  await page.settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(page.calls)), [
+    ["open", { taskId: "task_1", kind: "personal" }, false],
+    ["navigate", "/dsh", { replace: true }],
+  ]);
+  assert.equal(find(page.tree, node => node.type === "TaskRevisionWorkbench").length, 0);
+  assert.doesNotMatch(text(page.tree), /执行记录|查看工具详情/);
+});
+
+test("an automatic edit link with no saved session shows that it is unavailable", async () => {
+  const page = host({ params: "task=task_1", automaticEdit: true, readOnly: true, existingSession: false });
+  page.render();
+  await page.settle();
+  assert.deepEqual(page.calls.map(([action]) => action), ["open"]);
+  assert.ok(find(page.tree, node => node.type === "Alert" && /还没有这次执行的会话/.test(node.props.message)).length);
 });
 
 test("running reentry retains the exact session with its previous receipt and attaches new background after completion", async () => {
