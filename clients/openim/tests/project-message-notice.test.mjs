@@ -315,10 +315,11 @@ test('delivery card uses its historical text and only offers review for the curr
  const task={id:'work',title:'Synthetic report',status:'awaiting_review',summaryOnly:false,allowedActions:['review'],result:{messageId:'delivery',summary:'newer content'}};
  let shouldPoll;
  const imports={
-  'react/jsx-runtime':{jsx,jsxs:jsx},antd:{Button:'Button'},'@ant-design/icons':{RollbackOutlined:'RollbackOutlined'},
+  'react/jsx-runtime':{jsx,jsxs:jsx,Fragment:'Fragment'},antd:{Button:'Button'},'@ant-design/icons':{RollbackOutlined:'RollbackOutlined'},
   'react-router-dom':{useNavigate:()=>path=>navigations.push(path)},'./api':{},
   './NativeWorkbenchTaskButton':{NativeWorkbenchTaskButton:'NativeWorkbenchTaskButton'},
   './SafeMessageMarkdown':{__esModule:true,default:'SafeMessageMarkdown'},
+  './TaskDeliveryDownload':{TaskDeliveryDownload:'TaskDeliveryDownload'},
   './useResearchRead':{useResearchRead:(_reader,_identity,_enabled,options)=>{
    shouldPoll=options.poll;
    return {data:{data:task}};
@@ -342,10 +343,33 @@ test('delivery card uses its historical text and only offers review for the curr
  assert.equal(located[0].sequence,reply.sequence);
  assert.equal(all.find(node=>node.type==='NativeWorkbenchTaskButton').props.target.taskId,'work');
 
- const workbench=nodes(ChatProjectDelivery({...props,kind:'workbench_result',text:'已完成工作台上的修改。'}));
+ const originalSource={kind:'note',locator:`research-library:original:v1:${'a'.repeat(64)}`,label:'原版提交.html'};
+ const nextSource={kind:'note',locator:`research-library:next:v2:${'b'.repeat(64)}`,label:'另一版.html'};
+ task.result.sources=[nextSource];
+ const summary='网页主标题已改成「阶段成果」，其余内容保持原样。';
+ const receiptProps={...props,kind:'workbench_result',text:'内部日志或模型原文不应出现在卡片',
+  receipt:{sources:[originalSource],filesUnavailable:false,summary}};
+ const workbench=nodes(ChatProjectDelivery(receiptProps));
  assert.equal(workbench[0].props['aria-label'],'工作台交付');
- assert.equal(workbench.find(node=>node.type==='SafeMessageMarkdown').props.text,'已完成工作台上的修改。');
+ assert.equal(workbench.find(node=>node.props.className==='chat-project-delivery-summary').props.children,summary);
+ assert.equal(workbench.some(node=>node.type==='SafeMessageMarkdown'),false);
+ assert.equal(workbench.find(node=>node.type==='TaskDeliveryDownload').props.locator,originalSource.locator);
+ assert.equal(workbench.find(node=>node.type==='TaskDeliveryDownload').props.appearance,'receipt');
  assert.equal(workbench.find(node=>node.type==='Button').props.children,'查看并验收');
+ assert.equal(workbench.find(node=>node.type==='NativeWorkbenchTaskButton').props.label,'查看执行过程');
+ const older=nodes(ChatProjectDelivery({...receiptProps,messageId:'older'}));
+ assert.equal(older.find(node=>node.type==='TaskDeliveryDownload').props.locator,originalSource.locator);
+ assert.equal(older.find(node=>node.type==='Button').props.children,'查看任务');
+ const withdrawn=nodes(ChatProjectDelivery({...receiptProps,receipt:{sources:[],filesUnavailable:true}}));
+ assert.equal(withdrawn.some(node=>node.type==='TaskDeliveryDownload'),false);
+ assert.equal(withdrawn.find(node=>node.props.role==='status').props.children,'这次提交中有文件暂不可读取。');
+ const legacy=nodes(ChatProjectDelivery({...receiptProps,receipt:undefined}));
+ assert.equal(legacy.find(node=>node.type==='TaskDeliveryDownload').props.locator,nextSource.locator);
+ const failed=nodes(ChatProjectDelivery({...props,kind:'workbench_failure',messageId:'failed',text:'这次修改中断了，还没有交付文件。'}));
+ assert.equal(failed[0].props['aria-label'],'修改未完成');
+ assert.equal(failed.find(node=>node.props.className==='chat-project-delivery-summary').props.children,'这次修改中断了，还没有交付文件。');
+ assert.equal(failed.some(node=>node.type==='TaskDeliveryDownload'),false);
+ assert.equal(failed.find(node=>node.type==='Button').props.children,'查看任务');
 
  const update=nodes(ChatProjectDelivery({...props,kind:'update',text:'项目已到约定时间。仍有一项待交付。'}));
  assert.equal(shouldPoll(),false);
@@ -384,6 +408,14 @@ test('delivery card uses its historical text and only offers review for the curr
  assert.equal(shouldPoll({data:task}),true);
  task.workbenchJob.status='running';
  assert.equal(shouldPoll({data:task}),true);
+ task.workbenchJob.format='html';
+ const automatic=nodes(ChatProjectDelivery({...props,kind:'receipt',messageId:'dispatch',text:'改好后在这里发给你。'}));
+ assert.equal(automatic.find(node=>node.props.className==='chat-project-delivery-summary').props.children,'改好后在这里发给你。');
+ assert.equal(automatic.some(node=>node.props.role==='status'),false);
+ task.workbenchJob.status='pending_device';
+ const waiting=nodes(ChatProjectDelivery({...props,kind:'receipt',messageId:'dispatch'}));
+ assert.equal(waiting.find(node=>node.props.role==='status').props.children,'桌面端在线后会开始处理。');
+ delete task.workbenchJob.format;
  task.workbenchJob.status='awaiting_review';
  assert.equal(shouldPoll({data:task}),false);
 });

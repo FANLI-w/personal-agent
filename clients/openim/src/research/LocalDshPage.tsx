@@ -5,6 +5,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ExportOutlined } from "@ant-design/icons";
 import { TaskRevisionWorkbench, type WorkbenchRevision } from "./TaskRevisionWorkbench";
 import { taskStatusFailure, taskStatusRouteMatches } from "./task-status-read";
+import { taskEventRows } from "./task-dsh-events";
 import {
   nativeWorkbenchTaskPath,
   workbenchTaskPath,
@@ -46,6 +47,7 @@ type TaskBrief = {
   title: string;
   goal: string;
   canWork: boolean;
+  automaticEdit?: boolean;
   canSubmit: boolean;
   filesSupported: boolean;
   version: number;
@@ -63,6 +65,7 @@ async function readTaskBrief(target: TaskTarget, signal?: AbortSignal): Promise<
       title: task.title,
       goal: task.goal || "",
       canWork: task.allowedActions.some((action) => action === "run" || action === "submit"),
+      automaticEdit: task.workbenchJob?.format === "html",
       canSubmit: task.allowedActions.includes("submit"),
       filesSupported: task.fileDeliverySupported,
       version: task.version,
@@ -281,7 +284,8 @@ export function LocalDshPage() {
       polling = false,
       initializing = true,
       taskOpened = false,
-      resumedRunning = false;
+      resumedRunning = false,
+      automaticEdit = false;
     const refresh = async () => {
       if (polling || initializing || !current()) return;
       polling = true;
@@ -290,6 +294,7 @@ export function LocalDshPage() {
         const next = await bridge.taskStatus(target);
         if (current()) {
           setWorkspace(next);
+          if (automaticEdit) setConnectedScope(next ? routeScope : "");
           if (resumedRunning && next && next.phase !== "running") {
             resumedRunning = false;
             setAttempt((value) => value + 1);
@@ -321,7 +326,8 @@ export function LocalDshPage() {
         setCanStage(details.canSubmit);
         setBrief({ ...details, scope: routeScope });
         if (!(await verifyService())) return;
-        if (bridge.taskReadDocument && !details.canWork) {
+        automaticEdit = Boolean(details.automaticEdit);
+        if (automaticEdit || bridge.taskReadDocument && !details.canWork) {
           const existing = await bridge.taskStatus(target);
           if (!(await verifyService())) return;
           setWorkspace(existing);
@@ -451,8 +457,9 @@ export function LocalDshPage() {
   const fileWorkspace = connected ?? (filesFallbackScope === routeScope && brief ? workspace : undefined);
   const viewScope = `${accountScope}:${serviceOrigin}:${target?.kind}:${target?.taskId}`;
   const selectedView = view?.scope === viewScope ? view.mode : undefined;
+  const executionView = Boolean(brief?.automaticEdit && (selectedView !== "files" || !fileWorkspace));
   const fileView = !!bridge?.taskReadDocument && !!fileWorkspace && !!target &&
-    (selectedView === "files" || !!connected && (!brief?.canWork || selectedView !== "assistant" &&
+    !executionView && (selectedView === "files" || !!connected && (!brief?.canWork || selectedView !== "assistant" &&
       params.get("mode") !== "assistant" && assistantDocumentScope !== routeScope &&
       !instruction && !brief.revision && connected.phase !== "running" && connected.files.length > 0));
   useEffect(() => {
@@ -500,7 +507,7 @@ export function LocalDshPage() {
       window.removeEventListener("resize", resize);
       void bridge.show(null).catch(() => {});
     };
-  }, [bridge, state?.pageReady, connectedScope, routeScope, target?.taskId, fileView]);
+  }, [bridge, state?.pageReady, connectedScope, routeScope, target?.taskId, fileView, executionView]);
 
   const reconnect = async () => {
     if (!bridge) return;
@@ -669,14 +676,41 @@ export function LocalDshPage() {
     .join(" · ");
   return (
     <section className="local-dsh-page" aria-label="工作台">
-      {fileView && bridge && target && fileWorkspace && brief ? (
+      {executionView && target && brief ? (
+        <section className="local-dsh-execution" aria-label="执行记录">
+          <header className="local-dsh-header">
+            <h1 className="deepchat-brand">{brief.title}</h1>
+            <nav aria-label="任务详情入口">
+              {fileWorkspace && bridge?.taskReadDocument && (
+                <Button onClick={() => setView({ scope: viewScope, mode: "files" })}>任务文件</Button>
+              )}
+              <Link to={workbenchTaskPath(target.taskId, target.kind)}>查看任务</Link>
+            </nav>
+          </header>
+          <div className="local-dsh-execution-records">
+            <h2>执行记录</h2>
+            {error && <Alert type="warning" showIcon message={error} />}
+            {!connected && <p role="status">{busy ? "正在读取执行记录…" : "这台电脑还没有该任务的执行记录。"}</p>}
+            {connected?.phase === "running" && <p role="status">正在执行，记录会持续更新。</p>}
+            {connected && taskEventRows(connected.events).map(row => (
+              <article key={row.seq}>
+                <strong>{row.role === "user" ? "任务指令" : row.role === "assistant" ? "工作助手" : "工具"}</strong>
+                <p>{row.text}</p>
+                {row.detail && <details><summary>查看工具详情</summary><pre>{row.detail}</pre></details>}
+              </article>
+            ))}
+            {connected && !connected.events.length && connected.phase !== "running" && <p>这项任务还没有执行记录。</p>}
+          </div>
+        </section>
+      ) : fileView && bridge && target && fileWorkspace && brief ? (
         <TaskRevisionWorkbench key={viewScope} bridge={bridge} target={target} title={brief.title}
           revision={revision} workspace={fileWorkspace} version={brief.version} status={brief.status}
           canSubmit={brief.canSubmit} filesSupported={brief.filesSupported}
           verified={verifyWorkspace} refresh={() => refreshWorkspace()} onResult={() => refreshWorkspace(true)}
           onTasks={() => setTasksOpen(true)}
           onTaskDetail={() => navigate(workbenchTaskPath(target.taskId, target.kind))}
-          onAssistant={brief.canWork ? () => {
+          assistantLabel={brief.automaticEdit ? "查看执行记录" : undefined}
+          onAssistant={brief.automaticEdit || brief.canWork ? () => {
             setView({ scope: viewScope, mode: "assistant" });
             if (!connected) setAttempt((value) => value + 1);
           } : undefined} />

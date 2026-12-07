@@ -18,12 +18,13 @@ export function TaskDeliveryDownload({
   target: TaskTarget;
   locator: string;
   label: string;
-  appearance?: "file" | "link" | "attachment";
+  appearance?: "file" | "link" | "attachment" | "receipt";
 }) {
   const match =
     /^research-library:([A-Za-z0-9_-]+):v([1-9][0-9]*):([a-f0-9]{64})$/.exec(locator);
   const [busy, setBusy] = useState(false),
-    [failure, setFailure] = useState("");
+    [failure, setFailure] = useState(""),
+    [downloadRequested, setDownloadRequested] = useState(false);
   const operation = usePersonalOperation(true, locator);
   const location = useLocation(),
     navigate = useNavigate();
@@ -48,10 +49,12 @@ export function TaskDeliveryDownload({
   const download = async () => {
     if (busy) return;
     const { isCurrent } = operation.capture();
+    if (!isCurrent()) return;
     setBusy(true);
     setFailure("");
+    setDownloadRequested(false);
     try {
-      if (native) {
+      if (native && appearance !== "receipt") {
         if (!nativeAllowed) {
           navigate(workbenchTaskPath(target.taskId, target.kind));
           return;
@@ -60,14 +63,29 @@ export function TaskDeliveryDownload({
         return;
       }
       const result = await researchApi("researchFile", { params: { id: match[1] } });
+      if (!isCurrent()) return;
       const version = result.data.versions.find(
         (item) => item.version === Number(match[2]) && item.sha256 === match[3],
       );
       if (!version) throw Error("这份交付版本暂不可读取，请联系提交人。");
-      if (version.byteLength > 10 * 1048576)
+      if (version.byteLength > 10 * 1048576) {
+        if (appearance === "receipt" && native) {
+          // The native task action can save only a file from the current result.
+          const current = await researchApi("personalWorkTask", { params: { id: target.taskId } });
+          if (!isCurrent()) return;
+          if (current.data.result?.sources.some((source) => source.locator === locator)) {
+            navigate(workbenchTaskPath(target.taskId, target.kind));
+            return;
+          }
+          throw Error(`这份历史交付较大，请在资料页选择 v${version.version} 下载。`);
+        }
         throw Error("请在桌面客户端中下载这份大文件。");
+      }
       const bytes = await readResearchFileBytes(match[1], version);
-      if (isCurrent()) saveTaskArtifact(bytes, version.filename);
+      if (isCurrent()) {
+        saveTaskArtifact(bytes, version.filename);
+        if (appearance === "receipt") setDownloadRequested(true);
+      }
     } catch (error) {
       if (isCurrent())
         setFailure(error instanceof Error ? error.message : "下载未完成，请重试。");
@@ -75,6 +93,18 @@ export function TaskDeliveryDownload({
       if (isCurrent()) setBusy(false);
     }
   };
+  if (appearance === "receipt") {
+    return (
+      <div className="chat-project-delivery-file">
+        <Button type="primary" icon={<DownloadOutlined aria-hidden />} title={label}
+          loading={busy} onClick={() => void download()}>
+          {`下载 ${label}`}
+        </Button>
+        {downloadRequested && <p className="chat-project-delivery-error" role="status">已发起下载，请查看下载目录或保存窗口。</p>}
+        {failure && <p className="chat-project-delivery-error" role="alert">{failure}</p>}
+      </div>
+    );
+  }
   if (appearance === "attachment") {
     const version = metadata.data?.data.versions.find(
       (version) => version.version === Number(match[2]) && version.sha256 === match[3],

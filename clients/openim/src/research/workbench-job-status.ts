@@ -5,6 +5,8 @@ export function workbenchJobLabel(job: WorkbenchJob): string {
     switch (job.failure) {
       case "missing_input":
         return "等你补充这次要用的资料";
+      case "unsupported_input":
+        return "网页超过自动修改的大小限制";
       case "missing_output":
         return "这次没有生成要求的文件";
       case "invalid_output":

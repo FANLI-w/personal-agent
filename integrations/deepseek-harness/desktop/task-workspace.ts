@@ -219,7 +219,7 @@ export class DshTaskWorkspace {
       if (this.queues.get(key) === next) this.queues.delete(key);
     }
   }
-  async open(context: TaskContext, selectedDirectory?: string, assistantManaged = false) {
+  async open(context: TaskContext, selectedDirectory?: string, assistantManaged: boolean | 'html' = false) {
     return this.exclusive(context, async () => {
       let b = await this.load(context);
       if (!b) {
@@ -229,8 +229,8 @@ export class DshTaskWorkspace {
         b = {
           kind: context.kind,
           taskId: context.taskId,
-          sessionId: (assistantManaged ? "acceptcat-job-" : "acceptcat-") + randomUUID(),
-          ...(assistantManaged ? { assistantManaged } : {}),
+          sessionId: (assistantManaged === 'html' ? 'acceptcat-job-html-' : assistantManaged ? 'acceptcat-job-' : 'acceptcat-') + randomUUID(),
+          ...(assistantManaged ? { assistantManaged: true } : {}),
           sessionTitle: `${context.title.slice(
             0,
             150
@@ -276,7 +276,7 @@ export class DshTaskWorkspace {
     if(b.pending || state?.phase==='running')throw Error('请先结束本轮并核对未确认请求，再切换会话。');
     if((b.sessionHistory?.length||0)>=50)throw Error('本任务已保留 50 个历史会话，请归档任务后继续。');
     b.sessionHistory=[...(b.sessionHistory||[]),{sessionId:b.sessionId,title:b.sessionTitle||context.title,at:new Date().toISOString()}];
-    b.sessionId=(b.assistantManaged?'acceptcat-job-':'acceptcat-')+randomUUID();
+    b.sessionId=(b.sessionId.startsWith('acceptcat-job-html-')?'acceptcat-job-html-':b.assistantManaged?'acceptcat-job-':'acceptcat-')+randomUUID();
     b.sessionTitle=`${context.title.slice(0,120)} · ${context.taskId.slice(0,8)} · ${b.sessionHistory.length+1}`;
     delete b.lastRequestId;
     delete b.assistantComposerDraft;

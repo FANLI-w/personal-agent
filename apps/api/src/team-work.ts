@@ -6,6 +6,7 @@ import { isMessageRetracted, linkMessageReply } from './chat-message-actions.js'
 import { hash } from './auth.js'
 import { fail } from './errors.js'
 import { authorizeAssistantWorkbenchExecution } from './assistant-workbench.js'
+import { authorizeAutomaticEditExecution, notifyAutomaticEditFailure } from './assistant-automatic-edit.js'
 
 type Command = keyof typeof teamWorkRoutes
 type TeamRow = {id:string;conversation_id:string;source_message_id:string;task_id:string;agent_id:string;owner_id:string;document:string}
@@ -55,7 +56,8 @@ function authorizeTask(s:ChatService,kind:string,id:string,write=false) {
     else s.c.taskRow(id)
   }else{
     const task=personalWork(s,id)
-    if(task.summaryOnly||write&&!task.allowedActions.some(a=>a==='run'||a==='submit')&&task.workbenchJob?.status!=='running')fail('FORBIDDEN')
+    if(task.summaryOnly||write&&!task.allowedActions.some(a=>a==='run'||a==='submit')&&task.workbenchJob?.status!=='running'&&
+      !(task.workbenchJob?.format==='html'&&task.workbenchJob.status==='pending_device'))fail('FORBIDDEN')
   }
   if(team){teamAuthority(s,team);if(write&&team.owner_id!==s.c.actor.id)fail('FORBIDDEN')}
   return team
@@ -110,12 +112,16 @@ export function runTeamWork(s:ChatService,name:Command,input:RequestFor<Command>
     if(!active(value.phase)){if(value.phase!==b.phase)fail('INVALID_STATE');return {data:value}}
     if(b.phase==='running'){
       authorizeTask(s,kind,id,true)
-      if(kind==='personal')authorizeAssistantWorkbenchExecution(s,id,b.requestId)
+      if(kind==='personal'){
+        authorizeAssistantWorkbenchExecution(s,id,b.requestId)
+        authorizeAutomaticEditExecution(s,id,b.requestId,b.deviceId)
+      }
       if(s.clock()>Date.parse(value.deadlineAt))fail('INVALID_STATE')
     }
     value.phase=b.phase;value.heartbeatAt=now
     s.db.prepare('UPDATE work_executions SET phase=?,document=? WHERE id=?').run(value.phase,JSON.stringify(value),value.id)
     if(kind==='personal'&&(b.phase==='failed'||b.phase==='stopped'))s.db.prepare("UPDATE assistant_projects SET next_at=? WHERE work_task_id=? AND owner_id=? AND json_extract(document,'$.workbenchRun.requestId')=? AND status IN ('active','blocked')").run(now,id,actor,b.requestId)
+    if(kind==='personal'&&(b.phase==='failed'||b.phase==='stopped'))notifyAutomaticEditFailure(s,id,b.requestId)
     const team=s.db.prepare('SELECT * FROM team_work WHERE task_id=?').get(id) as TeamRow|undefined
     if(team){try{s.conversation(team.conversation_id,false);teamItem(s,team)}catch{/* No status publication into a revoked group. */}}
     return {data:value}
@@ -124,7 +130,10 @@ export function runTeamWork(s:ChatService,name:Command,input:RequestFor<Command>
   const latest=lastExecution(s,kind,id)
   if(name==='workExecution')return {data:{execution:latest,team:team?teamItem(s,team):null}}
   const b=req.body as RequestFor<'claimWorkExecution'>['body']
-  if(kind==='personal')authorizeAssistantWorkbenchExecution(s,id,b.requestId)
+  if(kind==='personal'){
+    authorizeAssistantWorkbenchExecution(s,id,b.requestId)
+    authorizeAutomaticEditExecution(s,id,b.requestId,b.deviceId)
+  }
   const same=s.db.prepare('SELECT document FROM work_executions WHERE kind=? AND task_id=? AND request_id=?').get(kind,id,b.requestId)
   if(same){const value=WorkExecution.parse(decode(same.document));if(value.actorId!==actor||value.deviceId!==b.deviceId)fail('FORBIDDEN');return {data:value}}
   if(latest&&active(latest.phase))fail('ALREADY_CLAIMED')

@@ -18,11 +18,13 @@ export function NativeWorkbenchTaskButton({
   source,
   primary = false,
   revision = false,
+  label,
 }: {
   target: WorkbenchTarget;
   source?: WorkbenchMessageSource;
   primary?: boolean;
   revision?: boolean;
+  label?: string;
 }) {
   const navigate = useNavigate();
   const operation = usePersonalOperation(
@@ -88,7 +90,7 @@ export function NativeWorkbenchTaskButton({
           }
         }}
       >
-        {revision ? <>在 DSH 中改稿 <ExportOutlined aria-hidden /></> : "在工作台继续"}
+        {revision ? <>在 DSH 中改稿 <ExportOutlined aria-hidden /></> : label ?? "在工作台继续"}
       </Button>
       {error && (
         <span role="alert" className="text-xs text-amber-800">

@@ -226,19 +226,33 @@ test('the native task plugin denies arbitrary tools in managed jobs and only exp
     on: (name, callback) => events.set(name, callback),
   };
   const fetch = async (url, request) => {
-    requests.push({ url, body: JSON.parse(request.body) });
-    return { ok: true, json: async () => url.endsWith('task-context') ? { workbenchFormat: 'docx' } : {} };
+    const body = JSON.parse(request.body);
+    requests.push({ url, body });
+    return { ok: true, json: async () => url.endsWith('task-context')
+      ? { workbenchFormat: body.sessionId.startsWith('acceptcat-job-html-') ? 'html' : 'docx' } : {} };
   };
   const code = nativeTaskContextPlugin.replace(/export (const|function)/g, '$1');
   vm.runInNewContext(code + "\napply(ctx,{baseURL:'http://test'});", { ctx, fetch, process, AbortSignal, setTimeout, clearTimeout });
-  const agent = { session: { id: 'acceptcat-job-fixture' }, ctx: { tools: { restrict: mask => masks.push(mask) } } };
+  const scopedTools = { restrict: mask => masks.push(mask), presentAs: mode => assert.equal(mode, 'native') };
+  const agent = { session: { id: 'acceptcat-job-fixture' }, ctx: { tools: scopedTools } };
+  const html = { session: { id: 'acceptcat-job-html-fixture' }, ctx: { tools: scopedTools } };
   try {
     assert.ok(guard({ agent, name: 'acceptcat_workbench_write' }));
-    await events.get('agent/pre-step')({ agent }, async () => {});
+    await events.get('agent/created')({ agent });
+    await events.get('agent/created')({ agent: html });
     assert.deepEqual(Array.from(masks[0].allow), ['acceptcat_workbench_sources', 'acceptcat_workbench_write']);
-    for (const name of ['bash', 'pwsh', 'read', 'write', 'fetch', 'run_code', 'research_artifact_read', 'spawn_agent'])
+    assert.deepEqual(Array.from(masks[1].allow), ['acceptcat_workbench_sources', 'acceptcat_workbench_edit']);
+    const assembly = { tools: ['acceptcat_workbench_edit', 'acceptcat_workbench_sources', 'subagent', 'acceptcat_workbench_write'].map(name => ({ name })) };
+    const assembled = await events.get('system-prompt/assemble')(assembly, { scope: html }, async () => assembly);
+    assert.deepEqual(Array.from(assembled.tools, tool => tool.name), ['acceptcat_workbench_edit', 'acceptcat_workbench_sources']);
+    assert.equal(await events.get('system-prompt/assemble')(assembly, { scope: { session: { id: 'manual-session' } } }, async () => assembly), assembly);
+    await events.get('agent/pre-step')({ agent }, async () => {});
+    await events.get('agent/pre-step')({ agent: html }, async () => {});
+    for (const name of ['bash', 'pwsh', 'read', 'write', 'fetch', 'run_code', 'research_artifact_read', 'spawn_agent', 'subagent'])
       assert.ok(guard({ agent, name }));
     assert.equal(guard({ agent, name: 'acceptcat_workbench_write' }), undefined);
+    assert.equal(guard({ agent: html, name: 'acceptcat_workbench_edit' }), undefined);
+    assert.ok(guard({ agent: html, name: 'acceptcat_workbench_write' }));
     assert.ok(guard({ agent: { session: { id: 'manual-session' } }, name: 'acceptcat_workbench_write' }));
     const signal = new AbortController().signal;
     await registered.get('acceptcat_workbench_write').execute({ title: 'Synthetic' }, { agent, signal });

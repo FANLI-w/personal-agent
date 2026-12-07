@@ -125,6 +125,7 @@ export function TaskRevisionWorkbench({
   onTasks,
   onTaskDetail,
   onAssistant,
+  assistantLabel = "打开工作助手",
   onResult,
 }: {
   bridge: LocalDshBridge;
@@ -141,6 +142,7 @@ export function TaskRevisionWorkbench({
   onTasks: () => void;
   onTaskDetail: () => void;
   onAssistant?: () => void;
+  assistantLabel?: string;
   onResult: () => Promise<void>;
 }) {
   const files = workspace.files;
@@ -467,7 +469,7 @@ export function TaskRevisionWorkbench({
               disabled={leaveDisabled}
               onClick={() => saveAndLeave(onAssistant)}
             >
-              打开工作助手
+              {assistantLabel}
             </Button>
           )}
           <Button type="text" disabled={busy} onClick={onTaskDetail}>

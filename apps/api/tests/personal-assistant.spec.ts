@@ -1051,6 +1051,106 @@ describe('assistant task workspace setup over the regular private chat route',{t
  const webpageRequest='我想在工作台做一个网页修改'
  const moveRequest='弄到工作台里面去'
  const webpageReview='帮我看一下这个，我需要改一下里面的内容，把群聊列表移到左侧。'
+ const automaticEditHeaders={'x-acceptcat-workbench-edit':'html-v1'}
+ const autoEdit=(s:Awaited<ReturnType<typeof setup>>,id:string,body:{text:string;replyToMessageId?:string})=>
+  s.call('agentChatMessage',body,{id},0,'',randomUUID(),automaticEditHeaders)
+
+ it.each([
+  '把这个网页的标题改成“阶段成果”，其他地方别动。',
+  '这是刚才的网页，麻烦把标题换成「阶段成果」，别动其他内容。',
+  '标题改成“阶段成果”就行，别的不用动。',
+ ])('keeps the complete same-message private edit: %s',async text=>{
+  const s=await setup(),{conversation:{id}}=await s.own(),key=randomUUID()
+  const send=()=>s.call('agentFileMessage',{...html,text},{id},0,'',key,automaticEditHeaders)
+  const sent=await send()
+  expect(sent.status,sent.text).toBe(201)
+  const {message,turn}=sent.value.data,taskId=turn.assistantReceipt.taskId
+  expect(turn.status).toBe('succeeded')
+  expect(turn).not.toHaveProperty('fileRead')
+  expect((await s.call('chatMessageDetails',null,{id,messageId:turn.outputMessageId})).value.data.message.text)
+   .toBe('我来改这份网页，改好后把修订稿发在这里。')
+  expect((await s.call('personalWorkTask',null,{id:taskId})).value.data).toMatchObject({goal:text,sourceMessageId:message.id})
+  const stored=JSON.parse(String(s.db.prepare('SELECT document FROM personal_work_tasks WHERE id=?').get(taskId)!.document))
+  expect(stored.workspaceSetup).toMatchObject({chatOriginal:{messageId:message.id,sha256:htmlSha256,html:true},automaticEdit:{authorityMessageIds:[message.id]}})
+  expect((await send()).value.data.turn.id).toBe(turn.id)
+  expect(s.count('personal_work_tasks')).toBe(1)
+  expect(s.count('chat_attempts')).toBe(0)
+ })
+
+ it.each(['named selection','quoted attachment','unadorned upload'])('uses %s to resume the pending edit exactly once',async mode=>{
+  const s=await setup(false),{conversation:{id}}=await s.own()
+  const first=(await s.call('agentFileMessage',html,{id})).value.data.message.id
+  const anotherHtml={...html,filename:'另一版.html'}
+  await s.call('agentFileMessage',anotherHtml,{id})
+  const firstText='把这个网页的标题改成「阶段成果」，其他地方别动。'
+  const initial=(await autoEdit(s,id,{text:firstText})).value.data
+  expect(initial.turn).not.toHaveProperty('assistantReceipt')
+  expect((await s.call('chatMessageDetails',null,{id,messageId:initial.turn.outputMessageId})).value.data.message.text)
+   .toBe('你想改「另一版.html」还是「team-chat-v3.html」？')
+  expect(s.count('personal_work_tasks')).toBe(0)
+  const confirmed=mode==='unadorned upload'?(await s.call('agentFileMessage',html,{id},0,'',randomUUID(),automaticEditHeaders)).value.data
+   :mode==='quoted attachment'?(await autoEdit(s,id,{text:'就改这份',replyToMessageId:first})).value.data
+   :(await autoEdit(s,id,{text:`用「${html.filename}」`})).value.data
+  const taskId=confirmed.turn.assistantReceipt.taskId
+  const task=await s.call('personalWorkTask',null,{id:taskId})
+  expect(task.value.data).toMatchObject({goal:firstText,sourceMessageId:initial.message.id})
+  const stored=JSON.parse(String(s.db.prepare('SELECT document FROM personal_work_tasks WHERE id=?').get(taskId)!.document))
+  expect(stored.workspaceSetup).toMatchObject({
+   chatOriginal:{messageId:mode==='unadorned upload'?confirmed.message.id:first,sha256:htmlSha256},
+   automaticEdit:{authorityMessageIds:[initial.message.id,confirmed.message.id]},
+  })
+  await autoEdit(s,id,{text:`用「${html.filename}」`,replyToMessageId:initial.turn.outputMessageId})
+  expect(s.count('personal_work_tasks')).toBe(1)
+ })
+
+ it('selects a named older original over the latest attachment',async()=>{
+  const s=await setup(false),{conversation:{id}}=await s.own()
+  const last=(await s.call('agentFileMessage',html,{id})).value.data.message.id
+  await s.call('agentFileMessage',{...html,filename:'side.html'},{id})
+  const sent=(await autoEdit(s,id,{text:`把「${html.filename}」的标题改成“阶段成果”。`})).value.data
+  const {taskId}=sent.turn.assistantReceipt
+  const stored=JSON.parse(String(s.db.prepare('SELECT document FROM personal_work_tasks WHERE id=?').get(taskId)!.document))
+  expect(stored.workspaceSetup.chatOriginal).toMatchObject({messageId:last,sha256:htmlSha256})
+ })
+
+ it.each([
+  '这个网页的标题怎么改成“阶段成果”？',
+  '把这个网页的标题改成什么比较好？',
+  '先看看这个网页，告诉我该怎么改标题。',
+  '如果要把这个网页的标题改一下，怎么办？',
+  '> 把这个网页的标题改成“阶段成果”。\n这句话是什么意思？',
+  '把标题改成“阶段成果”，先别改。',
+ ])('does not start automatic editing for %s',async text=>{
+  const s=await setup(false),{conversation:{id}}=await s.own()
+  const sent=await s.call('agentFileMessage',{...html,text},{id},0,'',randomUUID(),automaticEditHeaders)
+  expect(sent.status,sent.text).toBe(201)
+  expect(sent.value.data.turn).not.toHaveProperty('assistantReceipt')
+  expect(s.count('personal_work_tasks')).toBe(0)
+ })
+
+ it('keeps natural HTML prompts on the existing path for clients without automatic editing',async()=>{
+  const s=await setup(false),{conversation:{id}}=await s.own()
+  const legacy=await s.call('agentFileMessage',{...html,text:'把这个网页的标题改成“阶段成果”。'},{id})
+  expect(legacy.status,legacy.text).toBe(201)
+  expect(legacy.value.data.turn).not.toHaveProperty('assistantReceipt')
+  expect(s.count('personal_work_tasks')).toBe(0)
+ })
+
+ it('keeps the exact private edit queued and explains that a model needs configuration',async()=>{
+  const s=await setup(false),{conversation:{id}}=await s.own()
+  const text='把这个网页的标题改成“阶段成果”。'
+  const sent=await s.call('agentFileMessage',{...html,text},{id},0,'',randomUUID(),automaticEditHeaders)
+  expect(sent.status,sent.text).toBe(201)
+  const {message,turn}=sent.value.data,taskId=turn.assistantReceipt.taskId
+  expect((await s.call('chatMessageDetails',null,{id,messageId:turn.outputMessageId})).value.data.message.text)
+   .toBe('修改要求和原件已记下。请在「我的 → 模型设置」启用默认模型，启用后我会接着改。')
+  expect((await s.call('createPersonalModel',{name:'本人合成模型',provider:'deepseek',model:'deepseek-flash',enabled:true,apiKey:'synthetic-owner-only'})).status).toBe(201)
+  expect((await s.call('assistantWorkbenchJobs',null,{},0,'?edit=html-v1')).value.data)
+   .toContainEqual({taskId,requestId:expect.any(String)})
+  expect((await s.call('personalWorkTask',null,{id:taskId},0,'',randomUUID(),automaticEditHeaders)).value.data)
+   .toMatchObject({goal:text,sourceMessageId:message.id})
+  expect(s.count('personal_work_tasks')).toBe(1)
+ })
 
  it.each([
   ['在工作台改网页','webpage'],
@@ -1146,14 +1246,14 @@ describe('assistant task workspace setup over the regular private chat route',{t
   expect(current).toMatchObject({conversationId:id,sourceConversationId:id,sourceMessageId:handoff.message.id,result:null})
   const foreign=(await s.own(1)).conversation.id
   const staged=Buffer.from('<h1>合成新版</h1><p>群聊列表已移到左侧。</p>')
-  const uploadResult=async(taskId:string,label:string)=>{
+  const uploadResult=async(taskId:string,label:string,bytes=staged)=>{
    const created=await s.call('createResearchCollection',{name:label,scope:'task_scoped',taskIds:[taskId]})
    expect(created.status,created.text).toBe(201)
    const collection=created.value.data
    const file=await s.call('importResearchFile',{filename:'revised.html',mediaType:'application/octet-stream',
-    expectedCollectionVersion:collection.version,contentBase64:staged.toString('base64')},{id:collection.id})
+    expectedCollectionVersion:collection.version,contentBase64:bytes.toString('base64')},{id:collection.id})
    expect(file.status,file.text).toBe(201)
-   expect(file.value.data.sha256).toBe(createHash('sha256').update(staged).digest('hex'))
+   expect(file.value.data.sha256).toBe(createHash('sha256').update(bytes).digest('hex'))
    return {kind:'note',locator:`research-library:${file.value.data.id}:v1:${file.value.data.sha256}`,label:'revised.html'}
   }
   const unrelated=(await s.call('createPersonalWorkTask',{goal:'合成独立任务',title:'另一项任务',contactIds:[]})).value.data
@@ -1182,22 +1282,30 @@ describe('assistant task workspace setup over the regular private chat route',{t
    replyTo:{messageId:handoff.message.id,withdrawn:false},
   })
   const notice=(conversationId:string,receiptId=messageId,actor=0)=>s.call('chatProjectNotice',null,{id:conversationId,messageId:receiptId},actor,'?workbench=result-v1')
+  const exactNotice=(receiptId=messageId,actor=0)=>s.call('chatProjectNotice',null,{id,messageId:receiptId},actor,'?workbench=result-v2')
   expect((await notice(id)).value.data).toEqual({taskId,kind:'workbench_result'})
+  expect((await exactNotice()).value.data).toEqual({taskId,kind:'workbench_result',receipt:{sources:[source],filesUnavailable:false}})
   expect((await notice(id,handoff.turn.outputMessageId)).value.data).toBeNull()
   expect((await s.call('chatProjectNotice',null,{id,messageId})).value.data).toBeNull()
   expect((await notice(foreign,messageId,1)).status).toBe(404)
   expect([403,404]).toContain((await notice(id,messageId,1)).status)
+  expect([403,404]).toContain((await exactNotice(messageId,1)).status)
   expect((await submit(request,key)).value.data.result.messageId).toBe(messageId)
   expect((await submit({...request,text:'不同内容'},key)).status).toBe(409)
   expect(s.count('chat_messages')).toBe(messages+1)
 
-  const revised=await submit({...request,expectedVersion:result.version,text:'已核对第二版。'})
+  const nextSource=await uploadResult(taskId,'第二次提交',Buffer.from('<h1>合成第二版</h1>'))
+  const revised=await submit({...request,expectedVersion:result.version,text:'已核对第二版。',sources:[nextSource]})
   expect(revised.status,revised.text).toBe(200)
   const latest=revised.value.data
   expect(latest.result.messageId).not.toBe(messageId)
   expect((await s.call('reviewPersonalWorkResult',{decision:'accept',expectedVersion:latest.version,messageId:latest.result.messageId},task)).status).toBe(200)
   expect((await notice(id)).value.data).toEqual({taskId,kind:'workbench_result'})
   expect((await notice(id,latest.result.messageId)).value.data).toEqual({taskId,kind:'workbench_result'})
+  expect((await exactNotice()).value.data.receipt.sources).toEqual([source])
+  expect((await exactNotice(latest.result.messageId)).value.data.receipt.sources).toEqual([nextSource])
+  expect((await s.call('withdrawResearchFile',{expectedVersion:1},deliveryFile)).status).toBe(200)
+  expect((await exactNotice()).value.data.receipt).toEqual({sources:[],filesUnavailable:true})
   expect(s.count('chat_turns')).toBe(turns)
   expect(s.count('personal_memories')).toBe(0)
  })

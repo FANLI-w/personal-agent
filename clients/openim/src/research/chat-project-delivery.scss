@@ -32,6 +32,19 @@
     line-height: inherit;
   }
 
+  .chat-project-delivery-summary { margin: 0; }
+
+  .chat-project-delivery-file {
+    min-width: 0;
+    max-width: 100%;
+
+    .ant-btn > span:not(.anticon) {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+
   .chat-project-delivery-error {
     margin: 6px 0 0;
     color: #697176;
