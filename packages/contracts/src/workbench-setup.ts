@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { Id, Version } from './models.js'
 
+export const workbenchHtmlEditMaxBytes = 64 * 1024
+
 export const WorkspaceSetupOriginal = z.strictObject({ id: Id, version: Version, sha256: z.string().regex(/^[a-f0-9]{64}$/) })
 export const WorkspaceSetupChatOriginal = z.strictObject({
   messageId: Id,

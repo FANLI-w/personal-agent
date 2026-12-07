@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Research Agent Platform B0 contract",
-    "version": "0.64.0"
+    "version": "0.65.0"
   },
   "paths": {
     "/api/v1/library/repository": {
@@ -43735,7 +43735,7 @@
     "/api/v1/me/workbench-jobs": {
       "get": {
         "operationId": "assistantWorkbenchJobs",
-        "description": "Owner-only bounded list of pending or recoverable desktop jobs. Read exact job details separately with current task authority.",
+        "description": "Owner-only bounded list of pending or recoverable desktop jobs. HTML edit jobs require edit=html-v1.",
         "x-stage": "CHAT1",
         "x-implemented": true,
         "security": [
@@ -43743,7 +43743,17 @@
             "sessionCookie": []
           }
         ],
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "edit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "html-v1"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "CHAT1 contract; implemented",
@@ -43932,6 +43942,15 @@
           }
         ],
         "parameters": [
+          {
+            "name": "edit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "html-v1"
+            }
+          },
           {
             "name": "originals",
             "in": "query",
@@ -44149,6 +44168,15 @@
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            }
+          },
+          {
+            "name": "edit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "html-v1"
             }
           },
           {
@@ -44517,6 +44545,15 @@
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            }
+          },
+          {
+            "name": "edit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "html-v1"
             }
           },
           {
@@ -45105,13 +45142,21 @@
                               ]
                             },
                             "format": {
-                              "type": "string",
-                              "enum": [
-                                "pptx",
-                                "docx",
-                                "xlsx",
-                                "pdf",
-                                "tex"
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "pptx",
+                                    "docx",
+                                    "xlsx",
+                                    "pdf",
+                                    "tex"
+                                  ]
+                                },
+                                {
+                                  "type": "string",
+                                  "const": "html"
+                                }
                               ]
                             },
                             "instructions": {
@@ -45123,6 +45168,37 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 1000
+                            },
+                            "chatSource": {
+                              "type": "object",
+                              "properties": {
+                                "messageId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                },
+                                "filename": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200,
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                },
+                                "byteLength": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10485760
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": [
+                                "messageId",
+                                "filename",
+                                "byteLength",
+                                "sha256"
+                              ],
+                              "additionalProperties": false
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -45160,7 +45236,8 @@
                                 "invalid_output",
                                 "execution_failed",
                                 "execution_stopped",
-                                "authority_changed"
+                                "authority_changed",
+                                "unsupported_input"
                               ]
                             }
                           },
@@ -45785,13 +45862,21 @@
                               ]
                             },
                             "format": {
-                              "type": "string",
-                              "enum": [
-                                "pptx",
-                                "docx",
-                                "xlsx",
-                                "pdf",
-                                "tex"
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "pptx",
+                                    "docx",
+                                    "xlsx",
+                                    "pdf",
+                                    "tex"
+                                  ]
+                                },
+                                {
+                                  "type": "string",
+                                  "const": "html"
+                                }
                               ]
                             },
                             "instructions": {
@@ -45803,6 +45888,37 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 1000
+                            },
+                            "chatSource": {
+                              "type": "object",
+                              "properties": {
+                                "messageId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                },
+                                "filename": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200,
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                },
+                                "byteLength": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10485760
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": [
+                                "messageId",
+                                "filename",
+                                "byteLength",
+                                "sha256"
+                              ],
+                              "additionalProperties": false
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -45840,7 +45956,8 @@
                                 "invalid_output",
                                 "execution_failed",
                                 "execution_stopped",
-                                "authority_changed"
+                                "authority_changed",
+                                "unsupported_input"
                               ]
                             }
                           },
@@ -46443,13 +46560,21 @@
                               ]
                             },
                             "format": {
-                              "type": "string",
-                              "enum": [
-                                "pptx",
-                                "docx",
-                                "xlsx",
-                                "pdf",
-                                "tex"
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "pptx",
+                                    "docx",
+                                    "xlsx",
+                                    "pdf",
+                                    "tex"
+                                  ]
+                                },
+                                {
+                                  "type": "string",
+                                  "const": "html"
+                                }
                               ]
                             },
                             "instructions": {
@@ -46461,6 +46586,37 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 1000
+                            },
+                            "chatSource": {
+                              "type": "object",
+                              "properties": {
+                                "messageId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                },
+                                "filename": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200,
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                },
+                                "byteLength": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10485760
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": [
+                                "messageId",
+                                "filename",
+                                "byteLength",
+                                "sha256"
+                              ],
+                              "additionalProperties": false
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -46498,7 +46654,8 @@
                                 "invalid_output",
                                 "execution_failed",
                                 "execution_stopped",
-                                "authority_changed"
+                                "authority_changed",
+                                "unsupported_input"
                               ]
                             }
                           },
@@ -47110,13 +47267,21 @@
                               ]
                             },
                             "format": {
-                              "type": "string",
-                              "enum": [
-                                "pptx",
-                                "docx",
-                                "xlsx",
-                                "pdf",
-                                "tex"
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "pptx",
+                                    "docx",
+                                    "xlsx",
+                                    "pdf",
+                                    "tex"
+                                  ]
+                                },
+                                {
+                                  "type": "string",
+                                  "const": "html"
+                                }
                               ]
                             },
                             "instructions": {
@@ -47128,6 +47293,37 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 1000
+                            },
+                            "chatSource": {
+                              "type": "object",
+                              "properties": {
+                                "messageId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                },
+                                "filename": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200,
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                },
+                                "byteLength": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10485760
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": [
+                                "messageId",
+                                "filename",
+                                "byteLength",
+                                "sha256"
+                              ],
+                              "additionalProperties": false
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -47165,7 +47361,8 @@
                                 "invalid_output",
                                 "execution_failed",
                                 "execution_stopped",
-                                "authority_changed"
+                                "authority_changed",
+                                "unsupported_input"
                               ]
                             }
                           },
@@ -47774,13 +47971,21 @@
                               ]
                             },
                             "format": {
-                              "type": "string",
-                              "enum": [
-                                "pptx",
-                                "docx",
-                                "xlsx",
-                                "pdf",
-                                "tex"
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "pptx",
+                                    "docx",
+                                    "xlsx",
+                                    "pdf",
+                                    "tex"
+                                  ]
+                                },
+                                {
+                                  "type": "string",
+                                  "const": "html"
+                                }
                               ]
                             },
                             "instructions": {
@@ -47792,6 +47997,37 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 1000
+                            },
+                            "chatSource": {
+                              "type": "object",
+                              "properties": {
+                                "messageId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                },
+                                "filename": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200,
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                },
+                                "byteLength": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10485760
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": [
+                                "messageId",
+                                "filename",
+                                "byteLength",
+                                "sha256"
+                              ],
+                              "additionalProperties": false
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -47829,7 +48065,8 @@
                                 "invalid_output",
                                 "execution_failed",
                                 "execution_stopped",
-                                "authority_changed"
+                                "authority_changed",
+                                "unsupported_input"
                               ]
                             }
                           },
@@ -48438,13 +48675,21 @@
                               ]
                             },
                             "format": {
-                              "type": "string",
-                              "enum": [
-                                "pptx",
-                                "docx",
-                                "xlsx",
-                                "pdf",
-                                "tex"
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "pptx",
+                                    "docx",
+                                    "xlsx",
+                                    "pdf",
+                                    "tex"
+                                  ]
+                                },
+                                {
+                                  "type": "string",
+                                  "const": "html"
+                                }
                               ]
                             },
                             "instructions": {
@@ -48456,6 +48701,37 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 1000
+                            },
+                            "chatSource": {
+                              "type": "object",
+                              "properties": {
+                                "messageId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                },
+                                "filename": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200,
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                },
+                                "byteLength": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10485760
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": [
+                                "messageId",
+                                "filename",
+                                "byteLength",
+                                "sha256"
+                              ],
+                              "additionalProperties": false
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -48493,7 +48769,8 @@
                                 "invalid_output",
                                 "execution_failed",
                                 "execution_stopped",
-                                "authority_changed"
+                                "authority_changed",
+                                "unsupported_input"
                               ]
                             }
                           },
@@ -49135,13 +49412,21 @@
                               ]
                             },
                             "format": {
-                              "type": "string",
-                              "enum": [
-                                "pptx",
-                                "docx",
-                                "xlsx",
-                                "pdf",
-                                "tex"
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "pptx",
+                                    "docx",
+                                    "xlsx",
+                                    "pdf",
+                                    "tex"
+                                  ]
+                                },
+                                {
+                                  "type": "string",
+                                  "const": "html"
+                                }
                               ]
                             },
                             "instructions": {
@@ -49153,6 +49438,37 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 1000
+                            },
+                            "chatSource": {
+                              "type": "object",
+                              "properties": {
+                                "messageId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                },
+                                "filename": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200,
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                },
+                                "byteLength": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10485760
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": [
+                                "messageId",
+                                "filename",
+                                "byteLength",
+                                "sha256"
+                              ],
+                              "additionalProperties": false
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -49190,7 +49506,8 @@
                                 "invalid_output",
                                 "execution_failed",
                                 "execution_stopped",
-                                "authority_changed"
+                                "authority_changed",
+                                "unsupported_input"
                               ]
                             }
                           },
@@ -49582,7 +49899,7 @@
     "/api/v1/work/tasks/{id}/workbench-job/blocked": {
       "post": {
         "operationId": "blockAssistantWorkbenchJob",
-        "description": "Owner records a verified terminal desktop run with missing or invalid output. No result or completion is created.",
+        "description": "Owner records an unsupported HTML original or a terminal desktop run with missing or invalid output. No result or completion is created.",
         "x-stage": "CHAT1",
         "x-implemented": true,
         "security": [
@@ -49635,7 +49952,8 @@
                     "type": "string",
                     "enum": [
                       "missing_output",
-                      "invalid_output"
+                      "invalid_output",
+                      "unsupported_input"
                     ]
                   }
                 },
@@ -49680,13 +49998,21 @@
                           ]
                         },
                         "format": {
-                          "type": "string",
-                          "enum": [
-                            "pptx",
-                            "docx",
-                            "xlsx",
-                            "pdf",
-                            "tex"
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "pptx",
+                                "docx",
+                                "xlsx",
+                                "pdf",
+                                "tex"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "const": "html"
+                            }
                           ]
                         },
                         "instructions": {
@@ -49698,6 +50024,37 @@
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 1000
+                        },
+                        "chatSource": {
+                          "type": "object",
+                          "properties": {
+                            "messageId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            "filename": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200,
+                              "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                            },
+                            "byteLength": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 10485760
+                            },
+                            "sha256": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            }
+                          },
+                          "required": [
+                            "messageId",
+                            "filename",
+                            "byteLength",
+                            "sha256"
+                          ],
+                          "additionalProperties": false
                         },
                         "sourceFiles": {
                           "maxItems": 5,
@@ -49735,7 +50092,8 @@
                             "invalid_output",
                             "execution_failed",
                             "execution_stopped",
-                            "authority_changed"
+                            "authority_changed",
+                            "unsupported_input"
                           ]
                         }
                       },
@@ -50132,13 +50490,21 @@
                               ]
                             },
                             "format": {
-                              "type": "string",
-                              "enum": [
-                                "pptx",
-                                "docx",
-                                "xlsx",
-                                "pdf",
-                                "tex"
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "pptx",
+                                    "docx",
+                                    "xlsx",
+                                    "pdf",
+                                    "tex"
+                                  ]
+                                },
+                                {
+                                  "type": "string",
+                                  "const": "html"
+                                }
                               ]
                             },
                             "instructions": {
@@ -50150,6 +50516,37 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 1000
+                            },
+                            "chatSource": {
+                              "type": "object",
+                              "properties": {
+                                "messageId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                },
+                                "filename": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200,
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                },
+                                "byteLength": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10485760
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": [
+                                "messageId",
+                                "filename",
+                                "byteLength",
+                                "sha256"
+                              ],
+                              "additionalProperties": false
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -50187,7 +50584,8 @@
                                 "invalid_output",
                                 "execution_failed",
                                 "execution_stopped",
-                                "authority_changed"
+                                "authority_changed",
+                                "unsupported_input"
                               ]
                             }
                           },
@@ -50790,13 +51188,21 @@
                               ]
                             },
                             "format": {
-                              "type": "string",
-                              "enum": [
-                                "pptx",
-                                "docx",
-                                "xlsx",
-                                "pdf",
-                                "tex"
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "pptx",
+                                    "docx",
+                                    "xlsx",
+                                    "pdf",
+                                    "tex"
+                                  ]
+                                },
+                                {
+                                  "type": "string",
+                                  "const": "html"
+                                }
                               ]
                             },
                             "instructions": {
@@ -50808,6 +51214,37 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 1000
+                            },
+                            "chatSource": {
+                              "type": "object",
+                              "properties": {
+                                "messageId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                },
+                                "filename": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200,
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                },
+                                "byteLength": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10485760
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": [
+                                "messageId",
+                                "filename",
+                                "byteLength",
+                                "sha256"
+                              ],
+                              "additionalProperties": false
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -50845,7 +51282,8 @@
                                 "invalid_output",
                                 "execution_failed",
                                 "execution_stopped",
-                                "authority_changed"
+                                "authority_changed",
+                                "unsupported_input"
                               ]
                             }
                           },
@@ -70924,7 +71362,7 @@
     "/api/v1/chat/conversations/{id}/messages/{messageId}/project-notice": {
       "get": {
         "operationId": "chatProjectNotice",
-        "description": "Owner-only exact host project notice metadata. workbench=result-v1 also returns direct workbench delivery receipts. Ordinary messages return null. Message text never grants project or task authority. Legacy message payloads remain unchanged.",
+        "description": "Owner-only exact host project notice metadata. result-v1 also identifies direct workbench delivery messages. result-v2 includes exact authorized files, optional host summaries, and failure notices. Ordinary messages return null. Message text never grants project or task authority. Legacy message payloads remain unchanged.",
         "x-stage": "CHAT1",
         "x-implemented": true,
         "security": [
@@ -70957,7 +71395,10 @@
             "required": false,
             "schema": {
               "type": "string",
-              "const": "result-v1"
+              "enum": [
+                "result-v1",
+                "result-v2"
+              ]
             }
           }
         ],
@@ -71011,6 +71452,70 @@
                                 "kind": {
                                   "type": "string",
                                   "const": "workbench_result"
+                                },
+                                "receipt": {
+                                  "type": "object",
+                                  "properties": {
+                                    "sources": {
+                                      "maxItems": 5,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
+                                            "const": "note"
+                                          },
+                                          "locator": {
+                                            "type": "string",
+                                            "pattern": "^research-library:([A-Za-z0-9_-]+):v([1-9][0-9]*):([a-f0-9]{64})$"
+                                          },
+                                          "label": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 200
+                                          }
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "locator",
+                                          "label"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "filesUnavailable": {
+                                      "type": "boolean"
+                                    },
+                                    "summary": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 160
+                                    }
+                                  },
+                                  "required": [
+                                    "sources",
+                                    "filesUnavailable"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "taskId",
+                                "kind"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "taskId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                },
+                                "kind": {
+                                  "type": "string",
+                                  "const": "workbench_failure"
                                 }
                               },
                               "required": [
@@ -92615,7 +93120,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.64.0"
+                          "const": "0.65.0"
                         },
                         "checks": {
                           "type": "object",
@@ -92674,7 +93179,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.64.0",
+                    "contractVersion": "0.65.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",
@@ -92848,7 +93353,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.64.0"
+                          "const": "0.65.0"
                         },
                         "checks": {
                           "type": "object",
@@ -92907,7 +93412,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.64.0",
+                    "contractVersion": "0.65.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",
@@ -93059,7 +93564,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.64.0"
+                          "const": "0.65.0"
                         },
                         "checks": {
                           "type": "object",
@@ -93118,7 +93623,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.64.0",
+                    "contractVersion": "0.65.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",

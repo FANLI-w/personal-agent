@@ -1,11 +1,12 @@
 import { z } from 'zod'
 
-export const contractVersion = '0.64.0' as const
+export const contractVersion = '0.65.0' as const
 export const WorkbenchArtifactFormat=z.enum(['pptx','docx','xlsx','pdf','tex'])
 export type WorkbenchArtifactFormat=z.infer<typeof WorkbenchArtifactFormat>
 export const Id = z.string().regex(/^[A-Za-z0-9_-]{1,96}$/)
 export const Text = z.string().min(1).max(8000)
 export const Title = z.string().min(1).max(200)
+export const WorkResultSource=z.strictObject({kind:z.literal('note'),locator:z.string().regex(/^research-library:([A-Za-z0-9_-]+):v([1-9][0-9]*):([a-f0-9]{64})$/),label:Title})
 export const Version = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
 export const ConclusionBinding = z.strictObject({ id: Id, version: Version, status: z.enum(['current','needs_review']) })
 export const Instant = z.iso.datetime({ offset: true })

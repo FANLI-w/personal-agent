@@ -45,13 +45,15 @@ import ChatSticker, { getChatSticker, getPersonalStickerId } from "./ChatSticker
 
 const readProjectNotice=createProjectNoticeReader(async(conversationId,messageId)=>{
   const params={id:conversationId,messageId};
-  try {
-    return (await researchApi('chatProjectNotice',{params,query:{workbench:'result-v1'}})).data;
-  } catch (error) {
-    // Earlier servers reject the opt-in query but still have project notices.
-    if (!(error instanceof ResearchApiError) || error.status!==400 || error.code!=='VALIDATION_ERROR') throw error;
-    return (await researchApi('chatProjectNotice',{params})).data;
+  for (const workbench of ['result-v2','result-v1'] as const) {
+    try {
+      return (await researchApi('chatProjectNotice',{params,query:{workbench}})).data;
+    } catch (error) {
+      // Earlier servers accept a different opt-in query or none at all.
+      if (!(error instanceof ResearchApiError) || error.status!==400 || error.code!=='VALIDATION_ERROR') throw error;
+    }
   }
+  return (await researchApi('chatProjectNotice',{params})).data;
 });
 
 export default function ResearchMessageRender({
@@ -266,6 +268,7 @@ export default function ResearchMessageRender({
           taskId={taskId}
           messageId={fact.id}
           kind={projectNotice.data?.kind || "receipt"}
+          receipt={projectNotice.data?.kind === "workbench_result" ? projectNotice.data.receipt : undefined}
           text={text}
           source={source || undefined}
           onLocateSource={(locator) =>

@@ -102,6 +102,52 @@ export function assistantAdjacentAttachmentReference(text: string) {
     /\b(?:look at|read|review|edit|check)\s+this(?=$|[.,!?;\n])/iu.test(owner)
 }
 
+const htmlSourceName = /(?<![\w.])(?:html?)(?!\w)|\.html?\b/iu
+const htmlSourceReference = /网页|(?:这|该|刚才的)(?:个)?页面|\b(?:webpage|web page)\b/iu
+const fileSourceReference = /附件|文件|原件|\b(?:file|attachment)\b/iu
+const editAction = /(?:改(?:成|为|到|一下|一版)|改(?=网页|页面|标题|这个|这份|附件|原件)|修改|编辑|修订|更新|调整|替换|换(?:成|为|掉)|更换|移(?:到|至)|设置|删(?:除|掉|去)|去掉|加(?:上|入)|添加|补(?:上|充)|修复|\b(?:edit|change|update|replace|remove|move|add)\b)/iu
+const editValue = /(?:改(?:成|为|到)|换(?:成|为)|替换(?:为|成)|更新(?:为|成)|设(?:置|定)(?:为|成)|\b(?:to|with)\b)/iu
+const editActionAtStart = new RegExp(`^(?:${editAction.source})`, 'iu')
+const editDirective = /^(?:请\s*|麻烦(?:你)?\s*|(?:帮|替|给)我\s*|(?:我想(?:要)?|我要|我需要)\s*|(?:我想请)?你(?:来)?\s*|(?:帮忙|来)\s*)+/u
+const editQuestion = /(?:怎么|如何|该不该|能不能|是否|可以不可以)(?:\s*把|\s*将)?|(?:吗|还是[^。！？!?\n]*|好不好|什么[^。！？!?]*|哪(?:个|种|一(?:个|版))[^。！？!?]*|更合适)[。！？!?]*$|^\s*(?:先)?(?:看看|看一下|检查|读|讲|说说|告诉我|提供|列出|建议)/iu
+const editWithdrawn = /(?:^|[，,。；;\n])\s*(?:(?:先|暂时|请)\s*)?(?:(?:别|不要|不用|不必|无需|取消|停止)(?:再|去)?\s*(?:修改|编辑|执行|修订|改(?:网页|页面|文件|了|成|为|一下)?)(?!\s*(?:其他|其它|其余|剩余|别的|原件))|(?:算了|先不改)[。！!]?$)/u
+const editIntroduction = /^(?:你好|您好|嗨|(?:这是|这里是|附件是|发给你的是).{0,80}|(?:网页|页面|文件|附件|原件)(?:已经|已)?发(?:给你)?了)[！!]?$|^(?:hi|hello)$/iu
+const editableElement = /^(?:(?:当前|原来|这个|这份|该)(?:的)?\s*)?(?:(?:网页|页面|附件|文件)(?:的)?\s*)?(?:副?标题|页眉|页脚|样式|颜色|文字|内容|布局|按钮|列表|图片|段落|链接|正文|首行|页头|目录)/u
+const unspecifiedEdit = /^(?:(?:把|将)\s*(?:这个|这份|该)?\s*(?:网页|页面|文件|附件|原件)\s*(?:修改|编辑|修订|改(?:一下)?)|(?:修改|编辑|修订|改(?:一下)?)\s*(?:一下)?\s*(?:这个|这份|该)?\s*(?:网页|页面|文件|附件|原件)?)\s*[。！!？?]*$/u
+
+export function isAssistantHtmlFilename(filename: string) {
+  return /\.html?$/iu.test(filename)
+}
+
+/** Only a current instruction to make an edit can authorize background execution. */
+export function assistantPrivateHtmlEditRequest(text: string) {
+  const owner = unquotedOwnerText(text, true)
+  if (!owner || nonRequest.test(owner) && !politeRequest.test(owner) || withdrawn.test(owner) || editWithdrawn.test(owner)) return undefined
+  const [first, ...details] = owner.split(/[，,。；;\n]/u).map(clause => clause.trim())
+    .filter(clause => clause && !editIntroduction.test(clause))
+  if (!first || nonRequest.test(first) && !politeRequest.test(first)) return undefined
+  const command = first.replace(politeRequest, '').trimStart().replace(editDirective, '').replace(/^先\s*/u, '')
+  if (editQuestion.test(command) || !editAction.test(command) ||
+      (!/^(?:把|将|给|在)/u.test(command) && !editActionAtStart.test(command) && !editableElement.test(command))) return undefined
+  if (unspecifiedEdit.test(command) && !details.some(clause => editAction.test(clause) && !editQuestion.test(clause))) return undefined
+  const sourceText = owner.slice(0, editValue.exec(owner)?.index ?? owner.length)
+  // A filename used as the new title is data, not another original.
+  const named = /\.html?(?![\w.])/iu.test(sourceText)
+  const target = named || htmlSourceName.test(sourceText) || htmlSourceReference.test(sourceText)
+    ? 'html' : fileSourceReference.test(sourceText) ? 'file' : 'unspecified'
+  const implicitSource = editableElement.test(command.replace(/^(?:把|将)\s*/u, ''))
+  return { target, named, sourceText, implicitSource } as const
+}
+
+export function assistantHtmlEditSelection(text: string) {
+  const owner = workspaceOriginalAnswer(unquotedOwnerText(text, true).replace(/^就(?=改|修改)/u, ''))
+  return /^(?:(?:就)?(?:这|那|刚发的|上面(?:的|这)?)(?:份|个)?(?:原件|文档|文件|附件|网页)?|它)$/u.test(owner)
+}
+
+export function assistantHtmlEditCancelled(text: string) {
+  return /^(?:(?:先|暂时|请)\s*)?(?:(?:算了|不改了|先不改)|(?:别|不要|不用|不必|无需|取消|停止)(?:再)?\s*(?:改(?:了)?|修改|编辑|这(?:次|项)(?:修改|任务)?|该任务))[。！!]*$/u.test(unquotedOwnerText(text))
+}
+
 export function assistantAttachmentDelegation(text: string) {
   const owner = unquotedOwnerText(text)
   if (!owner || (nonRequest.test(owner) && !politeRequest.test(owner)) || withdrawn.test(owner)) return false

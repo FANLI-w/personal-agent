@@ -6,10 +6,12 @@ export function apply(ctx, config) {
   const contexts = new Map();
   const feedback = new Map();
   const managedJob = id => typeof id === 'string' && id.startsWith('acceptcat-job-');
+  const htmlJob = id => id.startsWith('acceptcat-job-html-');
   const writingTool = 'acceptcat_workbench_write';
+  const editTool = 'acceptcat_workbench_edit';
   const sourcesTool = 'acceptcat_workbench_sources';
+  const allowedTools = id => [sourcesTool, htmlJob(id) ? editTool : writingTool];
   const scopes = new Map();
-  const managedMask = new WeakSet();
   const call = async (operation, body) => {
     const response = await fetch(config.baseURL + '/acceptcat/' + operation, {
       method:'POST', headers:{'content-type':'application/json',authorization:'Bearer '+process.env.ACCEPTCAT_DSH_TOKEN},
@@ -27,11 +29,13 @@ export function apply(ctx, config) {
     const text={type:'string'};
     const finish=scope.tools.guard(exec => {
       const id=exec.agent?.session?.id;
-      const selected=exec.name===writingTool||exec.name===sourcesTool;
-      if(managedJob(id)) return selected&&scopes.has(id)?undefined:'该助理任务只可读取已授权的任务资料并写入指定的一份成果。';
+      const selected=exec.name===writingTool||exec.name===editTool||exec.name===sourcesTool;
+      const format=scopes.get(id);
+      if(managedJob(id)) return format&&(exec.name===sourcesTool||exec.name===(format==='html'?editTool:writingTool))
+        ?undefined:'该助理任务只可读取已授权的任务资料并写入指定的一份成果。';
       if(selected) return '这项工具只在服务已授权的助理工作台任务中可用。';
     });
-    const sources=scope.tools.register({name:sourcesTool,description:'读取这次助理工作台任务已授权的资料片段。',
+    const sources=scope.tools.register({name:sourcesTool,description:'读取这次助理工作台任务已授权的资料。网页修改时返回原件 HTML 源码。',
       parameters:{type:'object',properties:{},additionalProperties:false},output:toolOutput,
       execute:async(_args,exec)=>JSON.stringify(await call('task-sources',{sessionId:exec.agent.session.id}))});
     const writer=scope.tools.register({name:writingTool,description:'把已检查的最终内容保存为本任务预先指定的一份实际工作台文件。PPTX 的每节为一张幻灯片，XLSX 使用 rows，其余使用 sections。仅可保存一份成果。',
@@ -41,10 +45,34 @@ export function apply(ctx, config) {
         exec.signal.throwIfAborted();
         return JSON.stringify(await call('task-output',{sessionId:exec.agent.session.id,document}));
       }});
+    const editor=scope.tools.register({name:editTool,description:'按顺序替换原 HTML 内准确且仅出现一处的片段，核对后保存一份修订稿。每处修改外的字节原样保留。',
+      parameters:{type:'object',properties:{replacements:{type:'array',items:{type:'object',properties:{oldText:text,newText:text},required:['oldText','newText'],additionalProperties:false}}},required:['replacements'],additionalProperties:false},output:toolOutput,
+      execute:async(document,exec)=>{
+        exec.signal.throwIfAborted();
+        return JSON.stringify(await call('task-output',{sessionId:exec.agent.session.id,document}));
+      }});
     let stopped=false, retry;
     const announce=()=>{void call('task-worker-ready',{version:1}).catch(()=>{if(!stopped)retry=setTimeout(announce,2000);});};
     announce();
-    scope.effect(()=>()=>{stopped=true;clearTimeout(retry);finish();sources();writer();});
+    scope.effect(()=>()=>{stopped=true;clearTimeout(retry);finish();sources();writer();editor();});
+  });
+  ctx.on('agent/created', ({agent}) => {
+    const id=agent.session.id;
+    if(!managedJob(id))return;
+    // The loop assembles wire schemas before agent/pre-step. Declare the
+    // presentation on its scoped tools service before the first assembly.
+    agent.ctx.tools.restrict({allow:allowedTools(id)});
+    agent.ctx.tools.presentAs('native');
+  });
+  ctx.on('system-prompt/assemble', async (_assembly, input, next) => {
+    const assembled=await next();
+    const id=input.scope?.session?.id;
+    if(!managedJob(id))return assembled;
+    // Agent-owned tools can be registered after inherited restrictions.
+    // The prompt assembly hook filters those schemas without affecting the
+    // owning preset or granting execution authority to a visible tool.
+    const allowed=allowedTools(id);
+    return {...assembled,tools:assembled.tools.filter(tool=>allowed.includes(tool.name))};
   });
   ctx.on('agent/pre-step', async ({agent}, next) => {
     if(!/^acceptcat-[A-Za-z0-9_-]{1,128}$/.test(agent.session.id))return next();
@@ -53,13 +81,9 @@ export function apply(ctx, config) {
     scopes.delete(agent.session.id);
     const value=await call('task-context',{sessionId:agent.session.id});
     if(managedJob(agent.session.id)){
-      if(!value.workbenchFormat) throw Error('本轮助理工作没有服务端授权。');
+      if(!value.workbenchFormat||(value.workbenchFormat==='html')!==htmlJob(agent.session.id))
+        throw Error('本轮助理工作没有服务端授权。');
       scopes.set(agent.session.id,value.workbenchFormat);
-      if(!managedMask.has(agent) && agent.ctx?.tools?.restrict){
-        agent.ctx.tools.restrict({allow:[sourcesTool,writingTool]});
-        agent.ctx.tools.presentAs?.('native');
-        managedMask.add(agent);
-      }
     }
     if(value.content)contexts.set(agent.session.id,value.content);
     return next();

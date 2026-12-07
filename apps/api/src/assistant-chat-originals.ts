@@ -47,6 +47,38 @@ export function adjacentAssistantChatUpload(s: ChatService, message: ChatMessage
   return last && isRecentUpload(last) && !isRecentUpload(before) ? String(last.id) : undefined
 }
 
+export function assistantEditNamesFile(text: string, filename: string) {
+  const source = text.normalize('NFC').toLowerCase(), name = filename.normalize('NFC').toLowerCase()
+  for (let index = source.indexOf(name); index >= 0; index = source.indexOf(name, index + name.length)) {
+    const before = source[index - 1] ?? '', after = source[index + name.length] ?? ''
+    const startsName = !/[\p{L}\p{N}_.\/\\-]/u.test(before) || /(?:把|将|用|选|改|编辑|修改|是|叫|和|与|及)$/u.test(source.slice(0, index))
+    if (startsName && !/[\w.\/\\-]/u.test(after)) return true
+  }
+  return false
+}
+
+export function assistantEditChatUploads(s: ChatService, message: ChatMessage, namedIn?: string) {
+  const scope = [message.conversationId, message.sequence, message.senderContactId!] as const
+  const query = `SELECT m.id,json_extract(m.document,'$.createdAt') created_at,
+    (SELECT json_extract(t.request_json,'$.fileDocument.metadata.filename') FROM chat_turns t
+     WHERE json_extract(t.document,'$.inputMessageId')=m.id AND t.conversation_id=m.conversation_id AND t.owner_id=?
+       AND json_type(t.request_json,'$.fileDocument')='object' LIMIT 1) filename
+    FROM chat_messages m WHERE m.conversation_id=? AND m.sequence<? AND json_extract(m.document,'$.origin')='human'
+    AND json_extract(m.document,'$.senderContactId')=? ORDER BY m.sequence DESC`
+  if (namedIn !== undefined) {
+    return s.db.prepare(`SELECT id,filename FROM (${query}) WHERE filename IS NOT NULL AND instr(lower(?),lower(filename))>0`)
+      .all(s.c.actor.id, ...scope, namedIn)
+      .filter(row => assistantEditNamesFile(namedIn, String(row.filename)))
+      .map(row => ({ messageId: String(row.id), filename: String(row.filename) }))
+  }
+  const uploads: { messageId: string; filename: string }[] = []
+  for (const row of s.db.prepare(query).iterate(s.c.actor.id, ...scope)) {
+    if (!row.filename || !isRecentAssistantChatMessage(message, { createdAt: String(row.created_at) })) break
+    uploads.push({ messageId: String(row.id), filename: String(row.filename) })
+  }
+  return uploads
+}
+
 export function assistantChatOriginal(s: ChatService, conversationId: string, messageId: string) {
   const doc = s.fileDocumentForMessage(messageId, conversationId)
   if (!doc) return undefined

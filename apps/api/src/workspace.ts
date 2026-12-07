@@ -12,15 +12,16 @@ import {abortChatCall} from './continuous-chat.js'
 import {requestAssistantProjectRevision} from './assistant-projects.js'
 import {assistantWorkbenchJob,assistantWorkbenchJobs,blockAssistantWorkbenchJob,recordAssistantWorkbenchResult,recordManualWorkbenchResult} from './assistant-workbench.js'
 import {assistantWorkspaceChatSource,assistantWorkspaceSetupLabel,canDeliverAssistantWorkspace,pendingAssistantWorkspaceSetups,recordAssistantWorkspaceResult,updateAssistantWorkspaceSetup,type AssistantWorkspaceSetup} from './assistant-workspace-setup.js'
+import {automaticEditJob,automaticEditJobs,recordAutomaticEditOutcome,recordAutomaticEditResult} from './assistant-automatic-edit.js'
 
 export type StoredWork={title:string;goal:string;contactIds:string[];agentContactId:string|null;sourceConversationId:string|null;sourceMessageId:string|null;messageId:string|null;turnId:string|null;resultMessageId:string|null;acceptedMessageId:string|null;resultSources?:{messageId:string;sources:NonNullable<PersonalWorkTask['result']>['sources']};resultReview?:{messageId:string;comment:string;decision?:'accept'|'request_changes'};workspaceSetup?:AssistantWorkspaceSetup}
 type ResultSources=NonNullable<PersonalWorkTask['result']>['sources']
 const decode=(value:unknown)=>JSON.parse(String(value))
-const workbenchMediaTypes:Record<WorkbenchArtifactFormat,string[]>={
+const workbenchMediaTypes:Record<WorkbenchArtifactFormat|'html',string[]>={
  pptx:['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
  docx:['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
  xlsx:['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
- pdf:['application/pdf'],tex:['application/octet-stream','application/x-tex','text/x-tex','text/plain'],
+ pdf:['application/pdf'],tex:['application/octet-stream','application/x-tex','text/x-tex','text/plain'],html:['application/octet-stream','text/html'],
 }
 export const workspaceCommands=Object.keys(workspaceRoutes)
 export function isSocialGroup(s:ChatService,id:string){return !!s.db.prepare('SELECT 1 FROM social_groups WHERE conversation_id=?').get(id)}
@@ -72,7 +73,7 @@ function latestTurn(s:ChatService,doc:StoredWork){
  const row=id?s.db.prepare('SELECT * FROM chat_turns WHERE id=?').get(id):null
  return row?s.materializedTurn(row):null
 }
-function checkResultSources(s:ChatService,id:string,sources:ResultSources,format?:WorkbenchArtifactFormat){
+function checkResultSources(s:ChatService,id:string,sources:ResultSources,format?:WorkbenchArtifactFormat|'html'){
  if(format&&sources.length!==1)fail('VALIDATION_ERROR')
  const library=new ResearchLibraryService(s.db,s.c.actor)
  for(const source of sources){
@@ -85,7 +86,8 @@ function checkResultSources(s:ChatService,id:string,sources:ResultSources,format
   if(!version)fail('VERSION_CONFLICT')
   const metadata=decode(version.document)
   if(metadata.sha256!==match[3])fail('VERSION_CONFLICT')
-  if(format&&(!String(metadata.filename).toLowerCase().endsWith(`.${format}`)||!workbenchMediaTypes[format].includes(metadata.mediaType)))fail('VALIDATION_ERROR')
+  const filename=String(metadata.filename).toLowerCase()
+  if(format&&(!(filename.endsWith(`.${format}`)||format==='html'&&filename.endsWith('.htm'))||!workbenchMediaTypes[format].includes(metadata.mediaType)))fail('VALIDATION_ERROR')
  }
 }
 export function personalWork(s:ChatService,id:string):PersonalWorkTask{
@@ -104,7 +106,7 @@ export function personalWork(s:ChatService,id:string):PersonalWorkTask{
  const resultId=doc.resultMessageId??turn?.outputMessageId??returnedId
  if(full&&resultId){try{const message=s.projectedMessage(resultId);if(message.conversationId===row.conversation_id&&message.text)result={messageId:message.id,deliverableId:null,summary:message.text,accepted:doc.acceptedMessageId===message.id,changesRequested:doc.resultReview?.messageId===message.id&&(doc.resultReview.decision==='request_changes'||returnedId===message.id),sources:doc.resultSources?.messageId===message.id?doc.resultSources.sources:[],reviewComment:doc.resultReview?.messageId===message.id?doc.resultReview.comment:null}}catch{/* revoke never discloses a cached result */}}
  const project=s.db.prepare('SELECT id,status,updated_at FROM assistant_projects WHERE work_task_id=? AND owner_id=?').get(id,row.owner_id!)
- const workbenchJob=project&&viewer==='owner'?assistantWorkbenchJob(s,id):undefined
+ const workbenchJob=viewer==='owner'?(doc.workspaceSetup?.automaticEdit?automaticEditJob(s,id):project?assistantWorkbenchJob(s,id):undefined):undefined
  const commitmentStates=project?s.db.prepare('SELECT status FROM assistant_project_commitments WHERE project_id=?').all(project.id!).map(c=>String(c.status)):[]
  let status:PersonalWorkTask['status']=row.status==='completed'?'completed':row.status==='cancelled'?'cancelled':row.status==='proposed'?'proposed':result?.changesRequested?'ready':result?'awaiting_review':turn&&['queued','running'].includes(turn.status)?'running':turn&&['unavailable','failed','interrupted','cancelled'].includes(turn.status)?'blocked':'ready'
  if(project&&row.status==='active')status=project.status==='cancelled'?'cancelled':commitmentStates.includes('blocked')?'blocked':commitmentStates.some(state=>['pending','running'].includes(state))?'running':commitmentStates.includes('waiting')?'ready':result?'awaiting_review':'ready'
@@ -119,7 +121,7 @@ export function personalWork(s:ChatService,id:string):PersonalWorkTask{
  if(row.status==='active'){
   if(viewer==='invited')actions.push('accept','decline')
   if(full){
-   if(doc.workspaceSetup?canDeliverAssistantWorkspace(s,row):!workbenchJob||['pending_device','blocked'].includes(workbenchJob.status)&&workbenchJob.failure!=='authority_changed')actions.push('submit')
+   if(doc.workspaceSetup?canDeliverAssistantWorkspace(s,row)&&(!doc.workspaceSetup.automaticEdit||workbenchJob?.status==='blocked'||result?.changesRequested):!workbenchJob||['pending_device','blocked'].includes(workbenchJob.status)&&workbenchJob.failure!=='authority_changed')actions.push('submit')
    if(status!=='running'&&!project&&!doc.workspaceSetup)actions.push('run')
    if(viewer==='owner'){
     if(row.conversation_id&&isSocialGroup(s,String(row.conversation_id)))actions.push('invite')
@@ -184,23 +186,28 @@ export function workspaceAuthorize(s:ChatService,name:string,req:ChatRequest){
 }
 export function workspaceReplay(s:ChatService,name:string,previous:{data:{id:string}},req:ChatRequest){
  if(!workspaceCommands.includes(name))return null
- if(name==='updateAssistantWorkbenchSetup')return {data:updateAssistantWorkspaceSetup(s,req.params.id!,req.body as RequestFor<'updateAssistantWorkbenchSetup'>['body'],req.query.originals,true)}
+ if(name==='updateAssistantWorkbenchSetup')return {data:updateAssistantWorkspaceSetup(s,req.params.id!,req.body as RequestFor<'updateAssistantWorkbenchSetup'>['body'],req.query.originals,true,req.query.edit)}
  if(name==='blockAssistantWorkbenchJob'){
-  const job=assistantWorkbenchJob(s,req.params.id!);if(!job)fail('NOT_FOUND');return {data:job}
+  const job=automaticEditJob(s,req.params.id!)??assistantWorkbenchJob(s,req.params.id!);if(!job)fail('NOT_FOUND');return {data:job}
  }
  return {data:name==='publishCapability'||name==='withdrawCapability'?publication(s,previous.data.id):personalWork(s,previous.data.id)}
 }
 export function workspaceHandle(s:ChatService,name:string,req:ChatRequest):unknown{
  const id=req.params.id!,body=req.body as Record<string,unknown>
- if(name==='assistantWorkbenchJobs')return {data:assistantWorkbenchJobs(s)}
+ if(name==='assistantWorkbenchJobs'){
+  const jobs=assistantWorkbenchJobs(s)
+  return {data:req.query.edit==='html-v1'?[...automaticEditJobs(s,20),...jobs].slice(0,50):jobs}
+ }
  if(name==='assistantWorkbenchSetups'){
   const {deviceId,originals}=req.query as RequestFor<'assistantWorkbenchSetups'>['query']
   return {data:pendingAssistantWorkspaceSetups(s,deviceId,originals)}
  }
- if(name==='updateAssistantWorkbenchSetup')return {data:updateAssistantWorkspaceSetup(s,id,body as RequestFor<'updateAssistantWorkbenchSetup'>['body'],req.query.originals)}
+ if(name==='updateAssistantWorkbenchSetup')return {data:updateAssistantWorkspaceSetup(s,id,body as RequestFor<'updateAssistantWorkbenchSetup'>['body'],req.query.originals,false,req.query.edit)}
  if(name==='assistantWorkbenchChatSource')return {data:assistantWorkspaceChatSource(s,id,req.params.messageId!,req.query.originals)}
  if(name==='blockAssistantWorkbenchJob'){
   const b=body as RequestFor<'blockAssistantWorkbenchJob'>['body']
+  if(automaticEditJob(s,id))return {data:recordAutomaticEditOutcome(s,id,b.workbenchRequestId,b.reason)}
+  if(b.reason==='unsupported_input')fail('VALIDATION_ERROR')
   return {data:blockAssistantWorkbenchJob(s,id,b.workbenchRequestId,b.reason)}
  }
  if(name==='workbench'){
@@ -263,13 +270,15 @@ export function workspaceHandle(s:ChatService,name:string,req:ChatRequest):unkno
   message.turnId=turn.id;s.db.prepare('UPDATE chat_messages SET document=? WHERE id=?').run(JSON.stringify(legacyChatMessage(message)),message.id);doc.messageId=message.id;doc.turnId=turn.id;save(s,{...row,version:Number(row.version)+1},doc,false)
  }else if(name==='submitPersonalWorkResult'){
   if(!full||row.status!=='active'||!row.conversation_id)fail('FORBIDDEN');const group=s.conversation(String(row.conversation_id),false)
-  const sources=(body.sources??[]) as ResultSources,job=assistantWorkbenchJob(s,id)
+  const sources=(body.sources??[]) as ResultSources,edit=doc.workspaceSetup?.automaticEdit,job=edit?automaticEditJob(s,id):assistantWorkbenchJob(s,id)
   if(body.workbenchRequestId!==undefined&&(!owner||!job))fail('FORBIDDEN')
+  if(edit&&body.workbenchRequestId===undefined&&job?.status!=='blocked'&&!personalWork(s,id).result?.changesRequested)fail('INVALID_STATE')
   checkResultSources(s,id,sources,job?.format)
-  const messageId=typeof body.workbenchRequestId==='string'?recordAssistantWorkbenchResult(s,id,body.workbenchRequestId)
+  const messageId=typeof body.workbenchRequestId==='string'?(edit?recordAutomaticEditResult(s,id,body.workbenchRequestId,sources[0]!.locator):recordAssistantWorkbenchResult(s,id,body.workbenchRequestId))
    :doc.workspaceSetup?recordAssistantWorkspaceResult(s,row,String(body.text))
    :s.message(group.id,{senderContactId:s.human().id,origin:'human',text:String(body.text),mentions:[],resources:[],actionIds:[],turnId:null}).id
-  if(job&&body.workbenchRequestId===undefined)recordManualWorkbenchResult(s,id,messageId)
+  if(edit&&typeof body.workbenchRequestId==='string')edit.resultMessageId=messageId
+  if(job&&!edit&&body.workbenchRequestId===undefined)recordManualWorkbenchResult(s,id,messageId)
   doc.resultMessageId=messageId;doc.resultSources={messageId,sources};doc.acceptedMessageId=null;save(s,row,doc)
  }else if(name==='reviewPersonalWorkResult'){
   if(row.status!=='active')fail('INVALID_STATE');const work=personalWork(s,id),current=work.result;if(!current||current.messageId!==body.messageId)fail('VERSION_CONFLICT');if(current.changesRequested||work.workbenchJob&&!work.allowedActions.includes('review'))fail('INVALID_STATE')

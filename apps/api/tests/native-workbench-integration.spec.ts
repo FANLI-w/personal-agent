@@ -13,16 +13,17 @@ import { readConfig } from '../src/config.js'
 import { migrate, openDatabase, seed } from '../src/database.js'
 import { provisionTestAccounts } from '../src/auth.js'
 import { createServer } from '../src/server.js'
-import { ScopedMemorySnapshot, WorkContext } from '@research-agent-platform/contracts'
+import { ScopedMemorySnapshot, WorkContext, WorkbenchSetupGrant, WorkspaceSetupChatOriginal, workbenchHtmlEditMaxBytes } from '@research-agent-platform/contracts'
 
 const cleanup: Array<() => unknown | Promise<unknown>> = []
 afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn() })
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
 const client = path.join(repo, 'clients/openim')
 const loadDesktop = (name: string) => import(pathToFileURL(path.join(repo, 'integrations/deepseek-harness/desktop', name)).href)
-const nativeRuntime: any = { WorkContext, ScopedMemorySnapshot,
+const nativeRuntime: any = { WorkContext, ScopedMemorySnapshot, WorkbenchSetupGrant, WorkspaceSetupChatOriginal, workbenchHtmlEditMaxBytes,
   ...await loadDesktop('task-workspace.ts'), ...await loadDesktop('work-memory.ts'),
   ...await loadDesktop('team-execution.ts'), ...await loadDesktop('native-task-context.ts'),
+  ...await loadDesktop('device-identity.ts'),
   ...await loadDesktop('native-task-context-plugin.ts'),
   ...await loadDesktop('assistant-document-composer.ts'),
   ...await import(pathToFileURL(path.join(repo, 'packages/research-core/src/personal-preferences.ts')).href),
@@ -37,7 +38,7 @@ function nativeModule(file: string, dependencies: Record<string, unknown>, timer
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
   }).outputText
   vm.runInNewContext(source, {
-    module, exports: module.exports, process, Buffer, TextEncoder, URL, URLSearchParams, setTimeout, clearTimeout,
+    module, exports: module.exports, process, Buffer, TextEncoder, TextDecoder, URL, URLSearchParams, setTimeout, clearTimeout,
     setInterval: (fn: () => void, ms: number) => { const timer = setInterval(fn, ms); timers.push(timer); return timer }, clearInterval,
     require: (name: string) => name in dependencies ? dependencies[name] : require(name),
   })
@@ -66,7 +67,7 @@ async function fixture(advertiseScopedMemory = true) {
     const session = (await app.inject({ url: '/api/v1/auth/session', headers: { cookie } })).json().data
     clients.push({ cookie, csrf: session.csrfToken })
   }
-  const call = async (url: string, payload?: unknown, actor = 0) => app.inject({ method: payload === undefined ? 'GET' : 'POST', url: '/api/v1/' + url, headers: { origin: config.origin, cookie: clients[actor]!.cookie, 'x-csrf-token': clients[actor]!.csrf, 'idempotency-key': randomUUID(), 'x-acceptcat-work-rules': 'layers-v1' }, ...(payload === undefined ? {} : { payload: payload as any }) })
+  const call = async (url: string, payload?: unknown, actor = 0, headers: Record<string, string> = {}) => app.inject({ method: payload === undefined ? 'GET' : 'POST', url: '/api/v1/' + url, headers: { origin: config.origin, cookie: clients[actor]!.cookie, 'x-csrf-token': clients[actor]!.csrf, 'idempotency-key': randomUUID(), 'x-acceptcat-work-rules': 'layers-v1', ...headers }, ...(payload === undefined ? {} : { payload: payload as any }) })
   const own = await call('chat/personal-conversation', {})
   expect(own.statusCode, own.body).toBe(200)
   const conversation = own.json().data.conversation
@@ -93,11 +94,12 @@ async function fixture(advertiseScopedMemory = true) {
   const target = { kind: 'personal', taskId: task.id }
   const handlers = new Map<string, (...args: any[]) => Promise<any>>()
   const sessions = new Set<string>(), events: any[] = [], rpcCalls: string[] = [], businessCalls: any[] = [], selected: string[] = [], timers: ReturnType<typeof setInterval>[] = []
+  const prompts: any[] = []
   let route = `#/dsh?task=${task.id}&taskKind=personal`, running = false, valid = true, currentActor = 0
   const work = path.join(root, 'work'); mkdirSync(work)
   const material = path.join(root, 'selected-material.txt'); writeFileSync(material, 'VERIFIED MATERIAL CONTENT')
   let picker = [work]
-  type Reply = { status: number; body: string; headers?: Record<string, unknown> }
+  type Reply = { status: number; body: string | Buffer; headers?: Record<string, unknown> }
   const request = (resolve: (body: string | undefined, headers: Record<string, string>) => Promise<Reply> | Reply) => {
     const req = new EventEmitter() as any, headers: Record<string, string> = {}
     req.setHeader = (key: string, value: string) => { headers[key.toLowerCase()] = value }
@@ -116,7 +118,7 @@ async function fixture(advertiseScopedMemory = true) {
       const response = await app.inject({ method: method as any, url, headers: { ...headers, cookie: clients[currentActor]!.cookie, origin: config.origin }, ...(body ? { payload: JSON.parse(body) } : {}) })
       const responseHeaders = { ...response.headers }
       if (!advertiseScopedMemory) delete responseHeaders['x-acceptcat-scoped-memory']
-      return { status: response.statusCode, body: response.body, headers: responseHeaders }
+      return { status: response.statusCode, body: response.rawPayload, headers: responseHeaders }
     }),
   }
   const electron = {
@@ -127,44 +129,164 @@ async function fixture(advertiseScopedMemory = true) {
       let value: any = {}
       if (method === 'workspace/create') value = { workspace: { workspaceId: 'local_fixture' } }
       if (method === 'session/create') { sessions.add(args.sessionId); value = { sessionId: args.sessionId } }
-      if (method === 'session/projections') value = sessions.has(args.sessionId) ? { kind: 'sequenced', asOfSeq: Math.max(0, ...events.map(event => event.seq)) } : null
+      if (method === 'session/projections') value = sessions.has(args.sessionId) ? { kind: 'sequenced', asOfSeq: Math.max(0, ...events.map(event => event.seq)), values: { permissions: { currentValue: 'workspace-write' } } } : null
       if (method === 'session/page') value = { records: events.filter(event => event.seq <= args.throughSeq).map(event => ({ event })), hasMore: false }
       if (method === 'session/list') value = { items: [...sessions].map(sessionId => ({ sessionId, running })) }
+      if (method === 'session/prompt') { prompts.push(args); running = true }
       return { status: 200, body: JSON.stringify({ result: { ok: true, value } }) }
     }) },
   }
   const bridge = nativeModule('taskDshManage.ts', {
     electron, './localDshRuntime': nativeRuntime, './localFolderManage': { authority: (event: any) => ({ contents: event.sender }) },
     './assistantWorkbenchOutput': nativeModule('assistantWorkbenchOutput.ts', {
-      electron, '../utils/dshPlugin': { researchPlugin: { name: 'dsh-research-workbench', version: '0.7.2' } },
+      electron, './localDshRuntime': nativeRuntime, '../utils/dshPlugin': { researchPlugin: { name: 'dsh-research-workbench', version: '0.7.2' } },
     }),
     './teamLibraryManage': { teamLibraryContext: () => { throw Error('No Git library requested') } },
     '../utils/localLibrary': { localLibraryPaths: async () => [], personalLibraryPaths: async () => [] },
   }, timers)
-  const hooks = bridge.registerTaskDshBridge(async () => ({ account, session: {}, origin: 'http://127.0.0.1:9' }), async (id: string) => { selected.push(id) })
+  const hooks = bridge.registerTaskDshBridge(async () => ({ account, session: {}, origin: 'http://127.0.0.1:9', workbenchReady: relay.workbenchReady() }), async (id: string) => { selected.push(id) })
   cleanup.push(() => timers.forEach(clearInterval))
   const event = { sender: { getURL: () => 'http://renderer.invalid/' + route } }
   const ipc = (name: string, ...args: any[]) => handlers.get(name)!(event, target, ...args)
+  const poll = () => handlers.get('local-dsh-run-pending-assistant-workbench-jobs')!(event, 'member_A')
   const relayModule = nativeModule('localDshAccount.ts', {
     electron, './localDshRuntime': nativeRuntime, './localFolderManage': {}, './windowManage': {}, './desktopAccount': {}, '../utils/desktopServer': {},
   })
   const relay = await relayModule.createDshRelay(account, hooks)
   cleanup.push(() => relay.close())
   const listeners: Record<string, (...args: any[]) => any> = {}, registrations: any[] = [], plugin: any = {}, warnings: string[] = []
+  const tools = new Map<string, any>(); let toolGuard: (input: unknown) => string | undefined
   vm.runInNewContext(nativeRuntime.nativeTaskContextPlugin.replace(/export const name/, 'const name').replace(/export function apply/, 'function apply') + '\nplugin.apply=apply;', { plugin, Map, Promise, AbortSignal, process: { env: { ACCEPTCAT_DSH_TOKEN: relay.secret } }, fetch })
   plugin.apply({ inject: (names: string[], callback: any) => {
     if (names.includes('systemPrompt')) callback({ effect: (fn: any) => fn(), systemPrompt: { context: (entry: any) => registrations.push(entry) } })
+    if (names.includes('tools')) callback({ effect: () => {}, tools: {
+      guard: (guard: typeof toolGuard) => { toolGuard = guard; return () => {} },
+      register: (tool: any) => { tools.set(tool.name, tool); return () => {} },
+    } })
   }, on: (name: string, fn: any) => { listeners[name] = fn }, effect: () => {}, logger: { warn: (text: string) => warnings.push(text) } }, { baseURL: relay.baseURL })
   const preStep = async (sessionId: string) => { await listeners['agent/pre-step']!({ agent: { session: { id: sessionId } } }, async () => ({ kind: 'continue' })); return registrations[0].text({ scope: { session: { id: sessionId } } }) as string }
+  const assembleTools = async (id: string, names: string[]) => {
+    const assembly = { tools: names.map(name => ({ name })) }
+    const result = await listeners['system-prompt/assemble']!(assembly, { scope: { session: { id } } }, async () => assembly)
+    return result.tools.map((tool: { name: string }) => tool.name)
+  }
   const feedback = async (sessionId: string, text: string, source = 'user') => {
     const event = { type: 'user/message', seq: events.length + 1, time: Date.now(), data: { id: 'native_' + randomUUID(), source: { kind: source }, content: [{ type: 'text', text }] } }
     events.push(event); listeners['session/event']!({ id: sessionId }, event)
     return preStep(sessionId)
   }
-  return { root, db, call, target, account, ipc, hooks, relay, events, rpcCalls, businessCalls, selected, preStep, feedback, registrations, warnings, conversation, message, work, material,
+  return { root, db, call, target, account, ipc, hooks, relay, poll, events, prompts, tools, toolGuard: (input: unknown) => toolGuard(input), rpcCalls, businessCalls, selected, preStep, assembleTools, feedback, registrations, warnings, conversation, message, work, material,
     set: (value: { route?: string; running?: boolean; valid?: boolean; actor?: number; picker?: string[] }) => { if (value.route !== undefined) route = value.route; if (value.running !== undefined) running = value.running; if (value.valid !== undefined) valid = value.valid; if (value.actor !== undefined) currentActor = value.actor; if (value.picker) picker = value.picker },
   }
 }
+
+const editHeaders = { 'x-acceptcat-workbench-edit': 'html-v1', 'x-acceptcat-workbench-jobs': 'jobs-v1', 'x-acceptcat-task-files': 'files-v1' }
+
+it('a single private HTML commission runs in the desktop background and returns its verified revision', async () => {
+  const f = await fixture()
+  const instructions = '把这个网页的标题改成“阶段成果”，其他地方别动。'
+  const original = '\ufeff<!doctype html>\r\n<title>研究项目</title>\r\n<h1>项目进度</h1>\r\n<p>原有说明</p>\r\n'
+  const revised = original.replace('<h1>项目进度</h1>', '<h1>阶段成果</h1>')
+  const sent = await f.call(`chat/conversations/${f.conversation.id}/agent-files`, {
+    filename: '组会网页.html', mediaType: 'text/html', contentBase64: Buffer.from(original).toString('base64'), text: instructions,
+  }, 0, editHeaders)
+  expect(sent.statusCode, sent.body).toBe(201)
+  const { message } = sent.json().data
+  const pending = await f.call('me/workbench-jobs?edit=html-v1')
+  expect(pending.statusCode, pending.body).toBe(200)
+  expect(pending.json().data).toHaveLength(1)
+  const [{ taskId, requestId }] = pending.json().data
+  const taskPath = `work/tasks/${taskId}`
+  expect((await f.call('me/workbench-jobs')).json().data).toEqual([])
+  expect((await f.call('me/workbench-jobs?edit=html-v1', undefined, 1)).json().data).toEqual([])
+  expect((await f.call(taskPath, undefined, 0, { 'x-acceptcat-workbench-jobs': 'jobs-v1', 'x-acceptcat-task-files': 'files-v1' })).json().data)
+    .not.toHaveProperty('workbenchJob')
+
+  f.set({ route: '#/chat' })
+  await expect.poll(() => f.relay.workbenchReady()).toBe(true)
+  await Promise.all([f.poll(), f.poll()])
+  expect(f.prompts).toHaveLength(1)
+  expect(f.prompts[0].content[0].text).toContain(instructions)
+  expect(f.selected).toEqual([])
+  const { sessionId } = f.prompts[0]
+  expect(sessionId).toMatch(/^acceptcat-job-html-/)
+  const schemas = ['acceptcat_workbench_sources', 'acceptcat_workbench_edit', 'acceptcat_workbench_write', 'subagent']
+  expect(await f.assembleTools(sessionId, schemas)).toEqual(schemas.slice(0, 2))
+  expect(await f.assembleTools('acceptcat-job-artifact', schemas)).toEqual([schemas[0], schemas[2]])
+  expect(await f.assembleTools('acceptcat-unmanaged', schemas)).toEqual(schemas)
+  await f.preStep(sessionId)
+  const agent = { session: { id: sessionId } }, signal = new AbortController().signal
+  const sources = f.tools.get('acceptcat_workbench_sources'), editor = f.tools.get('acceptcat_workbench_edit')
+  expect(f.toolGuard({ agent, name: 'shell' })).toBeTruthy()
+  expect(f.toolGuard({ agent, name: 'acceptcat_workbench_write' })).toBeTruthy()
+  expect(f.toolGuard({ agent, name: 'acceptcat_workbench_edit' })).toBeUndefined()
+  const input = JSON.parse(await sources.execute({}, { agent }))
+  expect(input.files).toEqual([{ filename: '组会网页.html', html: original }])
+  await expect(editor.execute({ replacements: [{ oldText: '不存在的片段', newText: '跳过' }] }, { agent, signal })).rejects.toThrow()
+  await editor.execute({ replacements: [{ oldText: '<h1>项目进度</h1>', newText: '<h1>阶段成果</h1>' }] }, { agent, signal })
+  await expect(editor.execute({ replacements: [{ oldText: '<h1>项目进度</h1>', newText: '<h1>错误版本</h1>' }] }, { agent, signal })).rejects.toThrow()
+  expect((await f.call(taskPath, undefined, 0, editHeaders)).json().data.result).toBeNull()
+
+  f.events.push({ type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { source: { kind: 'user', rpcId: requestId } } },
+    { type: 'assistant/message', seq: 3, data: { message: { content: [{ type: 'text', text: 'raw model trace should stay in the workbench' }] } } },
+    { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } })
+  f.set({ running: false })
+  await expect.poll(async () => (await f.call(`work-execution/personal/${taskId}`)).json().data.execution.phase,
+    { interval: 250, timeout: 7_500 }).toBe('finished')
+  await f.poll(); await f.poll()
+  expect(f.prompts).toHaveLength(1)
+  const result = (await f.call(taskPath, undefined, 0, editHeaders)).json().data
+  expect(result.status).toBe('awaiting_review')
+  expect(result.result.summary).toBe('页面主标题已改成「阶段成果」，其余内容保持原样。')
+  const resultPath = `chat/conversations/${f.conversation.id}/messages/${result.result.messageId}`
+  const resultMessage = await f.call(`${resultPath}/details`)
+  expect(resultMessage.json().data).toMatchObject({ message: { origin: 'service', text: result.result.summary }, replyTo: { messageId: message.id } })
+  expect(resultMessage.body).not.toContain('raw model trace')
+  expect((await f.call(`${resultPath}/project-notice?workbench=result-v2`)).json().data).toMatchObject({
+    taskId, kind: 'workbench_result', receipt: { sources: result.result.sources, summary: result.result.summary },
+  })
+  const [{ locator, label }] = result.result.sources
+  expect(label).toBe('修订稿-组会网页.html')
+  const [, fileId] = locator.split(':')
+  const content = await f.call(`research-library/files/${fileId}/content?version=1`)
+  expect(content.statusCode).toBe(200)
+  expect(content.rawPayload).toEqual(Buffer.from(revised))
+  expect((await f.call(`research-library/files/${fileId}/content?version=1`, undefined, 1)).statusCode).toBe(404)
+  expect(f.businessCalls.filter(call => call.url.endsWith(`/work/tasks/${taskId}/result`))).toHaveLength(1)
+})
+
+it('an interrupted automatic edit returns one short failure receipt without a submitted file', async () => {
+  const f = await fixture()
+  const sent = await f.call(`chat/conversations/${f.conversation.id}/agent-files`, {
+    filename: '进度.html', mediaType: 'text/html', contentBase64: Buffer.from('<h1>项目进度</h1>').toString('base64'),
+    text: '把这个网页的标题改成“阶段成果”，其他地方别动。',
+  }, 0, editHeaders)
+  expect(sent.statusCode, sent.body).toBe(201)
+  const [{ taskId, requestId }] = (await f.call('me/workbench-jobs?edit=html-v1')).json().data
+  const executionPath = `work-execution/personal/${taskId}`
+  f.set({ route: '#/chat' })
+  await expect.poll(() => f.relay.workbenchReady()).toBe(true)
+  await f.poll()
+  expect(f.prompts).toHaveLength(1)
+  const { execution } = (await f.call(executionPath)).json().data
+  const failure = { phase: 'failed', requestId, executionId: execution.id, deviceId: execution.deviceId }
+  expect((await f.call(`${executionPath}/report`, failure, 1)).statusCode).toBe(404)
+  expect((await f.call(`${executionPath}/report`, failure)).statusCode).toBe(200)
+  expect((await f.call(`${executionPath}/report`, failure)).statusCode).toBe(200)
+  await f.poll()
+  const work = (await f.call(`work/tasks/${taskId}`, undefined, 0, editHeaders)).json().data
+  expect(work).toMatchObject({ status: 'blocked', workbenchJob: { failure: 'execution_failed' }, result: null })
+  const stored = f.db.prepare("SELECT json_extract(document,'$.workspaceSetup.automaticEdit.failureMessageId') failureId FROM personal_work_tasks WHERE id=?").get(taskId)!
+  const failurePath = `chat/conversations/${f.conversation.id}/messages/${stored.failureId}`
+  const detail = (await f.call(`${failurePath}/details`)).json().data
+  expect(detail).toMatchObject({ message: { text: '这次修改中断了，还没有交付文件。可以打开任务查看原因。' },
+    replyTo: { messageId: sent.json().data.message.id } })
+  expect((await f.call(`${failurePath}/project-notice?workbench=result-v2`)).json().data).toEqual({ taskId, kind: 'workbench_failure' })
+  expect(f.db.prepare("SELECT COUNT(*) count FROM chat_messages WHERE conversation_id=? AND json_extract(document,'$.text')=?")
+    .get(f.conversation.id, detail.message.text)?.count).toBe(1)
+  expect(f.businessCalls.filter(call => call.url.endsWith(`/work/tasks/${taskId}/result`))).toHaveLength(0)
+})
 
 it('automatic native attachment reaches the real pre-step hook with verified discussion, material path and applicable private habit', async () => {
   const f = await fixture(), opened = await f.ipc('task-dsh-open', true)

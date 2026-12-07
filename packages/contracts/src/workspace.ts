@@ -1,15 +1,16 @@
 import {z} from 'zod'
-import {Id,Title,Text,Version,Instant,ErrorResponse,errorStatus,data,page,WorkbenchArtifactFormat} from './models.js'
+import {Id,Title,Text,Version,Instant,ErrorResponse,errorStatus,data,page,WorkbenchArtifactFormat,WorkResultSource} from './models.js'
 import {Contact,Conversation} from './chat.js'
 import {WorkbenchSetupGrant,WorkspaceSetupOriginal,WorkspaceSetupChatOriginal} from './workbench-setup.js'
-export {WorkbenchSetupGrant,WorkspaceSetupChatOriginal} from './workbench-setup.js'
+export {WorkbenchSetupGrant,WorkspaceSetupChatOriginal,workbenchHtmlEditMaxBytes} from './workbench-setup.js'
+export {WorkResultSource} from './models.js'
 
 export const WorkspacePerson=z.strictObject({contactId:Id,displayName:Title,kind:z.enum(['human','agent']),status:z.enum(['invited','accepted','declined','revoked'])})
-export const WorkResultSource=z.strictObject({kind:z.literal('note'),locator:z.string().regex(/^research-library:([A-Za-z0-9_-]+):v([1-9][0-9]*):([a-f0-9]{64})$/),label:Title})
-export const WorkbenchJobFailure=z.enum(['missing_input','missing_output','invalid_output','execution_failed','execution_stopped','authority_changed'])
+export const WorkbenchJobFailure=z.enum(['missing_input','missing_output','invalid_output','execution_failed','execution_stopped','authority_changed','unsupported_input'])
 export const WorkbenchJob=z.strictObject({
  requestId:Id,status:z.enum(['pending_device','running','awaiting_review','completed','cancelled','blocked']),
- format:WorkbenchArtifactFormat,instructions:Text,acceptanceCriteria:z.string().trim().min(1).max(1000),
+ format:WorkbenchArtifactFormat.or(z.literal('html')),instructions:Text,acceptanceCriteria:z.string().trim().min(1).max(1000),
+ chatSource:WorkspaceSetupChatOriginal.optional(),
  sourceFiles:z.array(z.strictObject({id:Id,version:Version,sha256:z.string().regex(/^[a-f0-9]{64}$/)})).max(5).optional(),
  failure:WorkbenchJobFailure.optional(),
 })
@@ -22,11 +23,12 @@ export type PersonalWorkTask=z.infer<typeof PersonalWorkTask>
 export type WorkbenchCard=z.infer<typeof WorkbenchCard>
 export type CapabilityPublication=z.infer<typeof CapabilityPublication>
 const empty=z.strictObject({}),id=z.strictObject({id:Id}),headers=z.strictObject({'Idempotency-Key':z.string().regex(/^[A-Za-z0-9_-]{16,128}$/)}),pagination=z.strictObject({cursor:z.string().max(2048).optional(),limit:z.number().int().min(1).max(100).default(30)})
-const workbenchSetupProtocol=z.strictObject({originals:z.enum(['chat-v1','chat-v2']).optional()})
+const htmlEditProtocol=z.strictObject({edit:z.literal('html-v1').optional()})
+const workbenchSetupProtocol=htmlEditProtocol.extend({originals:z.enum(['chat-v1','chat-v2']).optional()})
 function route<P extends z.ZodType,Q extends z.ZodType,B extends z.ZodType,R extends z.ZodType>(method:'GET'|'POST',path:string,params:P,query:Q,body:B,response:R,status:number,rule:string,idempotent=method!=='GET'){return {method,path:'/api/v1'+path,stage:'CHAT1' as const,implemented:true,access:'session',status,rule,idempotent,request:z.strictObject({params,query,headers:idempotent?headers:empty,body}),response,errors:ErrorResponse,errorStatuses:errorStatus}}
 export const workspaceRoutes={
  workbench:route('GET','/me/workbench',empty,pagination.extend({category:z.enum(['all','ongoing','awaiting_me','completed','scheduled']).default('all')}),z.null(),page(WorkbenchCard),200,'Aggregate current authorized research tasks, durable personal work and actual schedules; successful execution requires explicit result acceptance before completed.'),
- assistantWorkbenchJobs:route('GET','/me/workbench-jobs',empty,empty,z.null(),data(z.array(z.strictObject({taskId:Id,requestId:Id})).max(50)),200,'Owner-only bounded list of pending or recoverable desktop jobs. Read exact job details separately with current task authority.'),
+ assistantWorkbenchJobs:route('GET','/me/workbench-jobs',empty,htmlEditProtocol,z.null(),data(z.array(z.strictObject({taskId:Id,requestId:Id})).max(50)),200,'Owner-only bounded list of pending or recoverable desktop jobs. HTML edit jobs require edit=html-v1.'),
  assistantWorkbenchSetups:route('GET','/me/workbench-setups',empty,workbenchSetupProtocol.extend({deviceId:Id}),z.null(),data(z.array(z.strictObject({taskId:Id,requestId:Id})).max(20)),200,'Current owner and installation only. Queues task workspace creation and the transfer of a specifically identified, authorized original. Does not execute a model or accept a result.'),
  updateAssistantWorkbenchSetup:route('POST','/work/tasks/{id}/workbench-setup',id,workbenchSetupProtocol,z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('claim'),requestId:Id,deviceId:Id}),
@@ -41,7 +43,7 @@ export const workspaceRoutes={
  invitePersonalWorkContact:route('POST','/work/tasks/{id}/invite',id,empty,z.strictObject({expectedVersion:Version,contactId:Id}),data(PersonalWorkTask),200,'Owner invites an accepted contact; Agent participation remains subject to its owner accepting the canonical group invitation.'),
  runPersonalWorkTask:route('POST','/work/tasks/{id}/run',id,empty,z.strictObject({expectedVersion:Version,agentContactId:Id}),data(PersonalWorkTask),200,'Owner/accepted human explicitly submits the full task goal to a joined local Agent using the sender model and bounded4000/90 budget; no external implicit forwarding or tool execution.'),
  submitPersonalWorkResult:route('POST','/work/tasks/{id}/result',id,empty,z.strictObject({expectedVersion:Version,text:Text,sources:z.array(WorkResultSource).max(5).optional(),workbenchRequestId:Id.optional()}),data(PersonalWorkTask),200,'Submit actual result to the canonical conversation for owner review. A desktop request must match the current owner job, a finished execution, and its linked task-scoped output.'),
- blockAssistantWorkbenchJob:route('POST','/work/tasks/{id}/workbench-job/blocked',id,empty,z.strictObject({workbenchRequestId:Id,reason:z.enum(['missing_output','invalid_output'])}),data(WorkbenchJob),200,'Owner records a verified terminal desktop run with missing or invalid output. No result or completion is created.'),
+ blockAssistantWorkbenchJob:route('POST','/work/tasks/{id}/workbench-job/blocked',id,empty,z.strictObject({workbenchRequestId:Id,reason:z.enum(['missing_output','invalid_output','unsupported_input'])}),data(WorkbenchJob),200,'Owner records an unsupported HTML original or a terminal desktop run with missing or invalid output. No result or completion is created.'),
  reviewPersonalWorkResult:route('POST','/work/tasks/{id}/review',id,empty,z.strictObject({expectedVersion:Version,messageId:Id,decision:z.enum(['accept','request_changes']),comment:z.string().trim().max(8000).optional()}),data(PersonalWorkTask),200,'Owner reviews the current exact authorized canonical result. Only acceptance marks completed.'),
  cancelPersonalWorkTask:route('POST','/work/tasks/{id}/cancel',id,empty,z.strictObject({expectedVersion:Version}),data(PersonalWorkTask),200,'Owner cancellation fences active associated turns and preserves messages, usage and results.'),
  capabilityPublications:route('GET','/capability-square',empty,pagination.extend({view:z.enum(['public','mine']).default('public'),kind:z.enum(['all','human','agent']).default('all'),search:z.string().max(100).default('')}),z.null(),page(CapabilityPublication),200,'Only explicitly published, currently active owner capability profiles across spaces. No private memories, conversations or connection credentials. Current relationship actions are reprojected.'),

@@ -3,6 +3,7 @@ import { open, readFile } from "node:fs/promises";
 import path from "node:path";
 import { BrowserWindow } from "electron";
 import { researchPlugin } from "../utils/dshPlugin";
+const { workbenchHtmlEditMaxBytes } = require('./localDshRuntime') as typeof import('../../../../integrations/deepseek-harness/desktop/local-runtime');
 
 const officeParts = {
   pptx: "ppt/presentation.xml",
@@ -10,13 +11,39 @@ const officeParts = {
   xlsx: "xl/workbook.xml",
 } as const;
 
-export type AssistantWorkbenchFormat = keyof typeof officeParts | "pdf" | "tex";
+export type AssistantWorkbenchFormat = keyof typeof officeParts | "pdf" | "tex" | "html";
 
 export function isAssistantWorkbenchFormat(value: unknown): value is AssistantWorkbenchFormat {
-  return typeof value === "string" && (value === "pdf" || value === "tex" || Object.prototype.hasOwnProperty.call(officeParts, value));
+  return typeof value === "string" && (value === "pdf" || value === "tex" || value === "html" || Object.prototype.hasOwnProperty.call(officeParts, value));
+}
+
+export function readAssistantHtml(bytes: Buffer) {
+  if (!bytes.length || bytes.length > workbenchHtmlEditMaxBytes) throw Error('本次网页修改的文件超出大小限制。');
+  const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  if (text.includes('\0') || !/<[a-z][a-z0-9-]*(?:\s|\/?>)/i.test(text)) throw Error('文件无法作为 UTF-8 HTML 读取。');
+  return text;
+}
+
+export function applyAssistantHtmlEdits(original: string, value: unknown) {
+  const { replacements } = (value ?? {}) as { replacements?: { oldText?: unknown; newText?: unknown }[] };
+  if (!Array.isArray(replacements) || !replacements.length || replacements.length > 20)
+    throw Error('请给出 1 至 20 处需要替换的准确 HTML 片段。');
+  let revised = original;
+  for (const item of replacements) {
+    const { oldText, newText } = item ?? {};
+    if (typeof oldText !== 'string' || !oldText || typeof newText !== 'string') throw Error('网页替换片段无效。');
+    const at = revised.indexOf(oldText);
+    if (at < 0 || revised.indexOf(oldText, at + 1) >= 0) throw Error('请用更明确的完整片段定位网页修改。');
+    revised = revised.slice(0, at) + newText + revised.slice(at + oldText.length);
+  }
+  if (revised === original) throw Error('修订稿与原件一致，尚无修改可以交付。');
+  const bytes = Buffer.from(revised, 'utf8');
+  if (readAssistantHtml(bytes) !== revised) throw Error('修订稿包含无效的 UTF-8 文本。');
+  return bytes;
 }
 
 function hasExpectedFormat(bytes: Buffer, format: AssistantWorkbenchFormat) {
+  if (format === "html") return Boolean(readAssistantHtml(bytes));
   if (format === "pdf") {
     return /^%PDF-[12]\.\d/.test(bytes.subarray(0, 8).toString("ascii")) &&
       /%%EOF\s*$/.test(bytes.subarray(-1024).toString("ascii"));
@@ -124,7 +151,7 @@ async function printPdf(title: string, sections: Section[]) {
   } finally { stage.destroy(); }
 }
 
-export async function renderAssistantWorkbenchOutput(format: AssistantWorkbenchFormat, value: unknown, home: string) {
+export async function renderAssistantWorkbenchOutput(format: Exclude<AssistantWorkbenchFormat, 'html'>, value: unknown, home: string) {
   const document = value as Document | undefined;
   const text = (part: unknown, max: number) => typeof part === 'string' && part.trim().length > 0 && part.length <= max;
   if (!document || !text(document.title, 200)) throw Error('请提供有效的成果标题。');

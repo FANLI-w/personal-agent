@@ -10,7 +10,7 @@ export { LocalDshConfiguration, localDshPaths } from "../../../packages/contract
 export { TeamRepositoryBinding, TeamLibraryManifest, TeamLibraryEntry, TeamLibraryPath } from "../../../packages/contracts/src/team-library";
 export { ResearchCollection, ResearchFile } from "../../../packages/contracts/src/research-library";
 export { assistantLiteratureRoutes, LiteratureRecommendationFeed, WorkbenchLiteratureRecommendationFeed } from "../../../packages/contracts/src/assistant-literature";
-export { WorkbenchSetupGrant, WorkspaceSetupChatOriginal } from '../../../packages/contracts/src/workbench-setup';
+export { WorkbenchSetupGrant, WorkspaceSetupChatOriginal, workbenchHtmlEditMaxBytes } from '../../../packages/contracts/src/workbench-setup';
 
 export const supportedDshVersion = "0.2.1-rc.3";
 export type LocalDshState = {
