@@ -175,7 +175,7 @@ async function fixture(advertiseScopedMemory = true) {
     events.push(event); listeners['session/event']!({ id: sessionId }, event)
     return preStep(sessionId)
   }
-  return { root, db, call, target, account, ipc, hooks, relay, poll, events, prompts, tools, toolGuard: (input: unknown) => toolGuard(input), rpcCalls, businessCalls, selected, preStep, assembleTools, feedback, registrations, warnings, conversation, message, work, material,
+  return { root, db, call, target, account, ipc, hooks, relay, poll, events, prompts, tools, toolGuard: (input: unknown) => toolGuard(input), rpcCalls, businessCalls, selected, preStep, assembleTools, feedback, registrations, warnings, conversation, message, work, material, sessions,
     set: (value: { route?: string; running?: boolean; valid?: boolean; actor?: number; picker?: string[] }) => { if (value.route !== undefined) route = value.route; if (value.running !== undefined) running = value.running; if (value.valid !== undefined) valid = value.valid; if (value.actor !== undefined) currentActor = value.actor; if (value.picker) picker = value.picker },
   }
 }
@@ -201,6 +201,13 @@ it('a single private HTML commission runs in the desktop background and returns 
   expect((await f.call('me/workbench-jobs?edit=html-v1', undefined, 1)).json().data).toEqual([])
   expect((await f.call(taskPath, undefined, 0, { 'x-acceptcat-workbench-jobs': 'jobs-v1', 'x-acceptcat-task-files': 'files-v1' })).json().data)
     .not.toHaveProperty('workbenchJob')
+
+  f.target.taskId = taskId
+  const taskRoute = `#/dsh?task=${taskId}&taskKind=personal`
+  f.set({ route: taskRoute })
+  expect(await f.ipc('task-dsh-open', false)).toBeUndefined()
+  expect(f.rpcCalls).toEqual([])
+  expect(f.selected).toEqual([])
 
   f.set({ route: '#/chat' })
   await expect.poll(() => f.relay.workbenchReady()).toBe(true)
@@ -254,6 +261,18 @@ it('a single private HTML commission runs in the desktop background and returns 
   expect(content.rawPayload).toEqual(Buffer.from(revised))
   expect((await f.call(`research-library/files/${fileId}/content?version=1`, undefined, 1)).statusCode).toBe(404)
   expect(f.businessCalls.filter(call => call.url.endsWith(`/work/tasks/${taskId}/result`))).toHaveLength(1)
+
+  f.set({ route: taskRoute })
+  const rpcCount = f.rpcCalls.length
+  expect((await f.ipc('task-dsh-open', false)).binding.sessionId).toBe(sessionId)
+  expect(f.selected).toEqual([sessionId])
+  expect(f.rpcCalls.slice(rpcCount)).not.toContain('session/create')
+  expect(f.prompts).toHaveLength(1)
+  f.sessions.delete(sessionId)
+  await expect(f.ipc('task-dsh-open', false)).rejects.toThrow('DSH 会话需要恢复或迁移')
+  expect(f.selected).toEqual([sessionId])
+  expect(f.rpcCalls.slice(rpcCount)).not.toContain('session/create')
+  expect(f.prompts).toHaveLength(1)
 })
 
 it('an interrupted automatic edit returns one short failure receipt without a submitted file', async () => {

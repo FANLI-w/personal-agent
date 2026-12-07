@@ -116,7 +116,7 @@ const NavItem = ({
   researchFriendCount?: number;
 }) => {
   const navigate = useNavigate();
-  const locationPathname = useLocation().pathname;
+  const { pathname: locationPathname, search } = useLocation();
   const isActive = locationPathname === path || locationPathname.startsWith(`${path}/`);
 
   const unReadCount = useConversationStore((state) => state.unReadCount);
@@ -128,7 +128,7 @@ const NavItem = ({
   );
 
   const tryNavigate = () => {
-    if (isActive) {
+    if (isActive && (path !== "/dsh" || !search)) {
       return;
     }
 

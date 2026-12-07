@@ -64,29 +64,6 @@ export function readWorkbenchInstruction(
   return undefined;
 }
 
-/** A pointer only: task authority and its local binding are checked again on every resume. */
-export function recentWorkbenchKey(service: string, memberId: string, labId: string) {
-  return "acceptcat-workbench-recent:v1:" + JSON.stringify([service, memberId, labId]);
-}
-
-export function readRecentWorkbench(
-  storage: Pick<Storage, "getItem">,
-  key: string,
-): TaskTarget | undefined {
-  try {
-    const value = JSON.parse(storage.getItem(key) || "null");
-    if (
-      value &&
-      ["research", "personal"].includes(value.kind) &&
-      Id.safeParse(value.taskId).success
-    )
-      return { kind: value.kind, taskId: value.taskId };
-  } catch {
-    /* Storage may be unavailable; a recent task is optional. */
-  }
-  return undefined;
-}
-
 /** Input copies and provenance files never become deliverable suggestions. */
 export function workbenchOutputs(state?: DshTaskState) {
   if (!state) return [];
