@@ -3795,3 +3795,4 @@ HTTP 回归通过真实上传接口和正常附件回复，使用截图原话创
 - HTTP/SQLite 和桌面主进程集成检查覆盖从私聊传 HTML、后台调度、生成新文件、自动提交、原消息关联和逐字节下载。使用合成指令、材料和模型事件。另测执行中断、其他账号无权读取和重复轮询。
 - 使用 1.0.19 安装包中固定的 DSH 引擎、候选插件和本机合成模型复测。第一轮发现模型首次收到额外工具；改在建立会话和组装模型请求时限定工具。最终三次任务模型请求只列出读取授权原件和写入修订稿的两项工具。引擎调用两项工具后结束，原件与修订稿只有指定标题字节不同。保留了早期工具列表及被拒调用的证据。最终记录位于 Git 外 `D:/deepseek-agent/.runtime/assistant-packaged-dsh-tools-20261207/run-1796638460858/`。
 - 两种窗口宽度下验证原私聊回执。历史回执下载其当次版本，发生中断或权限变化时显示原因。截图和日志位于 Git 外 `D:/deepseek-agent/.runtime/assistant-private-receipt-20261207/`。候选版正式登录、真实模型及线上 API 联测尚待发布验收。
+- [PR #328](https://github.com/luoyan96/personal-agent/pull/328) 产品提交 `6ba4fa3a`。修正接口查询类型及旧契约版本断言后，本机 Windows 全量 `pnpm run ci` 通过，Vitest 1,343 项通过、1 项跳过。桌面构建、渲染端与 Electron 类型检查、两种尺寸的执行记录查看通过，托管 Windows 候选打包通过。首轮失败和最终日志均保留于 Git 外 `D:/deepseek-agent/.runtime/deepchat-private-assistant-20261207/`。
