@@ -184,11 +184,34 @@ async function fixture(advertiseScopedMemory = true) {
 
 const editHeaders = { 'x-acceptcat-workbench-edit': 'html-v1', 'x-acceptcat-workbench-jobs': 'jobs-v1', 'x-acceptcat-task-files': 'files-v1' }
 
-it('a single private HTML commission runs in the desktop background and returns its verified revision', async () => {
+it.each([
+  {
+    name: 'heading text from an older execution reply',
+    instructions: '把这个网页的标题改成“阶段成果”，其他地方别动。',
+    original: '\ufeff<!doctype html>\r\n<title>研究项目</title>\r\n<h1>项目进度</h1>\r\n<p>原有说明</p>\r\n',
+    oldText: '<h1>项目进度</h1>', newText: '<h1>阶段成果</h1>',
+    reply: 'raw model trace should stay in the workbench', historical: true,
+    summary: '页面主标题已改成「阶段成果」。',
+  },
+  {
+    name: 'heading color from the verified stylesheet and same-turn report',
+    instructions: '把冬季读书会的标题改成紫色。',
+    original: '<!doctype html><style>.event-title { color: black }</style><h1 class="event-title">冬季读书会</h1>',
+    oldText: 'color: black', newText: 'color: #7c3aed',
+    reply: '冬季读书会的标题已经改成紫色了。',
+    summary: '冬季读书会的标题已经改成紫色了。',
+  },
+  {
+    name: 'verified text from a partially completed commission',
+    instructions: '把正文改成“周五晚七点”，再加上报名表。',
+    original: '<!doctype html><h1>冬季读书会</h1><p>待定时间</p>',
+    oldText: '<p>待定时间</p>', newText: '<p>周五晚七点</p>',
+    reply: '正文已改成周五晚七点。报名表还没加。\n交付状态：部分完成',
+    summary: '正文已改成「周五晚七点」。还有部分改动没完成。',
+  },
+])('a private HTML commission returns $name', async ({ instructions, original, oldText, newText, reply, summary, historical }) => {
   const f = await fixture()
-  const instructions = '把这个网页的标题改成“阶段成果”，其他地方别动。'
-  const original = '\ufeff<!doctype html>\r\n<title>研究项目</title>\r\n<h1>项目进度</h1>\r\n<p>原有说明</p>\r\n'
-  const revised = original.replace('<h1>项目进度</h1>', '<h1>阶段成果</h1>')
+  const revised = original.replace(oldText, newText)
   const sent = await f.call(`chat/conversations/${f.conversation.id}/agent-files`, {
     filename: '组会网页.html', mediaType: 'text/html', contentBase64: Buffer.from(original).toString('base64'), text: instructions,
   }, 0, editHeaders)
@@ -232,14 +255,19 @@ it('a single private HTML commission runs in the desktop background and returns 
   const input = JSON.parse(await sources.execute({}, { agent }))
   expect(input.files).toEqual([{ filename: '组会网页.html', html: original }])
   await expect(editor.execute({ replacements: [{ oldText: '不存在的片段', newText: '跳过' }] }, { agent, signal })).rejects.toThrow()
-  await editor.execute({ replacements: [{ oldText: '<h1>项目进度</h1>', newText: '<h1>阶段成果</h1>' }] }, { agent, signal })
-  await expect(editor.execute({ replacements: [{ oldText: '<h1>项目进度</h1>', newText: '<h1>错误版本</h1>' }] }, { agent, signal })).rejects.toThrow()
+  await editor.execute({ replacements: [{ oldText, newText }] }, { agent, signal })
+  await expect(editor.execute({ replacements: [{ oldText, newText: '错误版本' }] }, { agent, signal })).rejects.toThrow()
   expect((await f.call(taskPath, undefined, 0, editHeaders)).json().data.result).toBeNull()
 
   f.events.push({ type: 'turn/start', seq: 1, data: { turn: 1 } },
-    { type: 'user/message', seq: 2, data: { source: { kind: 'user', rpcId: requestId } } },
-    { type: 'assistant/message', seq: 3, data: { message: { content: [{ type: 'text', text: 'raw model trace should stay in the workbench' }] } } },
-    { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } })
+    { type: 'user/message', seq: 2, data: { source: { kind: 'user', rpcId: requestId } } })
+  if (!historical) f.events.push(
+    { type: 'tool/call', seq: 3, data: { name: 'acceptcat_workbench_edit', callId: 'edit-call' } },
+    { type: 'tool/result', seq: 4, data: { message: { toolCallId: 'edit-call', isError: false } } },
+  )
+  f.events.push(
+    { type: 'assistant/message', seq: 5, data: { message: { content: [{ type: 'text', text: reply }] } } },
+    { type: 'turn/end', seq: 6, data: { turn: 1, reason: { kind: 'completed' } } })
   f.set({ running: false })
   await expect.poll(async () => (await f.call(`work-execution/personal/${taskId}`)).json().data.execution.phase,
     { interval: 250, timeout: 7_500 }).toBe('finished')
@@ -247,7 +275,7 @@ it('a single private HTML commission runs in the desktop background and returns 
   expect(f.prompts).toHaveLength(1)
   const result = (await f.call(taskPath, undefined, 0, editHeaders)).json().data
   expect(result.status).toBe('awaiting_review')
-  expect(result.result.summary).toBe('页面主标题已改成「阶段成果」，其余内容保持原样。')
+  expect(result.result.summary).toBe(summary)
   const resultPath = `chat/conversations/${f.conversation.id}/messages/${result.result.messageId}`
   const resultMessage = await f.call(`${resultPath}/details`)
   expect(resultMessage.json().data).toMatchObject({ message: { origin: 'service', text: result.result.summary }, replyTo: { messageId: message.id } })
@@ -262,13 +290,15 @@ it('a single private HTML commission runs in the desktop background and returns 
   expect(content.statusCode).toBe(200)
   expect(content.rawPayload).toEqual(Buffer.from(revised))
   expect((await f.call(`research-library/files/${fileId}/content?version=1`, undefined, 1)).statusCode).toBe(404)
-  expect(f.businessCalls.filter(call => call.url.endsWith(`/work/tasks/${taskId}/result`))).toHaveLength(1)
+  const submissions = f.businessCalls.filter(call => call.url.endsWith(`/work/tasks/${taskId}/result`))
+  expect(submissions).toHaveLength(1)
+  expect(submissions[0].body.text).toBe(historical ? '网页修订稿已交回，可以打开查看。' : reply)
   const day = nativeRuntime.localDelegationDate(result.createdAt)
   const record = await readFile(path.join(f.root, 'task-workspaces', f.account.identity, 'assistant-days', day, '当日记录.md'), 'utf8')
   expect(record).toContain(instructions)
   expect(record).toContain(result.result.summary)
   expect(record).toContain('修订稿\\-组会网页\\.html')
-  expect(record).toContain('执行会话的回复：raw model trace should stay in the workbench')
+  expect(record).toContain('执行会话的回复：' + reply.split('\n')[0])
 
   f.set({ route: taskRoute })
   const rpcCount = f.rpcCalls.length

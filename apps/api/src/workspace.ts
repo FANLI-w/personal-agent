@@ -274,7 +274,7 @@ export function workspaceHandle(s:ChatService,name:string,req:ChatRequest):unkno
   if(body.workbenchRequestId!==undefined&&(!owner||!job))fail('FORBIDDEN')
   if(edit&&body.workbenchRequestId===undefined&&job?.status!=='blocked'&&!personalWork(s,id).result?.changesRequested)fail('INVALID_STATE')
   checkResultSources(s,id,sources,job?.format)
-  const messageId=typeof body.workbenchRequestId==='string'?(edit?recordAutomaticEditResult(s,id,body.workbenchRequestId,sources[0]!.locator):recordAssistantWorkbenchResult(s,id,body.workbenchRequestId))
+  const messageId=typeof body.workbenchRequestId==='string'?(edit?recordAutomaticEditResult(s,id,body.workbenchRequestId,sources[0]!.locator,String(body.text)):recordAssistantWorkbenchResult(s,id,body.workbenchRequestId))
    :doc.workspaceSetup?recordAssistantWorkspaceResult(s,row,String(body.text))
    :s.message(group.id,{senderContactId:s.human().id,origin:'human',text:String(body.text),mentions:[],resources:[],actionIds:[],turnId:null}).id
   if(edit&&typeof body.workbenchRequestId==='string')edit.resultMessageId=messageId

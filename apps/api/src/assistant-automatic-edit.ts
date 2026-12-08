@@ -1,7 +1,7 @@
 import type { WorkbenchJob } from '@research-agent-platform/contracts'
 import { workbenchHtmlEditMaxBytes } from '@research-agent-platform/contracts'
-import { Parser } from 'htmlparser2'
 import type { ChatService } from './chat.js'
+import { summarizeHtmlDelivery } from './assistant-html-delivery.js'
 import { automaticEditTask, recordAssistantWorkspaceResult } from './assistant-workspace-setup.js'
 import { readAssistantChatOriginal } from './assistant-chat-originals.js'
 import { ApiError, fail } from './errors.js'
@@ -93,46 +93,7 @@ export function notifyAutomaticEditFailure(s: ChatService, taskId: string, reque
   }
 }
 
-function plainHtmlHeadings(html: string) {
-  const headings: { name: string; start: number; end: number; text: string }[] = []
-  const opaque = new Set(['template', 'noscript', 'textarea', 'xmp', 'iframe', 'object', 'svg', 'math']);
-  const pending: { name: string; start: number }[] = []
-  let ignored = 0
-  const parser = new Parser({
-    onopentag(name) {
-      if (opaque.has(name)) ignored++
-      if (!ignored && (name === 'title' || name === 'h1')) pending.push({ name, start: parser.endIndex + 1 })
-    },
-    onclosetag(name, implied) {
-      if (opaque.has(name)) ignored--
-      if (pending.at(-1)?.name !== name) return
-      const { start } = pending.pop()!
-      const end = parser.startIndex, text = html.slice(start, end)
-      if (!implied && /^[^&<>\r\n]+$/u.test(text)) headings.push({ name, start, end, text })
-    },
-  })
-  parser.end(html)
-  return headings
-}
-
-function summarizeHtmlChanges(original: string, revised: string) {
-  const before = plainHtmlHeadings(original), after = plainHtmlHeadings(revised)
-  if (before.length && before.length <= 2 && before.length === after.length) {
-    const allUnique = new Set(after.map(heading => heading.name)).size === after.length
-    const changes = after.filter((heading, index) => heading.text !== before[index]!.text)
-    const value = changes[0]?.text.trim()
-    const rebuild = [...after].reverse().reduce((text, heading, index) =>
-      text.slice(0, heading.start) + before[after.length - index - 1]!.text + text.slice(heading.end), revised)
-    if (allUnique && value && value.length <= 100 && !/[「」\p{Cc}\p{Cf}]/u.test(value) &&
-        changes.every(heading => heading.text.trim() === value) && rebuild === original) {
-      const label = changes.length === 2 ? '网页标题和页面主标题' : changes[0]!.name === 'h1' ? '页面主标题' : '网页标题'
-      return `${label}已改成「${value}」，其余内容保持原样。`
-    }
-  }
-  return '网页修订稿已交回，可以打开查看。'
-}
-
-export function recordAutomaticEditResult(s: ChatService, taskId: string, requestId: string, locator: string) {
+export function recordAutomaticEditResult(s: ChatService, taskId: string, requestId: string, locator: string, executionNote: string) {
   const { row, doc, setup, original } = automaticEditTask(s, taskId)
   if (doc.resultMessageId || setup.requestId !== requestId || !setup.sourceImported ||
     phase(s, taskId, requestId) !== 'finished') fail('INVALID_STATE')
@@ -146,7 +107,7 @@ export function recordAutomaticEditResult(s: ChatService, taskId: string, reques
   try {
     const html = decode.decode(result.bytes)
     if (html.includes('\0') || !/<[a-z][a-z0-9-]*(?:\s|\/?>)/i.test(html)) fail('VALIDATION_ERROR')
-    summary = summarizeHtmlChanges(decode.decode(readAssistantChatOriginal(original)), html)
+    summary = summarizeHtmlDelivery(decode.decode(readAssistantChatOriginal(original)), html, executionNote)
   } catch (error) {
     if (error instanceof ApiError) throw error
     fail('VALIDATION_ERROR')

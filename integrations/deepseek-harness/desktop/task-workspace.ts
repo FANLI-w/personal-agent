@@ -1166,6 +1166,7 @@ export class DshTaskWorkspace {
     maySubmit: boolean,
     workbenchRequestId?: string,
     sessionReply?: string,
+    htmlReply?: string,
   ) {
     if (
       typeof summary !== "string" ||
@@ -1232,6 +1233,7 @@ export class DshTaskWorkspace {
           ...(workbenchRequestId ? { workbenchRequestId, sessionId: b.sessionId } : {}),
           ...(typeof sessionReply === "string" && sessionReply ? { sessionReply: sessionReply.slice(0, 2000) } : {}),
           summary,
+          ...(htmlReply ? { htmlReply } : {}),
           names,
           files,
           uploaded: [],
@@ -1282,7 +1284,7 @@ export class DshTaskWorkspace {
           context.kind === "personal"
             ? await post(
                 `/api/v1/work/tasks/${context.taskId}/result`,
-                { expectedVersion: delivery.version, text: delivery.summary, ...(delivery.names.length ? { sources: (delivery.personalSources || []) } : {}),
+                { expectedVersion: delivery.version, text: delivery.htmlReply ?? delivery.summary, ...(delivery.names.length ? { sources: (delivery.personalSources || []) } : {}),
                   ...(delivery.workbenchRequestId ? { workbenchRequestId: delivery.workbenchRequestId } : {}) },
                 delivery.id
               )
