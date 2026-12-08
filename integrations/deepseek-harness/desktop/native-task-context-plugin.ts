@@ -1,8 +1,5 @@
 import { assistantDailySidebar } from "./assistant-daily-sidebar";
 
-// Anchor existing native transcripts to the original automatic HTML prompt.
-const assistantHtmlPromptPrefix = '用 acceptcat_workbench_sources 读取本轮唯一授权的原件 HTML 源码';
-
 /** Official local Cordis extension, loaded by the launch overlay. Private text
  * stays in memory and is keyed by the exact DSH Session, never by cwd. */
 export const nativeTaskContextPlugin = String.raw`
@@ -143,14 +140,13 @@ function apply(ctx){
   if(htmlBridge?.describeSource){
     const sourceNode='deepchat-html-source';
     // Project a sibling of the durable input so the native bubble and actions remain intact.
-    // The prompt prefix only scopes presentation. Main checks the task's exact request and source grant.
+    // Main matches this native message to the task's request and rechecks its source grant.
     ctx.uiConversation.events.register({
       kind:sourceNode,target:'chat',
       match:{'user/message':event=>{
-        const {id,source,content}=event.data;
-        const prompt=content?.[0];
-        return ['user','user-rpc'].includes(source?.kind)&&source.rpcId&&prompt?.type==='text'&&
-          prompt.text.startsWith(${JSON.stringify(assistantHtmlPromptPrefix)})
+        const {id,source}=event.data;
+        return event.surfaceOp==='append'&&['user','user-rpc'].includes(source?.kind)&&
+          typeof source.rpcId==='string'&&source.rpcId
           ? {id:String(id),role:'start'} : null;
       }},
       start:(_context,{event})=>({inputSeq:event.seq}),

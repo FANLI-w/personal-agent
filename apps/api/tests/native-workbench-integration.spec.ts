@@ -238,7 +238,18 @@ it.each([
   await expect.poll(() => f.relay.workbenchReady()).toBe(true)
   await Promise.all([f.poll(), f.poll()])
   expect(f.prompts).toHaveLength(1)
-  expect(f.prompts[0].content[0].text).toContain(instructions)
+  const modelInput = f.prompts[0].content[0].text
+  const policy = (await f.call(`work-context/personal/${taskId}`)).json().data
+  expect(modelInput.split(instructions)).toHaveLength(2)
+  expect(modelInput).toContain(policy.platform.content)
+  expect(modelInput).toContain('acceptcat_workbench_sources')
+  expect(modelInput).toContain('acceptcat_workbench_edit')
+  expect(modelInput).toContain('不覆盖已有文件')
+  expect(modelInput).toContain('保存一份修订后的 HTML 文件')
+  expect(modelInput).toContain('交付状态：部分完成')
+  expect(modelInput).toContain('交付状态：需要核对')
+  expect(modelInput).not.toContain('"kind":"task"')
+  expect(modelInput).not.toContain(taskId)
   expect(f.selected).toEqual([])
   const { sessionId } = f.prompts[0]
   expect(sessionId).toMatch(/^acceptcat-job-html-/)

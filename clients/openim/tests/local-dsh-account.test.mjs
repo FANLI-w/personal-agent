@@ -59,11 +59,13 @@ test('embedded workbench overrides the official DSH brand slots and supplies a r
     baseURL: 'http://127.0.0.1:1', model: 'fixture', protocol: 'openai-completions', maxTokens: 1000,
   }, avatar);
   const components = new Map();
+  const projections = new Map();
   const brandSlots = new Set(['sidebar.brand.mark', 'sidebar.brand.name', 'conversation.hero.brand.mark']);
   const element = (type, props) => ({ type, ...props });
-  const window = { dispatchEvent() {}, __ModuleLoader__: {
+  const window = { dispatchEvent() {}, __DSH_HTML_DELIVERY__: { describeSource() {} }, __ModuleLoader__: {
     load({ factory }) {
       factory(() => ({ jsx: element, jsxs: element })).apply({
+        uiConversation: { events: { register(definition) { projections.set(definition.kind, definition); } } },
         slots: {
           inject(name, callback) { callback()?.[Symbol.iterator]?.()?.next(); },
           register({ name, priority }, component) {
@@ -90,6 +92,22 @@ test('embedded workbench overrides the official DSH brand slots and supplies a r
   const delivery = renderDelivery({ sessionId, turn });
   assert.equal(delivery.sessionId, sessionId);
   assert.equal(delivery.seq, turn.end.seq);
+  const projection=projections.get('deepchat-html-source');
+  const event={ type:'user/message', surfaceOp:'append', seq:3, data:{
+    id:'input_3',source:{kind:'user',rpcId:'request_3'},
+    content:[{type:'text',text:'以下为 DeepChat 当前工作上下文。\n[{"kind":"platform"}]\n本次要求：改海报标题。'}],
+  } };
+  const match=projection.match['user/message'];
+  assert.equal(match(event)?.id,'input_3');
+  assert.equal(match({...event,data:{...event.data,content:[]}})?.id,'input_3');
+  assert.equal(match({...event,data:{...event.data,source:{kind:'runtime-context'}}}),null);
+  assert.equal(match({...event,surfaceOp:'replace'}),null);
+  const start={event,location:{kind:'turn'}};
+  const state=projection.start({},start);
+  const node=projection.buildViewNode({key:'item-3',id:'input_3',state,start});
+  const renderSource=components.get('conversation.chat.node');
+  assert.equal(renderSource({sessionId:'unmanaged-session',node}),null);
+  assert.equal(renderSource({sessionId,node}).seq,event.seq);
   const events = [];
   const tools = components.get('sidebar.panellist.actions')({
     entries: [
