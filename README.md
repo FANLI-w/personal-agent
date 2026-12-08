@@ -1,4 +1,4 @@
-<p align="center">
+﻿<p align="center">
   <img src="docs/assets/acceptcat-icon.png" width="104" height="104" alt="DeepChat 的大肥鱼头像" />
 </p>
 
@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://deepchat.acceptcat.com/">产品官网</a>
-  · <a href="https://deepchat.acceptcat.com/download/DeepChat_1.0.10.exe">下载 Windows 版</a>
+  · <a href="https://deepchat.acceptcat.com/download/DeepChat_1.0.23.exe">下载 Windows 版 · 1.0.23</a>
   · <a href="https://deepchat.acceptcat.com/download/DeepChat-0.4.0-preview-arm64.apk">下载 Android 预览版</a>
   · <a href="#四个模块">四个模块</a>
   · <a href="https://github.com/luoyan96/personal-agent/releases">发布说明</a>
