@@ -56,7 +56,7 @@ async function fixture(t, library, kind = "research", {
     net:{request:()=>respond(raw=>{
       const {method,payload}=JSON.parse(raw),args=payload.args.request;
       let value={};
-      if(method==='session/projections')value=sessionId===args.sessionId||nativeHistory.has(args.sessionId)?{kind:'sequenced',asOfSeq:(nativeHistory.get(args.sessionId)??events).at(-1)?.seq || 0,values:{permissions:{currentValue:permission}}}:null;
+      if(method==='session/projections')value=sessionId===args.sessionId||nativeHistory.has(args.sessionId)?{kind:'sequenced',asOfSeq:(nativeHistory.get(args.sessionId)??events).at(-1)?.seq || 0,values:{permissions:{currentValue:permission},workingDirectory:workDirectory}}:null;
       if(method==='workspace/create'){workDirectory=args.path;value={workspace:{workspaceId:'local'}};}
       if(method==='session/create'){sessionId=args.sessionId;createdSessions.push(sessionId);value={sessionId};}
       if(method==='session/page')value={records:(nativeHistory.get(args.address.sessionId)??events).filter(event=>event.seq<=args.throughSeq).map(event=>({event})),hasMore:false};
@@ -99,7 +99,7 @@ async function fixture(t, library, kind = "research", {
     }
     if(knownChatSource&&url.split('?')[0].endsWith(`/workbench-setup/chat-original/${knownChatSource.messageId}`))return {data:knownChatSource};
     if(url.endsWith('/workbench-job/blocked')){blocked.push(body);job.status='blocked';return{data:job};}
-    if(url==='/api/v1/work/tasks/synthetic-task')return{data:{id:target.taskId,title,goal,version:1,fileDeliverySupported,workbenchJob:job,allowedActions:canSubmit?['submit']:[],result:submissions.length?{sources:submissions.at(-1).sources||[]}:null,
+    if(url==='/api/v1/work/tasks/synthetic-task')return{data:{id:target.taskId,title,goal,version:1,createdAt:'2026-12-08T12:00:00',fileDeliverySupported,workbenchJob:job,allowedActions:canSubmit?['submit']:[],result:submissions.length?{sources:submissions.at(-1).sources||[]}:null,
       ...(instruction&&{owner:{contactId:'synthetic-owner'},conversationId:'assistant-chat',sourceConversationId:'assistant-chat',sourceMessageId:'document-request'})}};
     if(url==='/api/v1/chat/conversations/assistant-chat/messages/document-request/details')return {data:{version:1,withdrawn:false,
       message:{id:'document-request',conversationId:'assistant-chat',origin:'human',senderContactId:'synthetic-owner',text:instruction,resources:[]}}};
@@ -163,6 +163,10 @@ test('document task continuation hands the exact private request and copied orig
   f.set({ hash: '#/dsh?task=synthetic-task&taskKind=personal' });
   await f.call('task-dsh-open');
   const prepared = await f.call('task-dsh-attach-context');
+  assert.equal(path.basename(path.dirname(prepared.binding.directory)), '20261208');
+  const daily = await fs.readFile(path.join(path.dirname(prepared.binding.directory), '当日记录.md'), 'utf8');
+  assert.match(daily, /文档修改/);
+  assert.match(daily, /消息 document-request/);
   assert.equal(prepared.assistantDocumentComposer, true);
   assert.equal(f.selectedSessions.at(-1).sessionId, sessionId);
   const initial = f.selectedSessions.at(-1).composer;
@@ -277,9 +281,9 @@ test('native background claim creates one task workspace, then adds the verified
   await f.worker.pass();
   assert.deepEqual(f.worker.setupRequests.map(body=>body.action),['claim','ready']);
   assert.equal(f.worker.createdSessions.length,1);
-  const workspaceRoot=await fs.realpath(path.join(f.root,'task-workspaces',accountIdentity,'files'));
+  const workspaceRoot=await fs.realpath(path.join(f.root,'task-workspaces',accountIdentity,'assistant-days','20261208'));
   const workDirectory=await fs.realpath(f.worker.workDirectory());
-  assert.equal(path.relative(workspaceRoot,workDirectory),'personal-Synthetic-task-syntheti');
+  assert.equal(path.relative(workspaceRoot,workDirectory),'task-synthetic-task');
   assert.deepEqual(await fs.readdir(f.worker.workDirectory()),[]);
   assert.equal(f.worker.prompts.length,0);
   assert.equal(f.submissions.length,0);
@@ -703,7 +707,8 @@ test(`canonical personal job queues once on the correct account and delivers onl
   assert.ok(f.requests.includes('/api/v1/work-context/personal/synthetic-task'));
   assert.equal(f.requests.some(url=>url.endsWith('/scoped-memory')),false);
   const filename=`workbench-${assistantGrant.requestId}.${format}`;
-  assert.equal(path.basename(worker.workDirectory()),'synthetic-task');
+  assert.equal(path.basename(worker.workDirectory()),'task-synthetic-task');
+  assert.equal(path.basename(path.dirname(worker.workDirectory())),'20261208');
   const saved = await worker.save({title:'Scoped workbench test',sections:[{title:'Summary',body:'Verified fixture output.'}]});
   assert.equal(saved.filename,filename);
   const bytes = await fs.readFile(path.join(worker.workDirectory(),filename));

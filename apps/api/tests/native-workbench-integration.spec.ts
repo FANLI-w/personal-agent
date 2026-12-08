@@ -21,7 +21,7 @@ const repo = fileURLToPath(new URL('../../../', import.meta.url))
 const client = path.join(repo, 'clients/openim')
 const loadDesktop = (name: string) => import(pathToFileURL(path.join(repo, 'integrations/deepseek-harness/desktop', name)).href)
 const nativeRuntime: any = { WorkContext, ScopedMemorySnapshot, WorkbenchSetupGrant, WorkspaceSetupChatOriginal, workbenchHtmlEditMaxBytes,
-  ...await loadDesktop('task-workspace.ts'), ...await loadDesktop('work-memory.ts'),
+  ...await loadDesktop('task-workspace.ts'), ...await loadDesktop('work-memory.ts'), ...await loadDesktop('assistant-day-workspace.ts'),
   ...await loadDesktop('team-execution.ts'), ...await loadDesktop('native-task-context.ts'),
   ...await loadDesktop('device-identity.ts'),
   ...await loadDesktop('native-task-context-plugin.ts'),
@@ -93,7 +93,7 @@ async function fixture(advertiseScopedMemory = true) {
   expect(scoped.statusCode, scoped.body).toBe(200)
   const target = { kind: 'personal', taskId: task.id }
   const handlers = new Map<string, (...args: any[]) => Promise<any>>()
-  const sessions = new Set<string>(), events: any[] = [], rpcCalls: string[] = [], businessCalls: any[] = [], selected: string[] = [], timers: ReturnType<typeof setInterval>[] = []
+  const sessions = new Map<string, string>(), events: any[] = [], rpcCalls: string[] = [], businessCalls: any[] = [], selected: string[] = [], timers: ReturnType<typeof setInterval>[] = []
   const prompts: any[] = []
   let route = `#/dsh?task=${task.id}&taskKind=personal`, running = false, valid = true, currentActor = 0
   const work = path.join(root, 'work'); mkdirSync(work)
@@ -127,11 +127,11 @@ async function fixture(advertiseScopedMemory = true) {
     net: { request: () => request(body => {
       const { method, payload } = JSON.parse(body!), args = payload.args.request ?? payload.args._request; rpcCalls.push(method)
       let value: any = {}
-      if (method === 'workspace/create') value = { workspace: { workspaceId: 'local_fixture' } }
-      if (method === 'session/create') { sessions.add(args.sessionId); value = { sessionId: args.sessionId } }
-      if (method === 'session/projections') value = sessions.has(args.sessionId) ? { kind: 'sequenced', asOfSeq: Math.max(0, ...events.map(event => event.seq)), values: { permissions: { currentValue: 'workspace-write' } } } : null
+      if (method === 'workspace/create') value = { workspace: { workspaceId: args.path, title: path.basename(args.path) } }
+      if (method === 'session/create') { sessions.set(args.sessionId, args.workspaceId); value = { sessionId: args.sessionId } }
+      if (method === 'session/projections') value = sessions.has(args.sessionId) ? { kind: 'sequenced', asOfSeq: Math.max(0, ...events.map(event => event.seq)), values: { permissions: { currentValue: 'workspace-write' }, workingDirectory: sessions.get(args.sessionId) } } : null
       if (method === 'session/page') value = { records: events.filter(event => event.seq <= args.throughSeq).map(event => ({ event })), hasMore: false }
-      if (method === 'session/list') value = { items: [...sessions].map(sessionId => ({ sessionId, running })) }
+      if (method === 'session/list') value = { items: [...sessions.keys()].map(sessionId => ({ sessionId, running })) }
       if (method === 'session/prompt') { prompts.push(args); running = true }
       return { status: 200, body: JSON.stringify({ result: { ok: true, value } }) }
     }) },
@@ -261,6 +261,12 @@ it('a single private HTML commission runs in the desktop background and returns 
   expect(content.rawPayload).toEqual(Buffer.from(revised))
   expect((await f.call(`research-library/files/${fileId}/content?version=1`, undefined, 1)).statusCode).toBe(404)
   expect(f.businessCalls.filter(call => call.url.endsWith(`/work/tasks/${taskId}/result`))).toHaveLength(1)
+  const day = nativeRuntime.localDelegationDate(result.createdAt)
+  const record = await readFile(path.join(f.root, 'task-workspaces', f.account.identity, 'assistant-days', day, '当日记录.md'), 'utf8')
+  expect(record).toContain(instructions)
+  expect(record).toContain(result.result.summary)
+  expect(record).toContain('修订稿\\-组会网页\\.html')
+  expect(record).toContain('执行会话的回复：raw model trace should stay in the workbench')
 
   f.set({ route: taskRoute })
   const rpcCount = f.rpcCalls.length

@@ -1,3 +1,5 @@
+import { assistantDailySidebar } from "./assistant-daily-sidebar";
+
 /** Official local Cordis extension, loaded by the launch overlay. Private text
  * stays in memory and is keyed by the exact DSH Session, never by cwd. */
 export const nativeTaskContextPlugin = String.raw`
@@ -109,9 +111,10 @@ export function apply(ctx, config) {
 export function buildNativeTaskContextClient(brand: string) {
   return String.raw`
 window.__ModuleLoader__.load({id:'acceptcat-task-context',factory:(loadDshModule)=>{
-const inject=['sessions','uiWorkspace','layout','slots','conversation'${brand ? ",'locale'" : ''}];
+const inject=['sessions','workspaces','uiWorkspace','layout','slots','conversation'${brand ? ",'locale'" : ''}];
 function apply(ctx){
   ${brand}
+  ${assistantDailySidebar}
   ctx.effect(()=>{
     const info=ctx.layout?.panelInfo;
     const bridge=window.__DSH_WORKBENCH_PANEL__;

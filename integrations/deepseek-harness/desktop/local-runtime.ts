@@ -4,6 +4,7 @@ import path from "node:path";
 export { dshBrowserCompatibility } from "./browser-compat";
 export { prepareAccountProfile } from "./account-profile";
 export { DshTaskWorkspace, taskKey } from './task-workspace';
+export { assistantDaysDirectory, assistantDayKey, assistantDailyRecordName, localDelegationDate } from './assistant-day-workspace';
 export { localDeviceId } from './device-identity';
 // Bundle the shared wire schemas into this CJS entry: Electron 22 cannot require the ESM contracts package.
 export { LocalDshConfiguration, localDshPaths } from "../../../packages/contracts/src/local-dsh";
