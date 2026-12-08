@@ -36,6 +36,19 @@ if (process.isMainFrame && location.protocol === "http:" && location.hostname ==
     saveDraft: (sessionId: string, token: string, revision: number, value: string, changedAt: number) =>
       ipcRenderer.invoke("dsh-assistant-composer-draft", sessionId, token, revision, value, changedAt),
   });
+  contextBridge.exposeInMainWorld("__DSH_HTML_DELIVERY__", {
+    describe: (sessionId: string, endSeq: number) => ipcRenderer.invoke("dsh-html-delivery", sessionId, endSeq, false),
+    preview: (sessionId: string, endSeq: number) => fromUser(() => ipcRenderer.invoke("dsh-html-delivery", sessionId, endSeq, true)),
+    describeSource: (sessionId: string, inputSeq: number) => ipcRenderer.invoke("dsh-html-source", sessionId, inputSeq, false),
+    previewSource: (sessionId: string, inputSeq: number) => fromUser(() => ipcRenderer.invoke("dsh-html-source", sessionId, inputSeq, true)),
+  });
+  contextBridge.exposeInMainWorld("__DSH_ASSISTANT_DAYS__", {
+    root: () => ipcRenderer.invoke("dsh-assistant-days-root"),
+    record: (date: string) => fromUser(() => ipcRenderer.invoke("dsh-assistant-day-record", date)),
+  });
+  ipcRenderer.on("dsh-html-delivery-ready", (_event, value) => {
+    window.dispatchEvent(new CustomEvent("dsh-html-delivery-ready", { detail: value }));
+  });
   for (const channel of ["dsh-assistant-composer-files", "dsh-assistant-composer-clear"])
     ipcRenderer.on(channel, (_event, value) => {
       window.dispatchEvent(new CustomEvent(channel, { detail: value }));

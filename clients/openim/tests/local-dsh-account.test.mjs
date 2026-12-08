@@ -59,6 +59,7 @@ test('embedded workbench overrides the official DSH brand slots and supplies a r
     baseURL: 'http://127.0.0.1:1', model: 'fixture', protocol: 'openai-completions', maxTokens: 1000,
   }, avatar);
   const components = new Map();
+  const brandSlots = new Set(['sidebar.brand.mark', 'sidebar.brand.name', 'conversation.hero.brand.mark']);
   const element = (type, props) => ({ type, ...props });
   const window = { dispatchEvent() {}, __ModuleLoader__: {
     load({ factory }) {
@@ -66,7 +67,7 @@ test('embedded workbench overrides the official DSH brand slots and supplies a r
         slots: {
           inject(name, callback) { callback()?.[Symbol.iterator]?.()?.next(); },
           register({ name, priority }, component) {
-            if (name !== 'sidebar.panellist.actions' && name !== 'conversation.input.dock')
+            if (brandSlots.has(name))
               assert.ok(priority < 0, 'brand must precede the built-in slot at priority zero');
             components.set(name, component);
           },
@@ -81,6 +82,14 @@ test('embedded workbench overrides the official DSH brand slots and supplies a r
   const hero = components.get('conversation.hero.brand.mark')();
   assert.equal(hero.children.find(node => node.type === 'img').src, avatar);
   assert.ok(hero.children.some(node => node.type === 'span' && node.children.includes('？')));
+  const renderDelivery = components.get('conversation.chat.turnTail');
+  const sessionId = 'acceptcat-job-html-fixture';
+  const turn = { end: { seq: 7, data: { reason: { kind: 'completed' } } } };
+  assert.equal(renderDelivery({ sessionId: 'acceptcat-unrelated', turn }), null);
+  assert.equal(renderDelivery({ sessionId, turn: {} }), null);
+  const delivery = renderDelivery({ sessionId, turn });
+  assert.equal(delivery.sessionId, sessionId);
+  assert.equal(delivery.seq, turn.end.seq);
   const events = [];
   const tools = components.get('sidebar.panellist.actions')({
     entries: [

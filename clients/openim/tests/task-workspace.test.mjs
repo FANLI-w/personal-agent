@@ -25,7 +25,7 @@ vm.runInNewContext(
     clearTimeout,
   },
 );
-const { DshTaskWorkspace } = module.exports;
+const { DshTaskWorkspace, localDelegationDate } = module.exports;
 const context = {
   kind: "research",
   taskId: "task_synthetic",
@@ -43,7 +43,8 @@ async function fixture(t) {
   const rpc = async (method, args) => {
     calls.push({ method, args });
     if (method === "session/projections")
-      return sessions.has(args.sessionId) ? { kind: "sequenced", asOfSeq: 0 } : null;
+      return sessions.has(args.sessionId) ? { kind: "sequenced", asOfSeq: 0,
+        values: { permissions: { currentValue: "workspace-write" }, workingDirectory: sessions.get(args.sessionId).workspaceId } } : null;
     if (method === "workspace/create") return { workspace: { workspaceId: args.path } };
     if (method === "session/create") {
       sessions.set(args.sessionId, args);
@@ -82,6 +83,58 @@ test("concurrent open and restart recover the exact task session; another task h
   const c = await f.store.open({ ...context, taskId: "other" });
   assert.notEqual(a.directory, c.directory);
   assert.notEqual(a.sessionId, c.sessionId);
+});
+
+test("new personal delegations share a date workspace, keeping permissions, restarts, and delivery receipts per task", async (t) => {
+  const { root, store, restart, sessions, calls } = await fixture(t);
+  const local = new Date(2026, 11, 8, 0, 2);
+  assert.equal(localDelegationDate(local.toISOString()), "20261208");
+  const task = (taskId, title, date = "20261208") => ({
+    ...context, kind: "personal", taskId, title,
+    assistantDelegation: { date, conversationId: "synthetic-private-chat", messageId: "request-" + taskId },
+  });
+  const [slides, page, tomorrow] = await Promise.all([
+    store.open(task("slides", "组会讲稿"), undefined, true),
+    store.open(task("web", "主页修订"), undefined, "html"),
+    store.open(task("next", "下一天的资料", "20261209"), undefined, true),
+  ]);
+  const day = path.join(await fs.realpath(root), "assistant-days", "20261208");
+  assert.equal(path.dirname(slides.directory), day);
+  assert.equal(path.dirname(page.directory), day);
+  assert.notEqual(page.directory, slides.directory);
+  assert.equal(path.basename(path.dirname(tomorrow.directory)), "20261209");
+  assert.ok(calls.some(({ method, args }) => method === "workspace/create" && args.path === day));
+  assert.equal(sessions.get(page.sessionId).workspaceId, page.directory);
+  await assert.rejects(store.filePath(slides, "../task-web/paper.md", true), /文件路径无效/);
+  await store.verifyAssistantPermissions(page);
+  sessions.get(page.sessionId).workspaceId = slides.directory;
+  await assert.rejects(store.verifyAssistantPermissions(page), /执行目录/);
+  sessions.get(page.sessionId).workspaceId = page.directory;
+  const reopened = await restart().open(task("web", "主页修订", "20261210"), undefined, "html");
+  assert.equal(reopened.sessionId, page.sessionId);
+  assert.equal(reopened.directory, page.directory);
+  const recordPath = path.join(day, "当日记录.md");
+  await fs.appendFile(recordPath, "等周会确认配色。\n");
+  await Promise.all([
+    store.deliver(task("slides", "组会讲稿"), "已交付合成汇报", [], async () => ({ result: { messageId: "slides-result" } }), true),
+    store.deliver(task("web", "主页修订"), "已交付合成修订", [], async () => ({ result: { messageId: "web-result", summary: "服务确认收到修订稿。" } }), true),
+  ]);
+  const record = await fs.readFile(recordPath, "utf8");
+  for (const expected of ["组会讲稿", "主页修订", "slides-result", "web-result", "Compare the fixture papers",
+    "服务确认收到修订稿。", "等周会确认配色。"]) assert.ok(record.includes(expected));
+  assert.ok(!record.includes("下一天"));
+  const allowed = await restart().assistantDailyRecord("20261208", async (target) => target.taskId === "web");
+  assert.equal(allowed.length, 1);
+  assert.equal(allowed[0].deliveries[0].messageId, "web-result");
+  assert.equal(await store.assistantDailyNotes("20261208"), "等周会确认配色。");
+  await assert.rejects(store.assistantDailyRecord("../20261208"), /日期无效/);
+  const legacyTask = { ...context, kind: "personal", taskId: "legacy" };
+  const oldDirectory = path.join(root, "assistant-jobs", legacyTask.taskId);
+  const legacy = await store.open(legacyTask, oldDirectory, true);
+  const retained = await restart().open(task("legacy", "更早的会话"), undefined, true);
+  assert.equal(retained.directory, await fs.realpath(oldDirectory));
+  assert.equal(retained.sessionId, legacy.sessionId);
+  assert.equal(retained.assistantDelegation, undefined);
 });
 
 test("workbench saves UTF-8 drafts without replacing a newer file or opening staged copies for edit", async (t) => {

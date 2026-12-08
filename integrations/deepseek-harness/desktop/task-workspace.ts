@@ -15,6 +15,16 @@ import path from "node:path";
 import { archiveTaskFiles, type ArchiveReceipt, type ArchiveSelection } from './material-archive';
 import { hashLocalFile, copyLocalMaterial } from './local-material-files';
 import { WorkspaceSetupChatOriginal } from '../../../packages/contracts/src/workbench-setup';
+import {
+  assistantDailyMarkdown,
+  assistantDailyRecordName,
+  assistantDayDirectory,
+  assistantDayKey,
+  assistantManualNotes,
+  assistantTaskFolder,
+  type AssistantDailyEntry,
+  type AssistantDelegation,
+} from "./assistant-day-workspace";
 
 export type TaskTarget = { kind: "research" | "personal"; taskId: string };
 export type TaskContext = TaskTarget & {
@@ -22,6 +32,7 @@ export type TaskContext = TaskTarget & {
   goal: string;
   version: number;
   agentId?: string;
+  assistantDelegation?: AssistantDelegation;
 };
 export type TaskDiscussionRef = { conversationId: string; messageId: string };
 export type TaskChatContext = { messages: (TaskDiscussionRef & { turnId?: string; text: string })[] };
@@ -40,6 +51,8 @@ export type TaskBinding = TaskTarget & {
   submissionOnly?: boolean;
   sessionId: string;
   assistantManaged?: boolean;
+  assistantDelegation?: AssistantDelegation & { title: string; request?: string };
+  namedAssistantSessionId?: string;
   assistantOutput?: { requestId: string; name: string; sha256: string };
   sessionTitle?: string;
   sessionHistory?: {sessionId:string;title:string;at:string}[];
@@ -75,6 +88,7 @@ export type DshTaskEvent = {
   time: number;
   data: any;
 };
+type AssistantDelivery = { messageId: string; requestId: string; sessionId?: string; locator: string };
 export type DshTaskState = {
   binding: TaskBinding;
   assistantDocumentComposer?: true;
@@ -187,23 +201,214 @@ export class DshTaskWorkspace {
   }
   async load(target: TaskTarget): Promise<TaskBinding | undefined> {
     await this.valid();
+    let b: TaskBinding;
     try {
-      const b = JSON.parse(
+      b = JSON.parse(
         await readFile(path.join(this.root, taskKey(target) + ".json"), "utf8")
       );
-      if (
-        taskKey(b) !== taskKey(target) ||
-        typeof b.sessionId !== "string" ||
-        !safeId.test(b.sessionId) ||
-        !path.isAbsolute(b.directory) ||
-        !Array.isArray(b.sources)
-      )
-        throw Error("任务工作记录损坏，请保留目录并联系维护者。");
-      return b;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw error;
     }
+    if (
+      taskKey(b) !== taskKey(target) ||
+      typeof b.sessionId !== "string" ||
+      !safeId.test(b.sessionId) ||
+      !path.isAbsolute(b.directory) ||
+      !Array.isArray(b.sources) ||
+      (b.assistantDelegation && (b.kind !== "personal" || !assistantDayKey.test(b.assistantDelegation.date) ||
+        typeof b.assistantDelegation.title !== "string"))
+    )
+      throw Error("任务工作记录损坏，请保留目录并联系维护者。");
+    if (b.assistantDelegation) await this.verifyDailyTaskDirectory(b);
+    return b;
+  }
+  private async assistantDayPath(date: string) {
+    const root = await realpath(this.root);
+    const directory = assistantDayDirectory(root, date);
+    const canonical = await realpath(directory);
+    if (path.relative(directory, canonical) || !(await lstat(directory)).isDirectory())
+      throw Error("个人助理的日期目录已变化，请核对工作区。");
+    return canonical;
+  }
+  async verifyDailyTaskDirectory(binding: TaskBinding) {
+    if (!binding.assistantDelegation || binding.kind !== "personal") throw Error("个人助理的工作区绑定无效。");
+    const day = await this.assistantDayPath(binding.assistantDelegation.date);
+    const expected = path.join(day, assistantTaskFolder(binding.taskId));
+    const canonical = await realpath(binding.directory);
+    if (path.relative(expected, canonical) || !(await lstat(expected)).isDirectory())
+      throw Error("个人助理的任务目录已变化，请核对工作区。");
+    return canonical;
+  }
+  async assistantDailyRecord(date: string, mayRead: (target: TaskTarget) => Promise<boolean> = async () => true) {
+    const directory = await this.assistantDayPath(date);
+    const records = await readdir(this.root);
+    const accounts = await readdir(directory, { withFileTypes: true });
+    const entries: AssistantDailyEntry[] = [];
+    for (const account of accounts) {
+      if (!account.isDirectory() || !account.name.startsWith("task-")) continue;
+      const taskId = account.name.slice(5);
+      if (!safeId.test(taskId)) continue;
+      const binding = await this.load({ kind: "personal", taskId }).catch(() => undefined);
+      if (binding?.assistantDelegation?.date !== date || !await mayRead(binding)) continue;
+      const prefix = taskKey(binding) + ".delivery.";
+      const deliveries: AssistantDailyEntry["deliveries"] = [];
+      for (const name of records) {
+        if (!name.startsWith(prefix) || !/^[a-f0-9-]{36}\.json$/.test(name.slice(prefix.length))) continue;
+        const receipt = await readFile(path.join(this.root, name), "utf8").then(JSON.parse).catch(() => undefined);
+        if (receipt?.done !== true || receipt.id !== name.slice(prefix.length, -5) || !Array.isArray(receipt.names)) continue;
+        const messageId = receipt.result?.result?.messageId;
+        const summary = receipt.result?.result?.summary ?? receipt.summary;
+        deliveries.push({
+          ...(typeof messageId === "string" && safeId.test(messageId) ? { messageId } : {}),
+          ...(typeof summary === "string" ? { summary: summary.slice(0, 8000) } : {}),
+          ...(typeof receipt.sessionReply === "string" ? { sessionReply: receipt.sessionReply.slice(0, 2000) } : {}),
+          ...(typeof receipt.submittedAt === "string" && !Number.isNaN(Date.parse(receipt.submittedAt))
+            ? { submittedAt: new Date(receipt.submittedAt).toISOString() } : {}),
+          filenames: receipt.names.filter((value: unknown) => typeof value === "string").map((name: string) => path.basename(name)),
+        });
+      }
+      if (!binding.namedAssistantSessionId && !deliveries.length) continue;
+      const { title, request, conversationId, messageId } = binding.assistantDelegation;
+      entries.push({
+        taskId, title, ...(conversationId && messageId && safeId.test(conversationId) && safeId.test(messageId)
+          ? { conversationId, messageId } : {}),
+        ...(typeof request === "string" && request.trim() ? { request } : {}),
+        sessions: [
+          ...(binding.sessionHistory ?? []).map(({ sessionId, title }) => ({ sessionId, title })),
+          ...(binding.namedAssistantSessionId === binding.sessionId
+            ? [{ sessionId: binding.sessionId, title: binding.sessionTitle || title }] : []),
+        ],
+        deliveries: deliveries.sort((a, b) => (a.submittedAt ?? "").localeCompare(b.submittedAt ?? "")),
+      });
+    }
+    await this.valid();
+    return entries;
+  }
+  async assistantDailyNotes(date: string) {
+    await this.refreshAssistantDailyRecord(date);
+    const directory = await this.assistantDayPath(date);
+    const text = await this.readDailyMarkdown(path.join(directory, assistantDailyRecordName));
+    await this.valid();
+    return assistantManualNotes(date, text);
+  }
+  private async readDailyMarkdown(file: string) {
+    const previous = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (!previous) return "";
+    if (!previous.isFile() || previous.nlink !== 1) throw Error("当日记录文件已变化。");
+    if (previous.size > 8 * 1024 * 1024) throw Error("当日记录超过可读取的大小。");
+    return readFile(file, "utf8");
+  }
+  private async updateAssistantDailyRecord(binding: TaskBinding) {
+    await this.refreshAssistantDailyRecord(binding.assistantDelegation?.date);
+  }
+  private async refreshAssistantDailyRecord(date?: string) {
+    if (!date) return;
+    // Date-level serialization covers simultaneous completions from distinct tasks.
+    await this.exclusive({ kind: "research", taskId: "assistant-daily-record-" + date }, async () => {
+      const directory = await this.assistantDayPath(date);
+      const file = path.join(directory, assistantDailyRecordName);
+      const entries = await this.assistantDailyRecord(date);
+      const previous = await this.readDailyMarkdown(file);
+      const markdown = assistantDailyMarkdown(date, entries, previous);
+      if (previous === markdown) return;
+      const temp = file + "." + randomUUID() + ".tmp";
+      try {
+        await writeFile(temp, markdown, { mode: 0o600, flag: "wx" });
+        await this.valid();
+        if (await this.readDailyMarkdown(file) !== previous) throw Error("当日记录正在编辑。");
+        await rename(temp, file);
+      } finally {
+        await unlink(temp).catch(() => {});
+      }
+    }).catch(() => { /* The persisted task and delivery receipts remain available in the workbench. */ });
+  }
+  async htmlDeliveryTarget(sessionId: string) {
+    if (!sessionId.startsWith("acceptcat-job-html-") || !safeId.test(sessionId)) return;
+    const entries = await readdir(this.root).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      const match = /^personal-([A-Za-z0-9_-]{1,128})\.json$/.exec(entry);
+      if (!match) continue;
+      const target = { kind: "personal" as const, taskId: match[1] };
+      const binding = await this.load(target).catch(() => undefined);
+      if (binding?.assistantManaged &&
+          (binding.sessionId === sessionId || binding.sessionHistory?.some((item) => item.sessionId === sessionId)))
+        return target;
+    }
+  }
+  async htmlDeliveries(binding: TaskBinding, messageId?: string): Promise<AssistantDelivery[]> {
+    const prefix = taskKey(binding) + ".delivery.";
+    const deliveries: AssistantDelivery[] = [];
+    for (const entry of await readdir(this.root)) {
+      if (!entry.startsWith(prefix) || !/^[a-f0-9-]{36}\.json$/.test(entry.slice(prefix.length))) continue;
+      const receipt = await readFile(path.join(this.root, entry), "utf8").then(JSON.parse).catch((error: NodeJS.ErrnoException) => {
+        if (error instanceof SyntaxError || error.code === "ENOENT") return undefined;
+        throw error;
+      });
+      if (receipt?.id !== entry.slice(prefix.length, -5) || receipt.done !== true ||
+          typeof receipt.workbenchRequestId !== "string" || !safeId.test(receipt.workbenchRequestId) ||
+          (receipt.sessionId !== undefined && (typeof receipt.sessionId !== "string" || !safeId.test(receipt.sessionId))) ||
+          typeof receipt.result?.result?.messageId !== "string" || !safeId.test(receipt.result.result.messageId) ||
+          (messageId && receipt.result.result.messageId !== messageId)) continue;
+      const sources = receipt.result.result.sources;
+      if (!Array.isArray(sources) || sources.length !== 1) continue;
+      const [source] = sources;
+      if (typeof source?.label !== "string" || !/^[^/\\:\u0000]+\.html?$/i.test(source.label) ||
+          typeof source.locator !== "string" || !/^research-library:[A-Za-z0-9_-]+:v[1-9][0-9]*:[a-f0-9]{64}$/.test(source.locator))
+        continue;
+      deliveries.push({
+        messageId: receipt.result.result.messageId, requestId: receipt.workbenchRequestId,
+        sessionId: receipt.sessionId, locator: source.locator,
+      });
+    }
+    await this.valid();
+    return deliveries;
+  }
+  async htmlDeliveryTurns(sessionId: string, throughSeq?: number) {
+    if (!sessionId.startsWith("acceptcat-job-html-") || !safeId.test(sessionId)) return new Map<string, number>();
+    const projection = await this.rpc("session/projections", { sessionId });
+    const turns = new Map<string, number>();
+    if (projection?.kind !== "sequenced" || (throughSeq !== undefined && throughSeq > projection.asOfSeq)) return turns;
+    let through = throughSeq ?? projection.asOfSeq;
+    const pages: DshTaskEvent[][] = [];
+    for (let i = 0; i < 10 && through >= 0; i++) {
+      const page = await this.rpc("session/page", { address: { kind: "session", sessionId }, throughSeq: through, maxMessages: 100 });
+      const events: DshTaskEvent[] = page.records.map((item: { event: DshTaskEvent }) => item.event);
+      pages.unshift(events);
+      if (!page.hasMore || !events.length || events[0].seq > through ||
+          (throughSeq !== undefined && events.slice(0, -1).some((event) => event.type === "turn/end"))) break;
+      through = events[0].seq - 1;
+    }
+    const inputs: Array<string | undefined> = [];
+    let started = false;
+    for (const event of pages.flat()) {
+      if (event.type === "user/message" && ["user", "user-rpc"].includes(event.data.source?.kind))
+        inputs.push(event.data.source?.rpcId);
+      else if (event.type === "turn/start") started = true;
+      else if (event.type === "turn/end") {
+        if (started && inputs.length === 1 && inputs[0] && event.data.reason?.kind === "completed")
+          turns.set(inputs[0], event.seq);
+        started = false;
+        inputs.length = 0;
+      }
+    }
+    await this.valid();
+    return turns;
+  }
+  async matchesHtmlInput(sessionId: string, inputSeq: number, requestId: string) {
+    const page = await this.rpc("session/page", {
+      address: { kind: "session", sessionId }, throughSeq: inputSeq, maxMessages: 1,
+    });
+    await this.valid();
+    return page.records.some(({ event }: { event: DshTaskEvent }) =>
+      event.seq === inputSeq && event.type === "user/message" &&
+      ["user", "user-rpc"].includes(event.data.source?.kind) && event.data.source?.rpcId === requestId);
   }
   async exclusive<T>(
     target: TaskTarget,
@@ -221,53 +426,85 @@ export class DshTaskWorkspace {
   }
   async open(context: TaskContext, selectedDirectory?: string, assistantManaged: boolean | 'html' = false) {
     return this.exclusive(context, async () => {
-      let b = await this.load(context);
-      if (!b) {
-        const directory =
-          selectedDirectory || path.join(this.root, "files", defaultFolder(context));
-        await mkdir(directory, { recursive: true });
-        b = {
-          kind: context.kind,
-          taskId: context.taskId,
-          sessionId: (assistantManaged === 'html' ? 'acceptcat-job-html-' : assistantManaged ? 'acceptcat-job-' : 'acceptcat-') + randomUUID(),
-          ...(assistantManaged ? { assistantManaged: true } : {}),
-          sessionTitle: `${context.title.slice(
-            0,
-            150
-          )} · ${context.taskId.slice(0, 8)}`,
-          deviceId: await localDeviceId(this.root),
-          directory: await realpath(directory),
-          agentId: context.agentId,
-          sources: [],
-          note: "",
-          updatedAt: new Date().toISOString(),
-        };
-        // Reserve the identity before calling the host; a lost create response must not mint another session.
-        await this.save(b);
-      }
+      const b = await this.load(context) ?? await this.reserveBinding(context, { selectedDirectory, assistantManaged });
       await this.ensureSession(b, context);
+      await this.updateAssistantDailyRecord(b);
       await this.valid();
       return b;
     });
   }
+  private async reserveBinding(context: TaskContext, options: {
+    selectedDirectory?: string;
+    assistantManaged?: boolean | 'html';
+    submissionOnly?: true;
+  }) {
+    const { selectedDirectory, assistantManaged, submissionOnly } = options;
+    const delegation = context.kind === "personal" ? context.assistantDelegation : undefined;
+    const directory = delegation
+      ? path.join(assistantDayDirectory(this.root, delegation.date), assistantTaskFolder(context.taskId))
+      : selectedDirectory || path.join(this.root, "files", defaultFolder(context));
+    if (delegation) {
+      await mkdir(assistantDayDirectory(this.root, delegation.date), { recursive: true });
+      await this.assistantDayPath(delegation.date);
+    }
+    await mkdir(directory, { recursive: true });
+    const prefix = assistantManaged === 'html' ? 'acceptcat-job-html-' : assistantManaged ? 'acceptcat-job-' : 'acceptcat-';
+    const title = context.title.slice(0, 150);
+    const binding: TaskBinding = {
+      kind: context.kind, taskId: context.taskId, agentId: context.agentId,
+      ...(submissionOnly ? { submissionOnly } : {}),
+      ...(assistantManaged ? { assistantManaged: true } : {}),
+      ...(delegation ? { assistantDelegation: { ...delegation, title: context.title, request: context.goal.slice(0, 8000) } } : {}),
+      sessionId: prefix + randomUUID(),
+      ...(!submissionOnly || delegation
+        ? { sessionTitle: delegation ? title : `${title} · ${context.taskId.slice(0, 8)}` } : {}),
+      deviceId: await localDeviceId(this.root),
+      directory: await realpath(directory),
+      sources: [],
+      note: "",
+      updatedAt: new Date().toISOString(),
+    };
+    if (delegation) await this.verifyDailyTaskDirectory(binding);
+    // Reserve the identity before calling the host; a lost create response must not mint another session.
+    await this.save(binding);
+    return binding;
+  }
   private async ensureSession(b:TaskBinding, context:TaskContext) {
+      if (b.assistantDelegation) await this.verifyDailyTaskDirectory(b);
       const projection = await this.rpc("session/projections", {
         sessionId: b.sessionId,
       });
       if (!projection) {
+        if (b.assistantDelegation)
+          await this.rpc("workspace/create", { path: await this.assistantDayPath(b.assistantDelegation.date) });
         const workspace = await this.rpc("workspace/create", {
           path: b.directory,
         });
+        if (b.assistantDelegation && workspace.workspace.title === path.basename(b.directory)) {
+          const title = b.assistantDelegation.title.slice(0, 120);
+          const renameWorkspace = (title: string) => this.rpc("workspace/rename", { workspaceId: workspace.workspace.workspaceId, title });
+          await renameWorkspace(title).catch((error: { code?: string }) => {
+            if (error.code !== "workspace/name-conflict") throw error;
+            const suffix = createHash("sha256").update(b.taskId).digest("hex").slice(0, 10);
+            return renameWorkspace(`${title} · ${suffix}`);
+          });
+        }
         const result = await this.rpc("session/create", {
           sessionId: b.sessionId,
           workspaceId: workspace.workspace.workspaceId,
         });
         if (result.sessionId !== b.sessionId)
           throw Error("DSH 返回了另一会话，未绑定到任务，请核对历史。");
+      }
+      if (!projection || b.assistantDelegation && b.namedAssistantSessionId !== b.sessionId) {
         await this.rpc("session/rename", {
           sessionId: b.sessionId,
           title: b.sessionTitle || context.title,
         });
+        if (b.assistantDelegation) {
+          b.namedAssistantSessionId = b.sessionId;
+          await this.save(b);
+        }
       }
       if (b.submissionOnly) { delete b.submissionOnly; await this.save(b); }
   }
@@ -277,18 +514,22 @@ export class DshTaskWorkspace {
     if((b.sessionHistory?.length||0)>=50)throw Error('本任务已保留 50 个历史会话，请归档任务后继续。');
     b.sessionHistory=[...(b.sessionHistory||[]),{sessionId:b.sessionId,title:b.sessionTitle||context.title,at:new Date().toISOString()}];
     b.sessionId=(b.sessionId.startsWith('acceptcat-job-html-')?'acceptcat-job-html-':b.assistantManaged?'acceptcat-job-':'acceptcat-')+randomUUID();
-    b.sessionTitle=`${context.title.slice(0,120)} · ${context.taskId.slice(0,8)} · ${b.sessionHistory.length+1}`;
+    const suffix = b.assistantDelegation ? "" : ` · ${context.taskId.slice(0,8)}`;
+    b.sessionTitle=`${context.title.slice(0,120)}${suffix} · ${b.sessionHistory.length+1}`;
     delete b.lastRequestId;
     delete b.assistantComposerDraft;
     await this.save(b);
     await this.ensureSession(b,context);
+    await this.updateAssistantDailyRecord(b);
   }
   async newSession(context:TaskContext) {
     return this.exclusive(context,async()=>{
       const b=await this.load(context);if(!b)throw Error('请先打开任务。');
       // Resume a lost create response before reserving yet another identity.
       const projection=await this.rpc('session/projections',{sessionId:b.sessionId});
-      if(!projection){await this.ensureSession(b,context);return;}
+      if(!projection || b.assistantDelegation && b.namedAssistantSessionId !== b.sessionId){
+        await this.ensureSession(b,context);await this.updateAssistantDailyRecord(b);return;
+      }
       await this.rotate(b,context);
     });
   }
@@ -429,6 +670,11 @@ export class DshTaskWorkspace {
     if (!binding.assistantManaged || !binding.sessionId.startsWith('acceptcat-job-') ||
         projection?.kind !== "sequenced" || projection.values?.permissions?.currentValue !== "workspace-write")
       throw Error("助理任务要求 DSH 使用工作目录写入权限，请检查此任务的权限模式。");
+    if (binding.assistantDelegation) {
+      const current = projection.values?.workingDirectory;
+      if (typeof current !== "string" || path.relative(await this.verifyDailyTaskDirectory(binding), await realpath(current)))
+        throw Error("助理会话的执行目录与本项委托不一致。");
+    }
   }
   async recordAssistantOutput(target: TaskTarget, sessionId: string, requestId: string, name: string, bytes: Buffer,
     reauthorize: (binding: TaskBinding) => Promise<void>) {
@@ -672,16 +918,9 @@ export class DshTaskWorkspace {
   /** Snapshot explicitly dropped or picked files as outputs, separate from input materials. */
   async prepareDelivery(context: TaskContext) {
     return this.exclusive(context, async () => {
-      const existing = await this.load(context);
-      if (existing) return existing;
-      const directory = path.join(this.root, "files", defaultFolder(context));
-      await mkdir(directory, { recursive: true });
-      const binding: TaskBinding = {
-        ...context, submissionOnly: true, sessionId: "acceptcat-" + randomUUID(),
-        deviceId: await localDeviceId(this.root), directory: await realpath(directory),
-        sources: [], note: "", updatedAt: new Date().toISOString(),
-      };
-      await this.save(binding);
+      const binding = await this.load(context) ?? await this.reserveBinding(context, { submissionOnly: true });
+      if (binding.submissionOnly && binding.assistantDelegation)
+        await this.rpc("workspace/create", { path: await this.assistantDayPath(binding.assistantDelegation.date) });
       return binding;
     });
   }
@@ -699,15 +938,7 @@ export class DshTaskWorkspace {
       let b = await this.load(context);
       if (b?.delivery?.status === "pending") throw Error("请先重试并核对上次提交。");
       if (b?.pending || (b && !b.submissionOnly && (await this.status(context))?.phase === "running")) throw Error("请等本轮结束后再提交文件。");
-      if (!b) {
-        const directory = path.join(this.root, "files", defaultFolder(context));
-        await mkdir(directory, { recursive: true });
-        b = { taskId: context.taskId, kind: context.kind, agentId: context.agentId,
-          submissionOnly: true, sessionId: "acceptcat-" + randomUUID(),
-          deviceId: await localDeviceId(this.root), directory: await realpath(directory),
-          sources: [], note: "", updatedAt: new Date().toISOString() };
-        await this.save(b);
-      }
+      b ??= await this.reserveBinding(context, { submissionOnly: true });
       const names: string[] = [];
       for (const item of selected) {
         const folder = "delivery-" + item.sha256;
@@ -934,6 +1165,8 @@ export class DshTaskWorkspace {
     post: (url: string, body: unknown, key: string) => Promise<any>,
     maySubmit: boolean,
     workbenchRequestId?: string,
+    sessionReply?: string,
+    htmlReply?: string,
   ) {
     if (
       typeof summary !== "string" ||
@@ -967,6 +1200,7 @@ export class DshTaskWorkspace {
         if (delivery.done) {
           b.delivery.status = "submitted";
           await this.save(b);
+          await this.updateAssistantDailyRecord(b);
           return delivery.result;
         }
       } else {
@@ -996,8 +1230,10 @@ export class DshTaskWorkspace {
         }
         delivery = {
           id: randomUUID(),
-          ...(workbenchRequestId ? { workbenchRequestId } : {}),
+          ...(workbenchRequestId ? { workbenchRequestId, sessionId: b.sessionId } : {}),
+          ...(typeof sessionReply === "string" && sessionReply ? { sessionReply: sessionReply.slice(0, 2000) } : {}),
           summary,
+          ...(htmlReply ? { htmlReply } : {}),
           names,
           files,
           uploaded: [],
@@ -1048,7 +1284,7 @@ export class DshTaskWorkspace {
           context.kind === "personal"
             ? await post(
                 `/api/v1/work/tasks/${context.taskId}/result`,
-                { expectedVersion: delivery.version, text: delivery.summary, ...(delivery.names.length ? { sources: (delivery.personalSources || []) } : {}),
+                { expectedVersion: delivery.version, text: delivery.htmlReply ?? delivery.summary, ...(delivery.names.length ? { sources: (delivery.personalSources || []) } : {}),
                   ...(delivery.workbenchRequestId ? { workbenchRequestId: delivery.workbenchRequestId } : {}) },
                 delivery.id
               )
@@ -1071,9 +1307,11 @@ export class DshTaskWorkspace {
               );
         delivery.done = true;
         delivery.result = result;
+        delivery.submittedAt = new Date().toISOString();
         await persist();
         b.delivery = { id: delivery.id, summary, names, status: "submitted" };
         await this.save(b);
+        await this.updateAssistantDailyRecord(b);
         return result;
       } catch (error) {
         if (

@@ -142,6 +142,10 @@ function host({
       if (openWait) await openWait;
       if (existingSession) return nextSnapshot();
     },
+    taskOpenDeliverySession: async (target, messageId) => {
+      calls.push(["open-delivery", target, messageId]);
+      if (!existingSession) throw Error("这台电脑还没有这次执行的会话。");
+    },
     taskImportTeamLibrary: async (target, selected) => {
       calls.push(["import", target, selected]);
       return { count: 2, revision: selected.revision };
@@ -553,6 +557,22 @@ test("an automatic edit link with no saved session shows that it is unavailable"
   await page.settle();
   assert.deepEqual(page.calls.map(([action]) => action), ["open"]);
   assert.ok(find(page.tree, node => node.type === "Alert" && /还没有这次执行的会话/.test(node.props.message)).length);
+});
+
+test("a private delivery link selects only its exact native session and exposes a missing local session", async () => {
+  for (const existingSession of [true, false]) {
+    const page = host({params: "task=task_1&taskKind=personal&deliveryMessage=delivery_v1", existingSession});
+    page.render();
+    await page.settle();
+    assert.deepEqual(JSON.parse(JSON.stringify(page.calls)), [
+      ["open-delivery", {taskId: "task_1", kind: "personal"}, "delivery_v1"],
+      ...(existingSession ? [["navigate", "/dsh", {replace: true}]] : []),
+    ]);
+    assert.deepEqual(page.reads, []);
+    assert.equal(find(page.tree, (node) => node.type === "TaskRevisionWorkbench").length, 0);
+    if (!existingSession)
+      assert.ok(find(page.tree, (node) => node.type === "Alert" && /还没有这次执行的会话/.test(node.props.message)).length);
+  }
 });
 
 test("running reentry retains the exact session with its previous receipt and attaches new background after completion", async () => {
