@@ -3821,3 +3821,7 @@ HTTP 回归通过真实上传接口和正常附件回复，使用截图原话创
 - 本机桌面端渲染与 Electron 类型检查、Web 构建、服务和登录检查通过。用校验过的固定 Office 夹具跑完整 DSH 回归，106 项通过。隔离 API 与 Electron 联调 7 项通过，覆盖私聊 HTML 修改、精确交付及当日记录。根 `pnpm run ci` 通过，Vitest 100 个文件、1,343 项通过、1 项跳过，生产入口、B0 和 B3 缺凭据边界检查通过。
 - Windows 1.0.21 内置 DSH 0.2.1-rc.3 用隔离工作区和候选插件在 1260×850 与 680×700 验证日期组、具名未发送会话、原生会话选中及记录查看。验证已有的单列表设定下重新打开工作台，以及工作台打开期间收到下一天的新委托。结果和截图在 Git 外 `D:/deepseek-agent/.runtime/assistant-daily-workspaces-20261208/native-1796697381364/`。同批目录保留首轮夹具、插件卸载和浏览器探针的失败及复跑记录。
 - 当前公开版为 [Windows 1.0.21](https://github.com/luoyan96/personal-agent/releases/tag/v1.0.21)，线上 API 和 worker 沿用 1.0.20 的发布部署，契约 0.65.0、数据库迁移 053。此批为客户端候选，真实账号、真实模型和安装更新留待发布验收。
+
+## 2026-12-08 · Windows 1.0.22 发布准备
+
+[PR #334](https://github.com/luoyan96/personal-agent/pull/334) 和 [PR #335](https://github.com/luoyan96/personal-agent/pull/335) 已依次合入主线 `571ff0b7` 和 `ab8a5e2b`。候选版本包含私聊交付直达原会话、网页预览与日期工作区。上两节记录本机隔离桌面、合成模型和共享检查的结果。发布分支同步客户端、官网和 README 版本。Windows 安装包与公开更新清单核对留待打包完成，线上 API 契约 0.65.0 与数据库迁移 053 沿用已部署版本。
