@@ -850,11 +850,13 @@ export function registerTaskDshBridge(
       const sessionReply = Array.isArray(parts) ? parts.filter(part => part?.type === 'text' && typeof part.text === 'string')
         .map(part => part.text).join('\n').trim().slice(0, 2000) : undefined;
       const editCalls = new Set(chatSource && reply ? state.events.filter(event => event.type === 'tool/call' &&
-        input.seq < event.seq && event.seq < reply.seq && event.data.name === 'acceptcat_workbench_edit')
+        input.seq < event.seq && event.seq < reply.seq && event.data.name === 'acceptcat_workbench_edit' &&
+        typeof event.data.callId === 'string')
         .map(event => event.data.callId) : []);
-      const htmlReply = reply && sessionReply && sessionReply.length <= 320 && state.events.some(event =>
-        event.type === 'tool/result' && input.seq < event.seq && event.seq < reply.seq &&
-        event.data.message?.isError === false && editCalls.has(event.data.message.toolCallId)) ? sessionReply : undefined;
+      const htmlReply = reply && sessionReply && sessionReply.length <= 320 &&
+        !state.events.some(event => event.type === 'tool/call' && reply.seq < event.seq && event.seq < ended.seq) &&
+        state.events.some(event => event.type === 'tool/result' && input.seq < event.seq && event.seq < reply.seq &&
+          event.data.message?.isError === false && editCalls.has(event.data.message.toolCallId)) ? sessionReply : undefined;
       await submitSelected(scope.event, scope.target, summary, [name], digest, scope, sessionReply, htmlReply);
       if (chatSource) notifyHtmlDelivery(binding.sessionId);
       return true;

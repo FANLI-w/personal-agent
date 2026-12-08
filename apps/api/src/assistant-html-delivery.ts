@@ -175,11 +175,15 @@ export function summarizeHtmlDelivery(original: string, revised: string, executi
   let subjects = 0
   let textChanged = false, styleChanged = stylesheetChanged, linksChanged = false, imagesChanged = false
   let structureChanged = before.nodes.size !== after.nodes.size
+  const unmatched = new Set<string>()
   for (const [key, node] of after.nodes) {
     const previous = before.nodes.get(key)
     const group = key.slice(0, key.lastIndexOf('#'))
-    if (!previous || previous.attribs.id !== node.attribs.id || before.groups.get(group) !== after.groups.get(group)) {
+    const parent = key.slice(0, key.lastIndexOf('/'))
+    if (unmatched.has(parent) || !previous || previous.attribs.id !== node.attribs.id ||
+        before.groups.get(group) !== after.groups.get(group)) {
       structureChanged = true
+      unmatched.add(key)
       continue
     }
     const old = ownText(previous), value = ownText(node)

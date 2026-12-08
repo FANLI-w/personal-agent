@@ -32,7 +32,7 @@ it('keeps unclear changes, old executions, and long notes conservative', () => {
 })
 
 it('recognizes an inserted section without calling displaced paragraph text a replacement', () => {
-  const original = '<main><p>欢迎参加</p></main>'
-  const revised = '<main><p>周五晚七点</p><p>欢迎参加</p></main>'
+  const original = '<main><section><p>欢迎参加</p></section></main>'
+  const revised = original.replace('<main>', '<main><section><p>周五晚七点</p></section>')
   expect(summarizeHtmlDelivery(original, revised, '')).toBe('网页内容结构有调整。')
 })
