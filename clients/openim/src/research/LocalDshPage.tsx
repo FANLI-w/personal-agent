@@ -150,6 +150,7 @@ export function LocalDshPage() {
     materialId = materialIds.join(",");
   const materialRevision = params.get("teamRevision"),
     nonce = params.get("handoff");
+  const deliveryMessage = params.get("deliveryMessage");
   const instructionKey =
     memberId && labId && serviceOrigin && target
       ? workbenchInstructionKey({ memberId, labId, serviceOrigin, generation }, target)
@@ -267,6 +268,15 @@ export function LocalDshPage() {
     setBusy(true);
     void (async () => {
       try {
+        if (deliveryMessage !== null) {
+          automaticEdit = true;
+          if (!bridge.taskOpenDeliverySession)
+            throw Error("请更新桌面客户端后重试。");
+          if (!(await verifyService())) return;
+          await bridge.taskOpenDeliverySession(target, deliveryMessage);
+          if (await verifyService()) navigate("/dsh", { replace: true });
+          return;
+        }
         const details = await readTaskBrief(target, controller.signal);
         if (!(await verifyService())) return;
         automaticEdit = Boolean(details.automaticEdit);
@@ -666,13 +676,13 @@ export function LocalDshPage() {
           action={
             target && (
               <Button disabled={busy} onClick={() => setAttempt((value) => value + 1)}>
-                重新接入
+                {deliveryMessage !== null ? "重试打开会话" : "重新接入"}
               </Button>
             )
           }
         />
       )}
-      {target && (
+      {target && deliveryMessage === null && (
         <div className="local-dsh-connected" aria-label="任务连接状态">
           <div className="local-dsh-connected-text">
             <strong title={brief?.title}>
@@ -717,12 +727,12 @@ export function LocalDshPage() {
             {busy ? (
               <>
                 <Spin size="large" />
-                <h2>正在接上这项任务</h2>
+                <h2>{deliveryMessage === null ? "正在接上这项任务" : "正在打开交付会话"}</h2>
               </>
             ) : (
               <>
-                <h2>任务背景尚未接上</h2>
-                <p>核对上方原因后重新接入，继续使用这项任务原来的会话与文件夹。</p>
+                <h2>{deliveryMessage === null ? "任务背景尚未接上" : "交付会话尚未打开"}</h2>
+                {deliveryMessage === null && <p>核对上方原因后重新接入，继续使用这项任务原来的会话与文件夹。</p>}
               </>
             )}
           </div>

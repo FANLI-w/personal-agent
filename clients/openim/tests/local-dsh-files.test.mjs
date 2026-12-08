@@ -13,26 +13,33 @@ const runtime = { exports: {} };
 vm.runInNewContext(buildLocalDshRuntime(client).outputFiles[0].text, {module:runtime,exports:runtime.exports,require,Buffer,URL,TextEncoder,process,setTimeout,clearTimeout});
 const preload = (await esbuild.build({entryPoints:[path.join(client,'electron/preload/localDsh.ts')],bundle:true,platform:'node',format:'cjs',external:['electron'],write:false})).outputFiles[0].text;
 
-test('DSH file bridge accepts native Files and material commands require user activation', async () => {
+test('DSH file bridge accepts native Files and requires user activation for material selection and HTML previews', async () => {
   class File { constructor(path) { this.path = path; } }
   for (const [main,protocol,hostname,enabled] of [[true,'http:','127.0.0.1',true],[false,'http:','127.0.0.1',false],[true,'https:','example.com',false]]) {
     const exposed={},calls=[],activation={isActive:false},subscribed=new Map(),events=[];
     vm.runInNewContext(preload,{File,Event,CustomEvent,window:{dispatchEvent:event=>events.push(event.type)},navigator:{userActivation:activation},process:{isMainFrame:main},location:{protocol,hostname},require:id=>{
       assert.equal(id,'electron');return{contextBridge:{exposeInMainWorld:(k,v)=>exposed[k]=v},ipcRenderer:{invoke:(...args)=>calls.push(args),on:(name,callback)=>subscribed.set(name,callback)},webUtils:{getPathForFile:f=>f.path||''}};
     }});
-    assert.equal(Object.keys(exposed).length,enabled?6:0);
+    assert.deepEqual(Object.keys(exposed).sort(),enabled?[
+      '__DSH_ASSISTANT_COMPOSER__', '__DSH_DIRECTORY_PICKER__', '__DSH_HOST_PATHS__', '__DSH_HTML_DELIVERY__',
+      '__DSH_WORKBENCH_LITERATURE__', '__DSH_WORKBENCH_MATERIALS__', '__DSH_WORKBENCH_PANEL__',
+    ]:[]);
     if(!enabled) continue;
     subscribed.get('dsh-workbench-literature-reset')();
     subscribed.get('dsh-workbench-panel-request')();
     subscribed.get('dsh-assistant-composer-files')(undefined, { files: [] });
-    assert.deepEqual(events,['dsh-workbench-literature-reset','dsh-workbench-panel-request','dsh-assistant-composer-files']);
+    const deliverySession='acceptcat-job-html-fixture';
+    subscribed.get('dsh-html-delivery-ready')(undefined, deliverySession);
+    assert.deepEqual(events,['dsh-workbench-literature-reset','dsh-workbench-panel-request','dsh-assistant-composer-files','dsh-html-delivery-ready']);
     assert.equal(exposed.__DSH_HOST_PATHS__.pathFor(new File('C:\\public\\paper.pdf')),'C:\\public\\paper.pdf');
     assert.equal(exposed.__DSH_HOST_PATHS__.pathFor(new File()),'');
     assert.equal(exposed.__DSH_HOST_PATHS__.pathFor({path:'C:\\forged.pdf'}),'');
     await assert.rejects(exposed.__DSH_WORKBENCH_MATERIALS__.list({kind:'reference'}),/手动选择/);
     await assert.rejects(exposed.__DSH_WORKBENCH_MATERIALS__.read({kind:'reference',id:'synthetic'}),/手动选择/);
     await assert.rejects(exposed.__DSH_WORKBENCH_MATERIALS__.readMany({selections:[]}),/手动选择/);
+    await assert.rejects(exposed.__DSH_HTML_DELIVERY__.preview(deliverySession,7),/手动选择/);
     assert.deepEqual(calls,[]);
+    exposed.__DSH_HTML_DELIVERY__.describe(deliverySession,7);
     exposed.__DSH_WORKBENCH_PANEL__.report('research-slides');
     exposed.__DSH_WORKBENCH_PANEL__.report({ panel: 'research-slides', private: 'fixture' });
     assert.equal(exposed.__DSH_WORKBENCH_LITERATURE__.canRefresh,true);
@@ -41,17 +48,20 @@ test('DSH file bridge accepts native Files and material commands require user ac
     exposed.__DSH_WORKBENCH_LITERATURE__.listRecommendations();
     exposed.__DSH_ASSISTANT_COMPOSER__.saveDraft('acceptcat-document-session','token',1,'synthetic draft',10);
     activation.isActive=true;
+    exposed.__DSH_HTML_DELIVERY__.preview(deliverySession,7);
     exposed.__DSH_DIRECTORY_PICKER__.pick();
     exposed.__DSH_WORKBENCH_MATERIALS__.list({kind:'template',extensions:['.pptx'],path:'forged'});
     exposed.__DSH_WORKBENCH_MATERIALS__.read({kind:'template',id:'selected',path:'forged'});
     exposed.__DSH_WORKBENCH_MATERIALS__.readMany({selections:[{kind:'reference',id:'other'}],path:'forged'});
     assert.deepEqual(JSON.parse(JSON.stringify(calls)),[
+      ['dsh-html-delivery',deliverySession,7,false],
       ['dsh-workbench-panel-report','research-slides'],
       ['dsh-workbench-panel-report',null],
       ['dsh-workbench-literature-recommendations',true],
       ['dsh-workbench-literature-recommendations',false],
       ['dsh-workbench-literature-recommendations',false],
       ['dsh-assistant-composer-draft','acceptcat-document-session','token',1,'synthetic draft',10],
+      ['dsh-html-delivery',deliverySession,7,true],
       ['local-dsh-pick-directory'],
       ['dsh-workbench-materials-list',{kind:'template',extensions:['.pptx']}],
       ['dsh-workbench-materials-read',{kind:'template',id:'selected'}],

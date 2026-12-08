@@ -5,10 +5,10 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import {AssistantStickerExtension,assistantReplyText,assistantStickerFallback,OpenImResearchPointer,PersonalWorkTask,personalStickerInputPrefix} from '@research-agent-platform/contracts';
 
-async function load(file,imports={}){
+async function load(file,imports={},window={}){
  const source=await readFile(new URL(file,import.meta.url),'utf8'),module={exports:{}};
  const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
- vm.runInNewContext(code,{module,exports:module.exports,Map,Promise,JSON,require:name=>{
+ vm.runInNewContext(code,{module,exports:module.exports,Map,Promise,JSON,window,require:name=>{
   if(name in imports)return imports[name];throw Error('Unexpected import '+name);
  }});
  return module.exports;
@@ -312,6 +312,7 @@ test('actual task receipt opens its exact personal task without pretending model
 
 test('delivery card uses its historical text and only offers review for the current eligible result',async()=>{
  const navigations=[],located=[],jsx=(type,props)=>({type,props});
+ const window={};
  const task={id:'work',title:'Synthetic report',status:'awaiting_review',summaryOnly:false,allowedActions:['review'],result:{messageId:'delivery',summary:'newer content'}};
  let shouldPoll, loaded=true;
  const imports={
@@ -325,9 +326,10 @@ test('delivery card uses its historical text and only offers review for the curr
    return {data:loaded ? {data:task} : undefined};
   }},
   './workbench-job-status':workbenchJobStatus,
-  './chat-project-delivery.scss':{},'./workbench-links':{workbenchTaskPath:id=>'/workbench/personal/'+id},
+  './chat-project-delivery.scss':{},'./workbench-links':{workbenchTaskPath:id=>'/workbench/personal/'+id,
+   nativeWorkbenchDeliveryPath:(id,message)=>`/dsh?task=${id}&taskKind=personal&deliveryMessage=${message}`},
  };
- const {ChatProjectDelivery}=await load('../src/research/ChatProjectDelivery.tsx',imports);
+ const {ChatProjectDelivery}=await load('../src/research/ChatProjectDelivery.tsx',imports,window);
  const props={taskId:task.id,messageId:'delivery',kind:'result',text:'整理好了，你看一下。\n\n原版交付',source:reply,onLocateSource:location=>located.push(location)};
  const all=nodes(ChatProjectDelivery(props));
  assert.equal(shouldPoll(),false);
@@ -370,6 +372,13 @@ test('delivery card uses its historical text and only offers review for the curr
  assert.equal(automaticResult.find(node=>node.type==='TaskDeliveryDownload').props.locator,originalSource.locator);
  const hasTaskActions=items=>items.some(node=>node.type==='Button'||node.type==='NativeWorkbenchTaskButton');
  assert.equal(hasTaskActions(automaticResult),false);
+ window.electronAPI={localDsh:{taskOpenDeliverySession:()=>{}}};
+ const desktop=nodes(ChatProjectDelivery({...receiptProps,messageId:'older'}));
+ desktop.find(node=>node.type==='Button'&&node.props.children==='去工作台查看').props.onClick();
+ assert.equal(navigations.at(-1),'/dsh?task=work&taskKind=personal&deliveryMessage=older');
+ assert.equal(desktop.find(node=>node.type==='TaskDeliveryDownload').props.locator,originalSource.locator);
+ assert.equal(desktop.some(node=>node.type==='NativeWorkbenchTaskButton'),false);
+ delete window.electronAPI;
  const failed=nodes(ChatProjectDelivery({...props,kind:'workbench_failure',messageId:'failed',text:'这次修改中断了，还没有交付文件。可以打开任务查看原因。'}));
  assert.equal(failed[0].props['aria-label'],'修改未完成');
  assert.equal(failed.find(node=>node.props.className==='chat-project-delivery-summary').props.children,'这次修改中断了，还没有交付文件。');
