@@ -401,6 +401,15 @@ export class DshTaskWorkspace {
     await this.valid();
     return turns;
   }
+  async matchesHtmlInput(sessionId: string, inputSeq: number, requestId: string) {
+    const page = await this.rpc("session/page", {
+      address: { kind: "session", sessionId }, throughSeq: inputSeq, maxMessages: 1,
+    });
+    await this.valid();
+    return page.records.some(({ event }: { event: DshTaskEvent }) =>
+      event.seq === inputSeq && event.type === "user/message" &&
+      ["user", "user-rpc"].includes(event.data.source?.kind) && event.data.source?.rpcId === requestId);
+  }
   async exclusive<T>(
     target: TaskTarget,
     operation: () => Promise<T>

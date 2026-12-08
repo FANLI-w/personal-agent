@@ -38,9 +38,11 @@ test('DSH file bridge accepts native Files and requires user activation for mate
     await assert.rejects(exposed.__DSH_WORKBENCH_MATERIALS__.read({kind:'reference',id:'synthetic'}),/手动选择/);
     await assert.rejects(exposed.__DSH_WORKBENCH_MATERIALS__.readMany({selections:[]}),/手动选择/);
     await assert.rejects(exposed.__DSH_HTML_DELIVERY__.preview(deliverySession,7),/手动选择/);
+    await assert.rejects(exposed.__DSH_HTML_DELIVERY__.previewSource(deliverySession,3),/手动选择/);
     await assert.rejects(exposed.__DSH_ASSISTANT_DAYS__.record('20261208'),/手动选择/);
     assert.deepEqual(calls,[]);
     exposed.__DSH_HTML_DELIVERY__.describe(deliverySession,7);
+    exposed.__DSH_HTML_DELIVERY__.describeSource(deliverySession,3);
     exposed.__DSH_WORKBENCH_PANEL__.report('research-slides');
     exposed.__DSH_WORKBENCH_PANEL__.report({ panel: 'research-slides', private: 'fixture' });
     assert.equal(exposed.__DSH_WORKBENCH_LITERATURE__.canRefresh,true);
@@ -50,6 +52,7 @@ test('DSH file bridge accepts native Files and requires user activation for mate
     exposed.__DSH_ASSISTANT_COMPOSER__.saveDraft('acceptcat-document-session','token',1,'synthetic draft',10);
     activation.isActive=true;
     exposed.__DSH_HTML_DELIVERY__.preview(deliverySession,7);
+    exposed.__DSH_HTML_DELIVERY__.previewSource(deliverySession,3);
     exposed.__DSH_ASSISTANT_DAYS__.record('20261208');
     exposed.__DSH_DIRECTORY_PICKER__.pick();
     exposed.__DSH_WORKBENCH_MATERIALS__.list({kind:'template',extensions:['.pptx'],path:'forged'});
@@ -57,6 +60,7 @@ test('DSH file bridge accepts native Files and requires user activation for mate
     exposed.__DSH_WORKBENCH_MATERIALS__.readMany({selections:[{kind:'reference',id:'other'}],path:'forged'});
     assert.deepEqual(JSON.parse(JSON.stringify(calls)),[
       ['dsh-html-delivery',deliverySession,7,false],
+      ['dsh-html-source',deliverySession,3,false],
       ['dsh-workbench-panel-report','research-slides'],
       ['dsh-workbench-panel-report',null],
       ['dsh-workbench-literature-recommendations',true],
@@ -64,6 +68,7 @@ test('DSH file bridge accepts native Files and requires user activation for mate
       ['dsh-workbench-literature-recommendations',false],
       ['dsh-assistant-composer-draft','acceptcat-document-session','token',1,'synthetic draft',10],
       ['dsh-html-delivery',deliverySession,7,true],
+      ['dsh-html-source',deliverySession,3,true],
       ['dsh-assistant-day-record','20261208'],
       ['local-dsh-pick-directory'],
       ['dsh-workbench-materials-list',{kind:'template',extensions:['.pptx']}],

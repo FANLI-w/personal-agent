@@ -39,6 +39,8 @@ if (process.isMainFrame && location.protocol === "http:" && location.hostname ==
   contextBridge.exposeInMainWorld("__DSH_HTML_DELIVERY__", {
     describe: (sessionId: string, endSeq: number) => ipcRenderer.invoke("dsh-html-delivery", sessionId, endSeq, false),
     preview: (sessionId: string, endSeq: number) => fromUser(() => ipcRenderer.invoke("dsh-html-delivery", sessionId, endSeq, true)),
+    describeSource: (sessionId: string, inputSeq: number) => ipcRenderer.invoke("dsh-html-source", sessionId, inputSeq, false),
+    previewSource: (sessionId: string, inputSeq: number) => fromUser(() => ipcRenderer.invoke("dsh-html-source", sessionId, inputSeq, true)),
   });
   contextBridge.exposeInMainWorld("__DSH_ASSISTANT_DAYS__", {
     root: () => ipcRenderer.invoke("dsh-assistant-days-root"),

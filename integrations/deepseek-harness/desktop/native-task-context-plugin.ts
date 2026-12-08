@@ -1,5 +1,7 @@
 import { assistantDailySidebar } from "./assistant-daily-sidebar";
 
+export const assistantHtmlPromptPrefix = '用 acceptcat_workbench_sources 读取本轮唯一授权的原件 HTML 源码';
+
 /** Official local Cordis extension, loaded by the launch overlay. Private text
  * stays in memory and is keyed by the exact DSH Session, never by cwd. */
 export const nativeTaskContextPlugin = String.raw`
@@ -111,7 +113,7 @@ export function apply(ctx, config) {
 export function buildNativeTaskContextClient(brand: string) {
   return String.raw`
 window.__ModuleLoader__.load({id:'acceptcat-task-context',factory:(loadDshModule)=>{
-const inject=['sessions','workspaces','uiWorkspace','layout','slots','conversation'${brand ? ",'locale'" : ''}];
+const inject=['sessions','workspaces','uiWorkspace','layout','slots','conversation','uiConversation'${brand ? ",'locale'" : ''}];
 function apply(ctx){
   ${brand}
   ${assistantDailySidebar}
@@ -136,6 +138,36 @@ function apply(ctx){
   const {jsx: composerNode}=loadDshModule('react/jsx-runtime');
   const {useEffect,useRef,useState,useSyncExternalStore}=loadDshModule('react');
   const previewPolicy="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
+  const htmlBridge=window.__DSH_HTML_DELIVERY__;
+  if(htmlBridge?.describeSource){
+    const sourceNode='deepchat-html-source';
+    // Project a sibling of the durable input so the native bubble and actions remain intact.
+    // The prompt prefix only scopes presentation. Main checks the task's exact request and source grant.
+    ctx.uiConversation.events.register({
+      kind:sourceNode,target:'chat',
+      match:{'user/message':event=>{
+        const {id,source,content}=event.data;
+        const prompt=content?.[0];
+        return ['user','user-rpc'].includes(source?.kind)&&source.rpcId&&prompt?.type==='text'&&
+          prompt.text.startsWith(${JSON.stringify(assistantHtmlPromptPrefix)})
+          ? {id:String(id),role:'start'} : null;
+      }},
+      start:(_context,{event})=>({inputSeq:event.seq}),
+      update:context=>context.state,
+      buildViewNode:({key,id,state,start})=>state&&start ? ({
+        key,id,target:'chat',kind:sourceNode,anchorSeq:state.inputSeq+0.1,
+        location:start.location,visibility:'visible',groupTree:'input',data:state,
+      }) : null,
+    });
+    const chatNode='conversation.chat.node';
+    ctx.slots.inject(chatNode,()=>ctx.slots.register({
+      name:chatNode,key:sourceNode,inject:sessionId=>({sessionId}),
+    },({node,sessionId})=>{
+      if(!sessionId?.startsWith('acceptcat-job-html-'))return null;
+      const seq=node.data.inputSeq;
+      return composerNode(HtmlPreview,{sessionId,seq,isSource:true},sessionId+':source:'+seq);
+    }));
+  }
   const deliveryTail='conversation.chat.turnTail';
   ctx.slots.inject(deliveryTail,()=>ctx.slots.register({
     name:deliveryTail,id:'deepchat-html-delivery',
@@ -143,29 +175,30 @@ function apply(ctx){
   },({sessionId,turn})=>{
     const endSeq=turn?.end?.seq;
     if(!sessionId?.startsWith('acceptcat-job-html-')||turn?.end?.data.reason?.kind!=='completed'||!endSeq)return null;
-    return composerNode(HtmlDelivery,{sessionId,endSeq},sessionId+':'+endSeq);
+    return composerNode(HtmlPreview,{sessionId,seq:endSeq},sessionId+':delivery:'+endSeq);
   }));
-  function HtmlDelivery({sessionId,endSeq}){
-    const bridge=window.__DSH_HTML_DELIVERY__;
+  function HtmlPreview({sessionId,seq,isSource=false}){
+    const describe=isSource?htmlBridge?.describeSource:htmlBridge?.describe;
+    const read=isSource?htmlBridge?.previewSource:htmlBridge?.preview;
     const [filename,setFilename]=useState('');
     const [preview,setPreview]=useState();
     const [busy,setBusy]=useState(false);
     const [failure,setFailure]=useState('');
     const dialog=useRef(null);
     useEffect(()=>{
-      if(!bridge)return;
+      if(!describe)return;
       let current=true,request=0;
       const refresh=()=>{
         const reading=++request;
-        void bridge.describe(sessionId,endSeq).then(value=>{
+        void describe(sessionId,seq).then(value=>{
           if(current&&request===reading)setFilename(value?.filename||'');
         }).catch(()=>{if(current&&request===reading)setFilename('');});
       };
       const ready=({detail})=>{if(detail===sessionId)refresh();};
       refresh();
-      window.addEventListener('dsh-html-delivery-ready',ready);
-      return ()=>{current=false;window.removeEventListener('dsh-html-delivery-ready',ready);};
-    },[bridge,sessionId,endSeq]);
+      if(!isSource)window.addEventListener('dsh-html-delivery-ready',ready);
+      return ()=>{current=false;if(!isSource)window.removeEventListener('dsh-html-delivery-ready',ready);};
+    },[describe,sessionId,seq,isSource]);
     useEffect(()=>{
       if(preview&&dialog.current&&!dialog.current.open)dialog.current.showModal();
     },[preview]);
@@ -174,21 +207,22 @@ function apply(ctx){
       setBusy(true);
       setFailure('');
       try{
-        const value=await bridge.preview(sessionId,endSeq);
-        if(typeof value?.html!=='string')throw Error('这份交付暂不可预览。');
+        const value=await read(sessionId,seq);
+        if(typeof value?.html!=='string')throw Error();
         setPreview(value);
       }catch{
-        setFailure('这份交付暂不可预览，请重试。');
+        setFailure(isSource?'源文件暂不可预览，请核对原件权限后重试。':'这份交付暂不可预览，请重试。');
       }finally{setBusy(false);}
     };
     return composerNode('div',{
-      style:{display:'flex',flexWrap:'wrap',alignItems:'baseline',gap:'4px',overflowWrap:'anywhere'},
+      style:{display:'flex',flexWrap:'wrap',alignItems:'baseline',gap:'4px',overflowWrap:'anywhere',
+        ...(isSource?{justifyContent:'flex-end'}:{})},
       children:[
-        composerNode('span',{children:'交付物：'},'label'),
+        !isSource&&composerNode('span',{children:'交付物：'},'label'),
         composerNode('button',{
           type:'button',disabled:busy,onClick:open,title:'预览 '+filename,
           style:{background:'transparent',border:'0',color:'inherit',cursor:'pointer',font:'inherit',textDecoration:'underline',overflowWrap:'anywhere',minWidth:0,textAlign:'left'},
-          children:filename,
+          children:isSource?'源文件 · '+filename:filename,
         },'file'),
         failure&&composerNode('span',{role:'alert',children:failure},'error'),
         preview&&composerNode('dialog',{
