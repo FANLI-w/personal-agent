@@ -35,9 +35,10 @@ function saveSetup(s: ChatService, row: Row, doc: StoredWork) {
     .run(JSON.stringify(doc), new Date(s.clock()).toISOString(), row.id!)
 }
 
-function currentTask(s: ChatService, row: Row) {
+function currentTask(s: ChatService, row: Row, allowAcceptedHtml = false) {
   const doc = read(row), setup = doc.workspaceSetup
-  if (!setup || !doc.sourceMessageId || !doc.agentContactId || row.status !== 'active' || row.owner_id !== s.c.actor.id) fail('NOT_FOUND')
+  const readable = row.status === 'active' || allowAcceptedHtml && row.status === 'completed' && setup?.automaticEdit && setup.chatOriginal?.html
+  if (!setup || !doc.sourceMessageId || !doc.agentContactId || !readable || row.owner_id !== s.c.actor.id) fail('NOT_FOUND')
   const group = s.conversation(String(row.conversation_id), false)
   const message = s.projectedMessage(doc.sourceMessageId)
   if (group.kind !== 'personal' || group.ownerMemberId !== s.c.actor.id || message.conversationId !== group.id ||
@@ -173,7 +174,7 @@ function heldByAnotherDevice(s: ChatService, setup: AssistantWorkspaceSetup, dev
 }
 
 export function assistantWorkspaceChatSource(s: ChatService, id: string, messageId: string, originals?: Originals) {
-  const { setup, group } = readCurrentTask(s, id)
+  const { setup, group } = readCurrentTask(s, id, originals === 'chat-v2')
   checkAutomaticEditInstructions(s, setup, group)
   const original = chatOriginalGrant(s, setup, group)
   if (!original || original.metadata.messageId !== messageId || isHtmlOriginal(original.metadata) && originals !== 'chat-v2') fail('NOT_FOUND')
@@ -241,10 +242,10 @@ export function pendingAssistantWorkspaceSetups(s: ChatService, deviceId: string
   return jobs
 }
 
-function readCurrentTask(s: ChatService, id: string) {
+function readCurrentTask(s: ChatService, id: string, allowAcceptedHtml = false) {
   const row = s.db.prepare('SELECT * FROM personal_work_tasks WHERE id=? AND owner_id=?').get(id, s.c.actor.id)
   if (!row) fail('NOT_FOUND')
-  return { row, ...currentTask(s, row) }
+  return { row, ...currentTask(s, row, allowAcceptedHtml) }
 }
 
 export function updateAssistantWorkspaceSetup(s: ChatService, id: string, input: SetupUpdate, originals?: Originals, replay = false, editProtocol?: 'html-v1'): WorkbenchSetupGrant {

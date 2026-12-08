@@ -130,7 +130,7 @@ async function fixture(advertiseScopedMemory = true) {
       if (method === 'workspace/create') value = { workspace: { workspaceId: args.path, title: path.basename(args.path) } }
       if (method === 'session/create') { sessions.set(args.sessionId, args.workspaceId); value = { sessionId: args.sessionId } }
       if (method === 'session/projections') value = sessions.has(args.sessionId) ? { kind: 'sequenced', asOfSeq: Math.max(0, ...events.map(event => event.seq)), values: { permissions: { currentValue: 'workspace-write' }, workingDirectory: sessions.get(args.sessionId) } } : null
-      if (method === 'session/page') value = { records: events.filter(event => event.seq <= args.throughSeq).map(event => ({ event })), hasMore: false }
+      if (method === 'session/page') value = { records: events.filter(event => event.seq <= args.throughSeq).slice(-args.maxMessages).map(event => ({ event })), hasMore: false }
       if (method === 'session/list') value = { items: [...sessions.keys()].map(sessionId => ({ sessionId, running })) }
       if (method === 'session/prompt') { prompts.push(args); running = true }
       return { status: 200, body: JSON.stringify({ result: { ok: true, value } }) }
@@ -144,10 +144,12 @@ async function fixture(advertiseScopedMemory = true) {
     './teamLibraryManage': { teamLibraryContext: () => { throw Error('No Git library requested') } },
     '../utils/localLibrary': { localLibraryPaths: async () => [], personalLibraryPaths: async () => [] },
   }, timers)
-  const hooks = bridge.registerTaskDshBridge(async () => ({ account, session: {}, origin: 'http://127.0.0.1:9', workbenchReady: relay.workbenchReady() }), async (id: string) => { selected.push(id) })
+  const connection = () => ({ account, session: {}, origin: 'http://127.0.0.1:9', workbenchReady: relay.workbenchReady() })
+  const hooks = bridge.registerTaskDshBridge(async () => connection(), async (id: string) => { selected.push(id) })
   cleanup.push(() => timers.forEach(clearInterval))
   const event = { sender: { getURL: () => 'http://renderer.invalid/' + route } }
   const ipc = (name: string, ...args: any[]) => handlers.get(name)!(event, target, ...args)
+  const htmlSource = (sessionId: string, seq: number, preview: boolean) => hooks.htmlSource(event, connection(), sessionId, seq, preview)
   const poll = () => handlers.get('local-dsh-run-pending-assistant-workbench-jobs')!(event, 'member_A')
   const relayModule = nativeModule('localDshAccount.ts', {
     electron, './localDshRuntime': nativeRuntime, './localFolderManage': {}, './windowManage': {}, './desktopAccount': {}, '../utils/desktopServer': {},
@@ -175,7 +177,7 @@ async function fixture(advertiseScopedMemory = true) {
     events.push(event); listeners['session/event']!({ id: sessionId }, event)
     return preStep(sessionId)
   }
-  return { root, db, call, target, account, ipc, hooks, relay, poll, events, prompts, tools, toolGuard: (input: unknown) => toolGuard(input), rpcCalls, businessCalls, selected, preStep, assembleTools, feedback, registrations, warnings, conversation, message, work, material, sessions,
+  return { root, db, call, target, account, ipc, htmlSource, hooks, relay, poll, events, prompts, tools, toolGuard: (input: unknown) => toolGuard(input), rpcCalls, businessCalls, selected, preStep, assembleTools, feedback, registrations, warnings, conversation, message, work, material, sessions,
     set: (value: { route?: string; running?: boolean; valid?: boolean; actor?: number; picker?: string[] }) => { if (value.route !== undefined) route = value.route; if (value.running !== undefined) running = value.running; if (value.valid !== undefined) valid = value.valid; if (value.actor !== undefined) currentActor = value.actor; if (value.picker) picker = value.picker },
   }
 }
@@ -300,7 +302,8 @@ it.each([
 
   f.set({ route: taskRoute })
   const rpcCount = f.rpcCalls.length
-  expect((await f.ipc('task-dsh-open', false)).binding.sessionId).toBe(sessionId)
+  const { binding } = await f.ipc('task-dsh-open', false)
+  expect(binding.sessionId).toBe(sessionId)
   expect(f.selected).toEqual([sessionId])
   expect(f.rpcCalls.slice(rpcCount)).not.toContain('session/create')
   expect(f.prompts).toHaveLength(1)
@@ -309,6 +312,26 @@ it.each([
   expect(f.selected).toEqual([sessionId])
   expect(f.rpcCalls.slice(rpcCount)).not.toContain('session/create')
   expect(f.prompts).toHaveLength(1)
+
+  f.sessions.set(sessionId, binding.directory)
+  expect(await f.htmlSource(sessionId, 2, false)).toEqual({ filename: '组会网页.html' })
+  expect(await f.htmlSource(sessionId, 2, true)).toEqual({ filename: '组会网页.html', html: original })
+  expect(await f.htmlSource(sessionId, 3, true)).toBeUndefined()
+  expect(await f.htmlSource('acceptcat-job-html-another-task', 2, true)).toBeUndefined()
+  f.set({ actor: 1 })
+  await expect(f.htmlSource(sessionId, 2, true)).rejects.toMatchObject({ status: 404 })
+  f.set({ actor: 0 })
+  const localSource = path.join(binding.directory, binding.sources[0].localName)
+  writeFileSync(localSource, original.replace('<h1', '<h2'))
+  await expect(f.htmlSource(sessionId, 2, true)).rejects.toThrow('未通过版本校验')
+  writeFileSync(localSource, original)
+
+  const accepted = await f.call(taskPath + '/review', { decision: 'accept', expectedVersion: result.version, messageId: result.result.messageId }, 0, editHeaders)
+  expect(accepted.statusCode, accepted.body).toBe(200)
+  expect(await f.htmlSource(sessionId, 2, true)).toEqual({ filename: '组会网页.html', html: original })
+  const withdrawal = await f.call(`chat/conversations/${f.conversation.id}/messages/${message.id}/withdraw`, { expectedVersion: 1 })
+  expect(withdrawal.statusCode, withdrawal.body).toBe(200)
+  await expect(f.htmlSource(sessionId, 2, true)).rejects.toMatchObject({ status: 403 })
 })
 
 it('an interrupted automatic edit returns one short failure receipt without a submitted file', async () => {

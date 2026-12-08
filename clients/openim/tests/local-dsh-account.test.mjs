@@ -89,7 +89,7 @@ test('embedded workbench overrides the official DSH brand slots and supplies a r
   assert.equal(renderDelivery({ sessionId, turn: {} }), null);
   const delivery = renderDelivery({ sessionId, turn });
   assert.equal(delivery.sessionId, sessionId);
-  assert.equal(delivery.endSeq, turn.end.seq);
+  assert.equal(delivery.seq, turn.end.seq);
   const events = [];
   const tools = components.get('sidebar.panellist.actions')({
     entries: [

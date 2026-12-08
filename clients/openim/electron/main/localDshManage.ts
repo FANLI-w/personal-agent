@@ -329,6 +329,14 @@ export function registerLocalDshBridge() {
     await connection.valid();
     return result;
   });
+  ipcMain.handle("dsh-html-source", async (event, sessionId: string, inputSeq: number, preview: boolean) => {
+    const connection = await workbenchConnection(event, true);
+    const result = await taskHooks.htmlSource(connection.hostEvent, {
+      account: connection.account, session: connection.contents.session, origin: new URL(connection.contents.getURL()).origin,
+    }, sessionId, inputSeq, preview === true);
+    await connection.valid();
+    return result;
+  });
   ipcMain.handle("dsh-workbench-panel-report", async (event, value: unknown) => {
     if (event.sender !== view?.webContents || event.senderFrame !== view.webContents.mainFrame)
       throw Error("科研工具页面已变化。");
