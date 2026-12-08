@@ -247,18 +247,6 @@ it('a single private HTML commission runs in the desktop background and returns 
   expect(f.prompts).toHaveLength(1)
   const result = (await f.call(taskPath, undefined, 0, editHeaders)).json().data
   expect(result.status).toBe('awaiting_review')
-  expect(await f.htmlSource(sessionId, 2, false)).toEqual({ filename: '组会网页.html' })
-  expect(await f.htmlSource(sessionId, 2, true)).toEqual({ filename: '组会网页.html', html: original })
-  expect(await f.htmlSource(sessionId, 3, true)).toBeUndefined()
-  expect(await f.htmlSource('acceptcat-job-html-another-task', 2, true)).toBeUndefined()
-  f.set({ actor: 1 })
-  await expect(f.htmlSource(sessionId, 2, true)).rejects.toMatchObject({ status: 404 })
-  f.set({ actor: 0 })
-  const binding = JSON.parse(await readFile(path.join(f.root, 'task-workspaces', f.account.identity, `personal-${taskId}.json`), 'utf8'))
-  const localSource = path.join(binding.directory, binding.sources[0].localName)
-  writeFileSync(localSource, original.replace('项目进度', '其他内容'))
-  await expect(f.htmlSource(sessionId, 2, true)).rejects.toThrow('未通过版本校验')
-  writeFileSync(localSource, original)
   expect(result.result.summary).toBe('页面主标题已改成「阶段成果」，其余内容保持原样。')
   const resultPath = `chat/conversations/${f.conversation.id}/messages/${result.result.messageId}`
   const resultMessage = await f.call(`${resultPath}/details`)
@@ -284,7 +272,8 @@ it('a single private HTML commission runs in the desktop background and returns 
 
   f.set({ route: taskRoute })
   const rpcCount = f.rpcCalls.length
-  expect((await f.ipc('task-dsh-open', false)).binding.sessionId).toBe(sessionId)
+  const { binding } = await f.ipc('task-dsh-open', false)
+  expect(binding.sessionId).toBe(sessionId)
   expect(f.selected).toEqual([sessionId])
   expect(f.rpcCalls.slice(rpcCount)).not.toContain('session/create')
   expect(f.prompts).toHaveLength(1)
@@ -293,6 +282,19 @@ it('a single private HTML commission runs in the desktop background and returns 
   expect(f.selected).toEqual([sessionId])
   expect(f.rpcCalls.slice(rpcCount)).not.toContain('session/create')
   expect(f.prompts).toHaveLength(1)
+
+  f.sessions.set(sessionId, binding.directory)
+  expect(await f.htmlSource(sessionId, 2, false)).toEqual({ filename: '组会网页.html' })
+  expect(await f.htmlSource(sessionId, 2, true)).toEqual({ filename: '组会网页.html', html: original })
+  expect(await f.htmlSource(sessionId, 3, true)).toBeUndefined()
+  expect(await f.htmlSource('acceptcat-job-html-another-task', 2, true)).toBeUndefined()
+  f.set({ actor: 1 })
+  await expect(f.htmlSource(sessionId, 2, true)).rejects.toMatchObject({ status: 404 })
+  f.set({ actor: 0 })
+  const localSource = path.join(binding.directory, binding.sources[0].localName)
+  writeFileSync(localSource, original.replace('<h1', '<h2'))
+  await expect(f.htmlSource(sessionId, 2, true)).rejects.toThrow('未通过版本校验')
+  writeFileSync(localSource, original)
 
   const accepted = await f.call(taskPath + '/review', { decision: 'accept', expectedVersion: result.version, messageId: result.result.messageId }, 0, editHeaders)
   expect(accepted.statusCode, accepted.body).toBe(200)

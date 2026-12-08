@@ -1,6 +1,7 @@
 import { assistantDailySidebar } from "./assistant-daily-sidebar";
 
-export const assistantHtmlPromptPrefix = '用 acceptcat_workbench_sources 读取本轮唯一授权的原件 HTML 源码';
+// Anchor existing native transcripts to the original automatic HTML prompt.
+const assistantHtmlPromptPrefix = '用 acceptcat_workbench_sources 读取本轮唯一授权的原件 HTML 源码';
 
 /** Official local Cordis extension, loaded by the launch overlay. Private text
  * stays in memory and is keyed by the exact DSH Session, never by cwd. */
