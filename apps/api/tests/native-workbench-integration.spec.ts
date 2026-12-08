@@ -22,7 +22,7 @@ const client = path.join(repo, 'clients/openim')
 const loadDesktop = (name: string) => import(pathToFileURL(path.join(repo, 'integrations/deepseek-harness/desktop', name)).href)
 const nativeRuntime: any = { WorkContext, ScopedMemorySnapshot, WorkbenchSetupGrant, WorkspaceSetupChatOriginal, workbenchHtmlEditMaxBytes,
   ...await loadDesktop('task-workspace.ts'), ...await loadDesktop('work-memory.ts'), ...await loadDesktop('assistant-day-workspace.ts'),
-  ...await loadDesktop('team-execution.ts'), ...await loadDesktop('native-task-context.ts'),
+  ...await loadDesktop('team-execution.ts'), ...await loadDesktop('native-task-context.ts'), ...await loadDesktop('local-material-files.ts'),
   ...await loadDesktop('device-identity.ts'),
   ...await loadDesktop('native-task-context-plugin.ts'),
   ...await loadDesktop('assistant-document-composer.ts'),
@@ -149,7 +149,8 @@ async function fixture(advertiseScopedMemory = true) {
   cleanup.push(() => timers.forEach(clearInterval))
   const event = { sender: { getURL: () => 'http://renderer.invalid/' + route } }
   const ipc = (name: string, ...args: any[]) => handlers.get(name)!(event, target, ...args)
-  const htmlSource = (sessionId: string, seq: number, preview: boolean) => hooks.htmlSource(event, connection(), sessionId, seq, preview)
+  const htmlSource = (sessionId: string, seq: number, preview: boolean) =>
+    hooks.conversationFile(event, connection(), 'source', sessionId, seq, preview ? 'preview' : 'describe', account.valid)
   const poll = () => handlers.get('local-dsh-run-pending-assistant-workbench-jobs')!(event, 'member_A')
   const relayModule = nativeModule('localDshAccount.ts', {
     electron, './localDshRuntime': nativeRuntime, './localFolderManage': {}, './windowManage': {}, './desktopAccount': {}, '../utils/desktopServer': {},
@@ -325,7 +326,7 @@ it.each([
   expect(f.prompts).toHaveLength(1)
 
   f.sessions.set(sessionId, binding.directory)
-  expect(await f.htmlSource(sessionId, 2, false)).toEqual({ filename: '组会网页.html' })
+  expect(await f.htmlSource(sessionId, 2, false)).toEqual({ filename: '组会网页.html', primary: 'preview' })
   expect(await f.htmlSource(sessionId, 2, true)).toEqual({ filename: '组会网页.html', html: original })
   expect(await f.htmlSource(sessionId, 3, true)).toBeUndefined()
   expect(await f.htmlSource('acceptcat-job-html-another-task', 2, true)).toBeUndefined()

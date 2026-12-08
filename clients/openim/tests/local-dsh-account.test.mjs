@@ -62,7 +62,7 @@ test('embedded workbench overrides the official DSH brand slots and supplies a r
   const projections = new Map();
   const brandSlots = new Set(['sidebar.brand.mark', 'sidebar.brand.name', 'conversation.hero.brand.mark']);
   const element = (type, props) => ({ type, ...props });
-  const window = { dispatchEvent() {}, __DSH_HTML_DELIVERY__: { describeSource() {} }, __ModuleLoader__: {
+  const window = { dispatchEvent() {}, __DSH_CONVERSATION_FILES__: { describe() {} }, __ModuleLoader__: {
     load({ factory }) {
       factory(() => ({ jsx: element, jsxs: element })).apply({
         uiConversation: { events: { register(definition) { projections.set(definition.kind, definition); } } },
@@ -92,7 +92,7 @@ test('embedded workbench overrides the official DSH brand slots and supplies a r
   const delivery = renderDelivery({ sessionId, turn });
   assert.equal(delivery.sessionId, sessionId);
   assert.equal(delivery.seq, turn.end.seq);
-  const projection=projections.get('deepchat-html-source');
+  const projection=projections.get('deepchat-conversation-source');
   const event={ type:'user/message', surfaceOp:'append', seq:3, data:{
     id:'input_3',source:{kind:'user',rpcId:'request_3'},
     content:[{type:'text',text:'以下为 DeepChat 当前工作上下文。\n[{"kind":"platform"}]\n本次要求：改海报标题。'}],

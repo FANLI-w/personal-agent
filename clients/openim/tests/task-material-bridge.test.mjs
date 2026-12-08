@@ -37,8 +37,9 @@ async function fixture(t, library, kind = "research", {
   const setupRequests = [], createdSessions = [];
   const events = [], prompts = [], blocked = [], uploaded = [], ticks = [];
   const selectedSessions = [], composerFiles = [];
-  const nativeHistory = new Map(), htmlResults = new Map();
-  const revealed = [];
+  const nativeHistory = new Map(), fileResults = new Map();
+  const revealed = [], opened = [];
+  let shellError = '';
   const requests = [];
   const rejectsSetupProtocol = url => legacySetup &&
     (url.includes('originals=chat-v2') || legacySetup === true && url.includes('originals=chat-v1'));
@@ -52,7 +53,7 @@ async function fixture(t, library, kind = "research", {
   const electron = {
     app:{getPath:()=>root,getAppPath:()=>client},BrowserWindow:{fromWebContents:()=>({})},ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},
     dialog:{showOpenDialog:async()=>{duringPicker();return picker;},showSaveDialog:async()=>({canceled:false,filePath:path.join(root,'saved.pptx')})},
-    shell:{openPath:async file=>{revealed.push(file);return '';},showItemInFolder:file=>revealed.push(file)},
+    shell:{openPath:async file=>{opened.push(file);revealed.push(file);return shellError;},showItemInFolder:file=>revealed.push(file)},
     net:{request:()=>respond(raw=>{
       const {method,payload}=JSON.parse(raw),args=payload.args.request;
       let value={};
@@ -99,21 +100,22 @@ async function fixture(t, library, kind = "research", {
     }
     if(knownChatSource&&url.split('?')[0].endsWith(`/workbench-setup/chat-original/${knownChatSource.messageId}`))return {data:knownChatSource};
     if(url.endsWith('/workbench-job/blocked')){blocked.push(body);job.status='blocked';return{data:job};}
-    if(url==='/api/v1/work/tasks/synthetic-task')return{data:{id:target.taskId,title,goal,version:1,createdAt:'2026-12-08T12:00:00',fileDeliverySupported,workbenchJob:job,allowedActions:canSubmit?['submit']:[],result:submissions.length?{sources:submissions.at(-1).sources||[]}:null,
+    if(url==='/api/v1/work/tasks/synthetic-task')return{data:{id:target.taskId,title,goal,version:1,createdAt:'2026-12-08T12:00:00',fileDeliverySupported,workbenchJob:job,allowedActions:canSubmit?['submit']:[],
+      result:fileResults.get('fixture-word-result')?.result ?? (submissions.length?{sources:submissions.at(-1).sources||[]}:null),
       ...(instruction&&{owner:{contactId:'synthetic-owner'},conversationId:'assistant-chat',sourceConversationId:'assistant-chat',sourceMessageId:'document-request'})}};
     if(url==='/api/v1/chat/conversations/assistant-chat/messages/document-request/details')return {data:{version:1,withdrawn:false,
       message:{id:'document-request',conversationId:'assistant-chat',origin:'human',senderContactId:'synthetic-owner',text:instruction,resources:[]}}};
     const resultMessage=/^\/api\/v1\/chat\/conversations\/assistant-chat\/messages\/([^/]+)\/(details|project-notice\?workbench=result-v2)$/.exec(url);
     if(resultMessage){
-      const [,id,endpoint]=resultMessage,receipt=htmlResults.get(id);
+      const [,id,endpoint]=resultMessage,receipt=fileResults.get(id);
       if(!receipt)return{data:null};
       return {data:endpoint==='details'
         ? {withdrawn:receipt.withdrawn??false,message:{id,conversationId:'assistant-chat'}}
-        : {kind:'workbench_result',taskId:target.taskId,receipt:{sources:[receipt.source]}}};
+        : {kind:receipt.result?'result':'workbench_result',taskId:target.taskId,receipt:{sources:[receipt.source]}}};
     }
-    const deliveredFile=/^\/api\/v1\/research-library\/files\/(fixture-v[12])(?:\/content\?)?/.exec(url);
+    const deliveredFile=/^\/api\/v1\/research-library\/files\/(fixture-(?:v[12]|word-(?:source|result)))(?:\/content\?)?/.exec(url);
     if(deliveredFile){
-      const value=htmlResults.get(deliveredFile[1]);
+      const value=fileResults.get(deliveredFile[1]);
       if(url.includes('/content?'))return value.bytes;
       return{data:{file:{status:'available'},versions:[{...value.metadata}]}};
     }
@@ -138,8 +140,10 @@ async function fixture(t, library, kind = "research", {
   const event={sender:{getURL:()=>`http://fixture/${hash}`}};
   const invoke=(name,...args)=>handlers.get(name)(event,...args);
   const call=(name,...args)=>invoke(name,target,...args);
-  return {root,call,requests,submissions,uploads:()=>uploads,revealed,downloadSizes,selectedSessions,composerFiles,
-    nativeHistory,htmlResults,htmlDelivery:(session,seq,preview)=>hooks.htmlDelivery(event,connection,session,seq,preview),worker:{
+  return {root,call,requests,submissions,uploads:()=>uploads,revealed,opened,shellFailure:value=>{shellError=value;},
+    downloadSizes,selectedSessions,composerFiles,nativeHistory,fileResults,
+    conversationFile:(kind,session,seq,action,confirm=account.valid)=>hooks.conversationFile(event,connection,kind,session,seq,action,confirm),
+    worker:{
     grant:value=>job={...value}, permission:value=>permission=value, workDirectory:()=>workDirectory,
     setup:value=>{setup={...value};if(value.chatSource)knownChatSource=value.chatSource;}, setupRequests, createdSessions,
     pass:(id='member_A')=>invoke('local-dsh-run-pending-assistant-workbench-jobs',id),
@@ -194,7 +198,9 @@ test('private delivery opens the historical native session and previews its immu
   const root=path.join(f.root,'task-workspaces',accountIdentity);
   await fs.mkdir(root,{recursive:true});
   const old='acceptcat-job-html-first',current='acceptcat-job-html-second';
-  const binding={kind:'personal',taskId:'synthetic-task',directory:path.join(root,'unused'),assistantManaged:true,
+  const directory=path.join(root,'assistant-jobs','synthetic-task');
+  await fs.mkdir(directory,{recursive:true});
+  const binding={kind:'personal',taskId:'synthetic-task',directory,assistantManaged:true,
     sessionId:current,sessionHistory:[{sessionId:old,title:'First',at:'2026-12-01T00:00:00Z'}],sources:[]};
   await fs.writeFile(path.join(root,'personal-synthetic-task.json'),JSON.stringify(binding));
   f.worker.grant({format:'html',requestId:'request_2',status:'awaiting_review'});
@@ -204,7 +210,8 @@ test('private delivery opens the historical native session and previews its immu
     const bytes=Buffer.from(`<h1>合成网页第 ${version} 版</h1>`);
     const sha256=createHash('sha256').update(bytes).digest('hex');
     const source={label:filename,locator:`research-library:${messageId}:v${version}:${sha256}`};
-    f.htmlResults.set(messageId,{bytes,source,metadata:{version,filename,sha256,byteLength:bytes.length}});
+    f.fileResults.set(messageId,{bytes,source,metadata:{version,filename,sha256,byteLength:bytes.length}});
+    await fs.writeFile(path.join(directory,filename),bytes);
     const id=`00000000-0000-0000-0000-00000000000${version}`;
     await fs.writeFile(path.join(root,`personal-synthetic-task.delivery.${id}.json`),JSON.stringify({
       id,done:true,workbenchRequestId:requestId,...(version===2&&{sessionId:session}),result:{result:{messageId,sources:[source]}},
@@ -230,15 +237,108 @@ test('private delivery opens the historical native session and previews its immu
   assert.equal(f.selectedSessions.at(-1).sessionId,current);
   assert.equal(f.worker.createdSessions.length,0);
   assert.equal(f.worker.prompts.length,0);
-  assert.equal((await f.htmlDelivery(old,5,false)).filename,filename);
-  assert.equal((await f.htmlDelivery(old,5,true)).html,'<h1>合成网页第 1 版</h1>');
-  assert.equal((await f.htmlDelivery(current,5,true)).html,'<h1>合成网页第 2 版</h1>');
-  assert.equal(await f.htmlDelivery(old,8,true),undefined);
-  assert.equal(await f.htmlDelivery('../private.html',5,true),undefined);
-  f.htmlResults.get('fixture-v1').bytes=Buffer.from('<h1>篡改网页第 1 版</h1>');
-  await assert.rejects(f.htmlDelivery(old,5,true),/未通过校验/);
-  f.htmlResults.get('fixture-v2').withdrawn=true;
-  await assert.rejects(f.htmlDelivery(current,5,true),/已不可用/);
+  const delivery = (session,seq,action) => f.conversationFile('delivery',session,seq,action);
+  assert.equal((await delivery(old,5,'describe')).filename,filename);
+  assert.equal((await delivery(old,5,'preview')).html,'<h1>合成网页第 1 版</h1>');
+  assert.equal((await delivery(current,5,'preview')).html,'<h1>合成网页第 2 版</h1>');
+  await assert.rejects(delivery(old,5,'reveal'),/未通过版本校验/);
+  assert.equal((await delivery(current,5,'reveal')).done,true);
+  assert.equal(await delivery(current,5,'open'),undefined);
+  assert.deepEqual(f.revealed,[await fs.realpath(path.join(directory,filename))]);
+  assert.deepEqual(f.opened,[]);
+  assert.equal(await delivery(old,8,'preview'),undefined);
+  assert.equal(await delivery('../private.html',5,'preview'),undefined);
+  f.fileResults.get('fixture-v1').bytes=Buffer.from('<h1>篡改网页第 1 版</h1>');
+  await assert.rejects(delivery(old,5,'preview'),/未通过校验/);
+  f.fileResults.get('fixture-v2').withdrawn=true;
+  await assert.rejects(delivery(current,5,'preview'),/已不可用/);
+  await assert.rejects(delivery(current,5,'reveal'),/已不可用/);
+
+  const original = Buffer.from('<h1>合成原始网页</h1>');
+  const originalName = '原始网页.html';
+  const originalDigest = createHash('sha256').update(original).digest('hex');
+  binding.sources.push({kind:'chat',id:'source-html',version:1,filename:originalName,localName:originalName,sha256:originalDigest});
+  f.worker.setup({chatSource:{messageId:'source-html',filename:originalName,byteLength:original.length,sha256:originalDigest}});
+  await fs.writeFile(path.join(directory,originalName),original);
+  await fs.writeFile(path.join(root,'personal-synthetic-task.json'),JSON.stringify(binding));
+  const source = (session,seq,action) => f.conversationFile('source',session,seq,action);
+  assert.equal((await source(current,2,'describe')).primary,'preview');
+  assert.equal((await source(current,2,'preview')).html,original.toString());
+  assert.equal((await source(current,2,'reveal')).done,true);
+  assert.equal(await source(current,3,'reveal'),undefined);
+  assert.equal(await source(old,2,'reveal'),undefined);
+  await fs.unlink(path.join(directory,originalName));
+  await assert.rejects(source(current,2,'reveal'),{code:'ENOENT'});
+});
+
+test('native Word file actions use the authorized original and exact submitted version on this device', async t => {
+  const f = await fixture(t,undefined,'personal',{instruction:'核对合成 Word 文档并交回 Word'});
+  const root = path.join(f.root,'task-workspaces',accountIdentity);
+  const directory = path.join(root,'assistant-jobs','synthetic-task');
+  await fs.mkdir(directory,{recursive:true});
+  const sessionId = 'acceptcat-job-word';
+  const requestId = 'word_request';
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+  const docx = text => {
+    const zip = new (require('adm-zip'))();
+    const entry = (name, value) => zip.addFile(name,Buffer.from(value));
+    entry('[Content_Types].xml','<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+    entry('_rels/.rels','<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+    entry('word/document.xml',`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`);
+    return zip.toBuffer();
+  };
+  const originalName = '合成原件.docx', deliveryName = '合成交付.docx';
+  const original = docx('Synthetic original'), revised = docx('Synthetic revision');
+  const originalPath = path.join(directory,originalName), resultPath = path.join(directory,deliveryName);
+  await fs.writeFile(originalPath,original);
+  await fs.writeFile(resultPath,revised);
+  const source = {kind:'library',id:'fixture-word-source',version:1,filename:originalName,localName:originalName,sha256:digest(original)};
+  f.fileResults.set(source.id,{metadata:{version:1,filename:originalName,byteLength:original.length,sha256:source.sha256}});
+  const messageId = 'fixture-word-result';
+  const resultSource = {label:deliveryName,locator:`research-library:${messageId}:v1:${digest(revised)}`};
+  const result = {messageId,sources:[resultSource]};
+  f.fileResults.set(messageId,{source:resultSource,result,metadata:{version:1,filename:deliveryName,byteLength:revised.length,sha256:digest(revised)}});
+  const job = {format:'docx',requestId,status:'awaiting_review',sourceFiles:[{id:source.id,version:1,sha256:source.sha256}]};
+  f.worker.grant(job);
+  const binding = {kind:'personal',taskId:'synthetic-task',directory,assistantManaged:true,sessionId,sources:[source]};
+  await fs.writeFile(path.join(root,'personal-synthetic-task.json'),JSON.stringify(binding));
+  const receiptId = '00000000-0000-0000-0000-000000000031';
+  await fs.writeFile(path.join(root,`personal-synthetic-task.delivery.${receiptId}.json`),JSON.stringify({
+    id:receiptId,done:true,workbenchRequestId:requestId,sessionId,names:[deliveryName],result:{result},
+  }));
+  f.nativeHistory.set(sessionId,[
+    {type:'turn/start',seq:1,data:{}},
+    {type:'user/message',seq:2,data:{source:{kind:'user',rpcId:requestId}}},
+    {type:'turn/end',seq:3,data:{reason:{kind:'completed'}}},
+  ]);
+  const file = (kind,action,seq=kind==='source'?2:3,confirm) => f.conversationFile(kind,sessionId,seq,action,confirm);
+  for (const [kind,filename] of [['source',originalName],['delivery',deliveryName]]) {
+    const entry = await file(kind,'describe');
+    assert.equal(entry.filename,filename);
+    assert.equal(entry.primary,'open');
+    assert.deepEqual(Object.keys(entry),['filename','primary']);
+    assert.equal(await file(kind,'preview'),undefined);
+    assert.equal((await file(kind,'open')).done,true);
+    assert.equal((await file(kind,'reveal')).done,true);
+  }
+  const paths = await Promise.all([fs.realpath(originalPath),fs.realpath(resultPath)]);
+  assert.deepEqual(f.opened,paths);
+  assert.deepEqual(f.revealed,[paths[0],paths[0],paths[1],paths[1]]);
+  assert.equal(await file('source','open',3),undefined);
+  assert.equal(await file('delivery','reveal',2),undefined);
+  await assert.rejects(file('source','reveal',2,async()=>{throw Error('connection changed');}),/connection changed/);
+  assert.equal(f.revealed.length,4);
+  f.shellFailure('No configured application');
+  assert.equal((await file('source','open')).openFailed,true);
+  f.worker.grant({...job,sourceFiles:[]});
+  assert.equal(await file('source','open'),undefined);
+  f.worker.grant(job);
+  await fs.writeFile(originalPath,Buffer.alloc(original.length));
+  await assert.rejects(file('source','open'),/未通过版本校验/);
+  await assert.rejects(file('source','reveal'),/未通过版本校验/);
+  f.fileResults.get(messageId).withdrawn = true;
+  await assert.rejects(file('delivery','open'),/已不可用/);
+  assert.deepEqual(f.opened,[...paths,paths[0]]);
 });
 
 test('webpage handoff opens one editable session with the original HTML and full owner instructions', async t => {

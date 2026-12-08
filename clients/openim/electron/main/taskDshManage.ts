@@ -26,7 +26,7 @@ import type {
   AssistantComposerDraft,
   DshTaskState,
 } from "../../../../integrations/deepseek-harness/desktop/task-workspace";
-const { DshTaskWorkspace, TeamExecution, taskKey, localDeviceId, digestContext, greetingOnly, WorkContext, ScopedMemorySnapshot, verifiedTaskDiscussion, effectivePersonalPreferences, nativePreferenceInput, WorkbenchSetupGrant, WorkspaceSetupChatOriginal, workbenchHtmlEditMaxBytes, assistantDocumentSource, assistantDocumentComposer, assistantDayKey, localDelegationDate, formatAssistantHtmlPrompt } =
+const { DshTaskWorkspace, TeamExecution, taskKey, localDeviceId, hashLocalFile, originalLimit, digestContext, greetingOnly, WorkContext, ScopedMemorySnapshot, verifiedTaskDiscussion, effectivePersonalPreferences, nativePreferenceInput, WorkbenchSetupGrant, WorkspaceSetupChatOriginal, workbenchHtmlEditMaxBytes, assistantDocumentSource, assistantDocumentComposer, assistantDayKey, localDelegationDate, formatAssistantHtmlPrompt } =
   require("./localDshRuntime") as typeof import("../../../../integrations/deepseek-harness/desktop/local-runtime");
 type Connection = {
   account: Awaited<ReturnType<typeof dshAccount>>;
@@ -37,6 +37,10 @@ type Connection = {
 type ChatOriginalsProtocol = "chat-v2" | "chat-v1";
 const workId = /^[A-Za-z0-9_-]{1,128}$/;
 const executionInProgress = (phase?: string) => phase === 'claimed' || phase === 'running' || phase === 'uncertain';
+const htmlFile = /\.html?$/i;
+const wordFile = /\.docx$/i;
+export type DshConversationFileKind = "source" | "delivery";
+export type DshConversationFileAction = "describe" | "preview" | "open" | "reveal";
 
 type ComposerSelection = AssistantDocumentComposer & {
   target: TaskTarget;
@@ -50,7 +54,7 @@ export function registerTaskDshBridge(
   selectSession: (sessionId: string, composer?: ComposerSelection) => Promise<void> = async () => {},
   updateComposerFiles: (sessionId: string, files: AssistantDocumentComposer["files"]) => void = () => {},
   clearComposer: (target: TaskTarget) => void = () => {},
-  notifyHtmlDelivery: (sessionId: string) => void = () => {},
+  notifyFileDelivery: (sessionId: string) => void = () => {},
 ) {
   const coordinators = new Map<string, InstanceType<typeof TeamExecution>>();
   const stores = new Map<string, InstanceType<typeof DshTaskWorkspace>>();
@@ -589,32 +593,35 @@ export function registerTaskDshBridge(
     await selectSession(binding.sessionId);
     return a.store.status(target);
   });
-  async function readHtmlDeliveryNotice(a: Authorized, messageId: string) {
+  async function readDeliveryNotice(a: Authorized, messageId: string, format: "html" | "docx") {
     const conversationId = a.task.sourceConversationId;
-    if (a.context.kind !== "personal" || a.task.workbenchJob?.format !== "html" ||
+    if (a.context.kind !== "personal" || a.task.workbenchJob?.format !== format ||
         typeof conversationId !== "string" || !workId.test(conversationId) || a.task.conversationId !== conversationId ||
         typeof messageId !== "string" || !workId.test(messageId))
-      throw Error("这条消息没有关联的网页交付。");
+      throw Error("这条消息没有关联的文件交付。");
     const url = `/api/v1/chat/conversations/${conversationId}/messages/${messageId}`;
     const [notice, details] = await Promise.all([
       business(a.c, url + "/project-notice?workbench=result-v2"),
       business(a.c, url + "/details"),
     ]);
-    if (notice?.kind !== "workbench_result" || notice.taskId !== a.context.taskId ||
+    if (notice?.kind !== (format === "html" ? "workbench_result" : "result") || notice.taskId !== a.context.taskId ||
         details?.withdrawn !== false || details.message?.id !== messageId ||
         details.message.conversationId !== conversationId)
-      throw Error("这条网页交付已不可用。");
-    return notice.receipt;
+      throw Error("这条文件交付已不可用。");
+    if (format === "html") return notice.receipt;
+    const result = a.task.result;
+    // The project notice identifies the task. Its current task result authorizes the exact Word version.
+    if (result?.messageId === messageId) return result;
   }
   ipcMain.handle("task-dsh-open-delivery-session", async (event, target: TaskTarget, messageId: string) => {
     const matches = () => taskPageMatches(event, target, ["/dsh"]) &&
       new URLSearchParams(new URL(authority(event).contents.getURL()).hash.split("?")[1]).get("deliveryMessage") === messageId;
     if (!matches()) throw Error("请从私聊的对应交付记录打开会话。");
     const a = await authorized(event, target);
-    await readHtmlDeliveryNotice(a, messageId);
+    await readDeliveryNotice(a, messageId, "html");
     const binding = await a.store.load(target);
     if (!binding?.assistantManaged) throw Error("这台电脑还没有这次执行的会话。");
-    const [delivery, ...duplicates] = await a.store.htmlDeliveries(binding, messageId);
+    const [delivery, ...duplicates] = await a.store.assistantDeliveries(binding, htmlFile, messageId);
     if (!delivery || duplicates.length) throw Error("这台电脑未找到这次交付的执行记录。");
     const sessions = [binding.sessionId, ...(binding.sessionHistory ?? []).map((item) => item.sessionId).reverse()];
     let sessionId: string | undefined;
@@ -624,7 +631,7 @@ export function registerTaskDshBridge(
     } else {
       // Older submit receipts recorded the request ID before they recorded its session.
       for (const candidate of sessions) {
-        if ((await a.store.htmlDeliveryTurns(candidate)).has(delivery.requestId)) {
+        if ((await a.store.assistantCompletedTurns(candidate)).has(delivery.requestId)) {
           if (sessionId) throw Error("找到多条相同执行记录，请在工作台中核对。");
           sessionId = candidate;
         }
@@ -709,7 +716,8 @@ export function registerTaskDshBridge(
     await source(a.c, local, a.context);
     return readCopiedHtml(a.store, binding, local, original.byteLength);
   }
-  async function readCopiedHtml(store: Authorized['store'], binding: TaskBinding, local: TaskSource, byteLength: number) {
+  async function readCopiedHtml(store: Authorized['store'], binding: TaskBinding,
+    local: Pick<TaskSource, "localName" | "sha256">, byteLength: number) {
     const handle = await open(await store.filePath(binding, local.localName), 'r');
     try {
       const info = await handle.stat();
@@ -861,7 +869,7 @@ export function registerTaskDshBridge(
         state.events.some(event => event.type === 'tool/result' && input.seq < event.seq && event.seq < reply.seq &&
           event.data.message?.isError === false && editCalls.has(event.data.message.toolCallId)) ? sessionReply : undefined;
       await submitSelected(scope.event, scope.target, summary, [name], digest, scope, sessionReply, htmlReply);
-      if (chatSource) notifyHtmlDelivery(binding.sessionId);
+      if (a.format === 'html' || a.format === 'docx') notifyFileDelivery(binding.sessionId);
       return true;
     }
     if (!a.c.workbenchReady) throw Error('本机工作台的助理执行工具尚未就绪，请重新连接。');
@@ -1334,11 +1342,11 @@ export function registerTaskDshBridge(
       return true;
     } finally { await unlink(temporary).catch(() => {}); }
   });
-  async function htmlSession(event: Electron.IpcMainInvokeEvent, c: Connection, sessionId: string, seq: number) {
-    if (typeof sessionId !== "string" || !workId.test(sessionId) || !sessionId.startsWith("acceptcat-job-html-") ||
+  async function conversationFileSession(event: Electron.IpcMainInvokeEvent, c: Connection, sessionId: string, seq: number) {
+    if (typeof sessionId !== "string" || !workId.test(sessionId) || !sessionId.startsWith("acceptcat-job-") ||
         !Number.isSafeInteger(seq) || seq < 1) return;
     const { store } = await workspaceFor(c);
-    const target = await store.htmlDeliveryTarget(sessionId);
+    const target = await store.assistantFileTarget(sessionId);
     if (!target) return;
     const a = await authorized(event, target, false, true);
     if (c.account.identity !== a.c.account.identity || c.account.lease !== a.c.account.lease || c.origin !== a.c.origin)
@@ -1347,6 +1355,47 @@ export function registerTaskDshBridge(
     if (!binding?.assistantManaged ||
         (binding.sessionId !== sessionId && !binding.sessionHistory?.some((item) => item.sessionId === sessionId))) return;
     return { a, target, binding };
+  }
+  type ConversationFile = { filename: string; localName: string; sha256: string; byteLength: number; url?: string };
+  type ConversationFileSession = NonNullable<Awaited<ReturnType<typeof conversationFileSession>>>;
+  async function conversationSource({ a, target, binding }: ConversationFileSession, sessionId: string, seq: number,
+    format: "html" | "docx"): Promise<ConversationFile | undefined> {
+    const job = a.task.workbenchJob;
+    if (job?.format !== format || !await a.store.matchesAssistantInput(sessionId, seq, job.requestId)) return;
+    const extension = format === "html" ? htmlFile : wordFile;
+    const [local, ...others] = binding.sources.filter(item => extension.test(item.filename) &&
+      (format === "html" ? item.kind === "chat" && item.version === 1 : item.kind === "library" &&
+        job.sourceFiles?.some(grant => grant.id === item.id && grant.version === item.version && grant.sha256 === item.sha256)));
+    if (!local || others.length) return;
+    const { metadata } = await source(a.c, local, target);
+    const { filename, byteLength, sha256 } = metadata;
+    if (typeof filename !== "string" || !extension.test(filename) || sha256 !== local.sha256) return;
+    return { filename, localName: local.localName, byteLength, sha256 };
+  }
+  async function conversationDelivery({ a, target, binding }: ConversationFileSession, sessionId: string, seq: number,
+    format: "html" | "docx"): Promise<ConversationFile | undefined> {
+    const extension = format === "html" ? htmlFile : wordFile;
+    const [turns, deliveries] = await Promise.all([
+      a.store.assistantCompletedTurns(sessionId, seq), a.store.assistantDeliveries(binding, extension),
+    ]);
+    const [delivery, ...duplicates] = deliveries.filter(item =>
+      (!item.sessionId || item.sessionId === sessionId) && turns.get(item.requestId) === seq);
+    if (!delivery || duplicates.length) return;
+    const receipt = await readDeliveryNotice(a, delivery.messageId, format);
+    const recorded = receipt?.sources?.find((item: { locator: string }) => item.locator === delivery.locator);
+    if (!recorded || typeof recorded.label !== "string" || !extension.test(recorded.label)) return;
+    const [, fileId, version, digest] = delivery.locator.split(":");
+    const { url, metadata } = await source(a.c, { kind: "library", id: fileId, version: Number(version.slice(1)) }, target);
+    const { byteLength, sha256 } = metadata;
+    if (sha256 !== digest) throw Error("这份交付版本未通过校验，请重试。");
+    return { filename: recorded.label, localName: delivery.localName, byteLength, sha256, url };
+  }
+  async function localConversationFile(a: Authorized, binding: TaskBinding, entry: ConversationFile, extension: RegExp) {
+    await verifyAssistantDirectory(a, binding);
+    const { file, stat } = await a.store.workbenchDocumentPath(binding, entry.localName);
+    if (!extension.test(file) || stat.nlink !== 1 || stat.size !== entry.byteLength)
+      throw Error("本机文件版本已变化。");
+    return { file, stat };
   }
   return {
     assistantDailyRecord: async (event: Electron.IpcMainInvokeEvent, c: Connection, date: unknown) => {
@@ -1363,51 +1412,61 @@ export function registerTaskDshBridge(
       });
       return { entries, notes: await store.assistantDailyNotes(date) };
     },
-    htmlSource: async (event: Electron.IpcMainInvokeEvent, c: Connection, sessionId: string, inputSeq: number, preview: boolean) => {
-      const session = await htmlSession(event, c, sessionId, inputSeq);
-      if (!session) return;
-      const { a, target, binding } = session;
-      const job = a.task.workbenchJob;
-      if (job?.format !== "html" || !await a.store.matchesHtmlInput(sessionId, inputSeq, job.requestId)) return;
-      const [local, ...others] = binding.sources.filter(item =>
-        item.kind === "chat" && item.version === 1 && /\.html?$/i.test(item.filename));
-      if (!local || others.length) return;
-      const readGrant = async () => WorkspaceSetupChatOriginal.parse((await source(a.c, local, target)).metadata);
-      const original = await readGrant();
-      const { filename, byteLength } = original;
-      if (byteLength > workbenchHtmlEditMaxBytes) return;
-      if (!preview) return { filename };
-      await verifyAssistantDirectory(a, binding);
-      const html = await readCopiedHtml(a.store, binding, local, byteLength);
-      if ((await readGrant()).byteLength !== byteLength) throw Error("网页原件授权已变化。");
-      return { filename, html };
-    },
-    htmlDelivery: async (event: Electron.IpcMainInvokeEvent, c: Connection, sessionId: string, endSeq: number, preview: boolean) => {
-      const session = await htmlSession(event, c, sessionId, endSeq);
-      if (!session) return;
-      const { a, target, binding } = session;
-      const [turns, deliveries] = await Promise.all([
-        a.store.htmlDeliveryTurns(sessionId, endSeq), a.store.htmlDeliveries(binding),
-      ]);
-      const [delivery, ...duplicates] = deliveries.filter((item) =>
-        (!item.sessionId || item.sessionId === sessionId) && turns.get(item.requestId) === endSeq);
-      if (!delivery || duplicates.length) return;
-      const readNotice = () => readHtmlDeliveryNotice(a, delivery.messageId);
-      const receipt = await readNotice();
-      const recorded = receipt?.sources?.find((item: { locator: string }) => item.locator === delivery.locator);
-      if (!recorded || typeof recorded.label !== "string") return;
-      const filename: string = recorded.label;
-      if (!preview) return { filename };
-      const [, fileId, version, digest] = delivery.locator.split(":");
-      const original = await source(a.c, { kind: "library", id: fileId, version: Number(version.slice(1)) }, target);
-      const { byteLength, sha256 } = original.metadata;
-      if (sha256 !== digest || !Number.isSafeInteger(byteLength) || byteLength < 1 || byteLength > workbenchHtmlEditMaxBytes)
-        throw Error("这份交付版本暂时无法预览。");
-      const bytes: Buffer = await business(a.c, original.url + `&offset=0&length=${byteLength}`, undefined, undefined, true);
-      if (bytes.length !== byteLength || createHash("sha256").update(bytes).digest("hex") !== digest ||
-          !(await readNotice())?.sources?.some((item: { locator: string }) => item.locator === delivery.locator))
-        throw Error("这份交付版本未通过校验，请重试。");
-      return { filename, html: readAssistantHtml(bytes) };
+    conversationFile: async (event: Electron.IpcMainInvokeEvent, c: Connection, kind: DshConversationFileKind,
+      sessionId: string, seq: number, action: DshConversationFileAction, confirmConnection: () => Promise<void>) => {
+      const resolve = kind === "source" ? conversationSource : conversationDelivery;
+      const find = async () => {
+        const session = await conversationFileSession(event, c, sessionId, seq);
+        const job = session?.a.task.workbenchJob;
+        if (!session || (job?.format !== "html" && job?.format !== "docx") ||
+            job.failure === "authority_changed" || (job.format === "html") !== sessionId.startsWith("acceptcat-job-html-")) return;
+        const format = job.format;
+        const entry = await resolve(session, sessionId, seq, format);
+        if (entry && Number.isSafeInteger(entry.byteLength) && entry.byteLength > 0 &&
+            entry.byteLength <= (format === "html" ? workbenchHtmlEditMaxBytes : originalLimit))
+          return { ...session, entry, format };
+      };
+      const found = await find();
+      if (!found) return;
+      const { a, binding, entry, format } = found;
+      const { filename, sha256, byteLength } = entry;
+      const recheck = async () => {
+        const latest = await find();
+        if (!latest || latest.format !== format || latest.target.taskId !== found.target.taskId ||
+            latest.binding.directory !== binding.directory || latest.entry.sha256 !== sha256 ||
+            latest.entry.byteLength !== byteLength || latest.entry.localName !== entry.localName || latest.entry.url !== entry.url)
+          throw Error("文件授权或版本已变化。");
+      };
+      if (action === "describe") return { filename, primary: format === "html" ? "preview" : "open" };
+      if (action === "preview" && format === "html") {
+        let html: string;
+        if (entry.url) {
+          const bytes: Buffer = await business(a.c, entry.url + `&offset=0&length=${byteLength}`, undefined, undefined, true);
+          if (bytes.length !== byteLength || createHash("sha256").update(bytes).digest("hex") !== sha256)
+            throw Error("这份交付版本未通过校验，请重试。");
+          html = readAssistantHtml(bytes);
+        } else {
+          await verifyAssistantDirectory(a, binding);
+          html = await readCopiedHtml(a.store, binding, entry, byteLength);
+        }
+        await recheck();
+        return { filename, html };
+      }
+      if (action !== "reveal" && (action !== "open" || format !== "docx")) return;
+      const extension = format === "html" ? htmlFile : wordFile;
+      const before = await localConversationFile(a, binding, entry, extension);
+      const digest = action === "open" ? await verifyAssistantWorkbenchOutput(before.file, "docx", sha256)
+        : (await hashLocalFile(before.file)).sha256;
+      if (digest !== sha256) throw Error("本机文件未通过版本校验。");
+      await recheck();
+      const after = await localConversationFile(a, binding, entry, extension);
+      if (after.file !== before.file || after.stat.ino !== before.stat.ino ||
+          after.stat.mtimeMs !== before.stat.mtimeMs || after.stat.ctimeMs !== before.stat.ctimeMs)
+        throw Error("本机文件版本已变化。");
+      await confirmConnection();
+      if (action === "reveal") shell.showItemInFolder(after.file);
+      else if (await shell.openPath(after.file)) return { openFailed: true };
+      return { done: true };
     },
     taskContext:async(sessionId:string)=>{
       if (sessionId.startsWith('acceptcat-job-')) {
