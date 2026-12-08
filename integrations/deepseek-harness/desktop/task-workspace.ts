@@ -1,5 +1,5 @@
 import { localDeviceId } from './device-identity';
-import { packWorkContext, validateHandoff, type WorkInputs, type ContextReceipt, type Handoff, type HandoffInput } from './work-memory';
+import { packAssistantHtmlContext, packWorkContext, validateHandoff, type WorkInputs, type ContextReceipt, type Handoff, type HandoffInput } from './work-memory';
 import { createHash, randomUUID } from "node:crypto";
 import {
   mkdir,
@@ -731,8 +731,10 @@ export class DshTaskWorkspace {
         ...b.sources.map(s=>({id:s.id,version:s.version,kind:'source' as const,title:s.filename,content:JSON.stringify(s)})),
         ...(b.localMaterials||[]).map(s=>({id:s.sha256,version:1,kind:'source' as const,title:s.filename,content:JSON.stringify({...s,origin:'local',note:'仅本机素材，sha256为选入时校验；读取当前内容后再作结论。'})})),
       ];
-      const packed=inputs?packWorkContext(text,inputs,{id:context.taskId,version:context.version,kind:'task',title:context.title,content:context.goal+'\n'+materialGuide},
-        beforeDispatch ? undefined : b.handoffs?.at(-1), workspaceSources):undefined;
+      const managedHtml=beforeDispatch&&b.sessionId.startsWith('acceptcat-job-html-');
+      const packed=inputs&&(managedHtml ? packAssistantHtmlContext(text,inputs)
+        : packWorkContext(text,inputs,{id:context.taskId,version:context.version,kind:'task',title:context.title,content:context.goal+'\n'+materialGuide},
+          beforeDispatch ? undefined : b.handoffs?.at(-1), workspaceSources));
       const legacyMessage = `任务：${context.title}\n任务 ID：${
         context.taskId
       }（版本 ${context.version}）\n目标：${
