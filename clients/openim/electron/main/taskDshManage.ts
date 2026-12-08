@@ -9,6 +9,7 @@ import { parseImportedSkill } from '@research-agent-platform/research-skills/imp
 import type { WorkInputs, HandoffInput } from '../../../../integrations/deepseek-harness/desktop/work-memory';
 import { app, BrowserWindow, dialog, ipcMain, net, shell } from "electron";
 import type { ArchiveSelection } from '../../../../integrations/deepseek-harness/desktop/material-archive';
+import type { PersonalWorkTask } from '@research-agent-platform/contracts';
 import type { AssistantDocumentComposer } from "../../../../integrations/deepseek-harness/desktop/assistant-document-composer";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -25,7 +26,7 @@ import type {
   AssistantComposerDraft,
   DshTaskState,
 } from "../../../../integrations/deepseek-harness/desktop/task-workspace";
-const { DshTaskWorkspace, TeamExecution, taskKey, localDeviceId, digestContext, greetingOnly, WorkContext, ScopedMemorySnapshot, verifiedTaskDiscussion, effectivePersonalPreferences, nativePreferenceInput, WorkbenchSetupGrant, WorkspaceSetupChatOriginal, workbenchHtmlEditMaxBytes, assistantDocumentSource, assistantDocumentComposer } =
+const { DshTaskWorkspace, TeamExecution, taskKey, localDeviceId, digestContext, greetingOnly, WorkContext, ScopedMemorySnapshot, verifiedTaskDiscussion, effectivePersonalPreferences, nativePreferenceInput, WorkbenchSetupGrant, WorkspaceSetupChatOriginal, workbenchHtmlEditMaxBytes, assistantDocumentSource, assistantDocumentComposer, assistantDayKey, localDelegationDate } =
   require("./localDshRuntime") as typeof import("../../../../integrations/deepseek-harness/desktop/local-runtime");
 type Connection = {
   account: Awaited<ReturnType<typeof dshAccount>>;
@@ -154,6 +155,15 @@ export function registerTaskDshBridge(
     return pages.includes(page) && params.get("task") === target.taskId &&
       (params.get("taskKind") || "personal") === target.kind;
   }
+  function assistantDelegation(context: TaskContext, task: PersonalWorkTask): TaskContext {
+    const date = localDelegationDate(task.createdAt);
+    if (!date) return context;
+    const conversationId = task.sourceConversationId, messageId = task.sourceMessageId;
+    const source = conversationId === task.conversationId && typeof conversationId === "string" &&
+      workId.test(conversationId) && typeof messageId === "string" && workId.test(messageId)
+      ? { conversationId, messageId } : {};
+    return { ...context, assistantDelegation: { date, ...source } };
+  }
   async function authorized(
     event: Electron.IpcMainInvokeEvent,
     target: TaskTarget,
@@ -173,7 +183,7 @@ export function registerTaskDshBridge(
         : `/api/v1/work/tasks/${target.taskId}`,
     );
     const task = target.kind === "research" ? data.task : data;
-    if (!task || task.summaryOnly) throw Error("接受任务后才能使用工作区。");
+    if (!task || task.summaryOnly) throw Object.assign(Error("接受任务后才能使用工作区。"), { status: 403 });
     if (task.workbenchJob?.format === 'html' && task.workbenchJob.failure === 'authority_changed')
       throw Object.assign(Error('网页原件或修改委托已撤回。'), { status: 403 });
     const allowed: string[] = task.allowedActions || [];
@@ -198,7 +208,8 @@ export function registerTaskDshBridge(
       version: task.version,
       agentId: task.agentContactId || undefined,
     };
-    return { c, context, task, data, ...await workspaceFor(c) };
+    const delegated = target.kind === "personal" && (task.workbenchJob || assistantDocumentSource(task));
+    return { c, context: delegated ? assistantDelegation(context, task) : context, task, data, ...await workspaceFor(c) };
   }
   async function workspaceFor(c: Connection) {
     const key = c.account.identity + ":" + c.account.lease + ":" + c.origin;
@@ -246,7 +257,8 @@ export function registerTaskDshBridge(
                   await c.account.valid();
                   const reply = JSON.parse(Buffer.concat(chunks).toString("utf8"));
                   if (!reply.result?.ok)
-                    throw Error(reply.result?.error?.message || "DSH 接口调用失败。");
+                    throw Object.assign(Error(reply.result?.error?.message || "DSH 接口调用失败。"),
+                      { code: reply.result?.error?.code });
                   resolve(reply.result.value);
                 } catch (e) {
                   reject(e);
@@ -561,7 +573,7 @@ export function registerTaskDshBridge(
     }
     await authorized(event, target, true);
     let directory = a.task.workbenchJob ? assistantDirectory(a) : undefined;
-    if (pick && !directory && !(await a.store.load(target))) {
+    if (pick && !directory && !a.context.assistantDelegation && !(await a.store.load(target))) {
       const result = await dialog.showOpenDialog(
         BrowserWindow.fromWebContents(event.sender)!,
         {
@@ -669,6 +681,10 @@ export function registerTaskDshBridge(
     return { ...a, job, sources, chatSource, format: job.format };
   }
   async function verifyAssistantDirectory(a: Authorized, binding: TaskBinding) {
+    if (binding.assistantDelegation) {
+      await a.store.verifyDailyTaskDirectory(binding);
+      return;
+    }
     const root = await realpath(a.store.root);
     const canonical = await realpath(binding.directory);
     if (path.relative(root, canonical) !== path.join('assistant-jobs', a.context.taskId))
@@ -723,7 +739,8 @@ export function registerTaskDshBridge(
         JSON.stringify(current.source) !== JSON.stringify(first.source) ||
         JSON.stringify(current.chatSource) !== JSON.stringify(first.chatSource)) throw Error('建立工作区的当前授权已变化。');
     };
-    const binding = edit ? await a.store.open(a.context, assistantDirectory(a), 'html') : await a.store.open(a.context);
+    const context = assistantDelegation(a.context, a.task);
+    const binding = edit ? await a.store.open(context, assistantDirectory(a), 'html') : await a.store.open(context);
     if (edit) await verifyAssistantDirectory(a, binding);
     if (binding.deviceId !== deviceId) throw Error('任务工作区设备标识已变化。');
     const acknowledge = async (sourceSha256?: string) => WorkbenchSetupGrant.parse(await business(a.c, url, {
@@ -828,7 +845,11 @@ export function registerTaskDshBridge(
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') failure = 'missing_output'; else throw error; }
       if (!digest) return reportBlocked(failure === 'missing_output' ? 'missing_output' : 'invalid_output');
       const summary = chatSource ? '网页修订稿已交回，可以打开查看。' : `工作台已生成并交回 ${a.format.toUpperCase()} 成果，等待你核对。`;
-      await submitSelected(scope.event, scope.target, summary, [name], digest, scope);
+      const reply = [...state.events].reverse().find(event => event.type === 'assistant/message' && input.seq < event.seq && event.seq < ended.seq);
+      const parts: unknown = reply?.data.message?.content;
+      const sessionReply = Array.isArray(parts) ? parts.filter(part => part?.type === 'text' && typeof part.text === 'string')
+        .map(part => part.text).join('\n').trim().slice(0, 2000) : undefined;
+      await submitSelected(scope.event, scope.target, summary, [name], digest, scope, sessionReply);
       if (chatSource) notifyHtmlDelivery(binding.sessionId);
       return true;
     }
@@ -1196,7 +1217,7 @@ export function registerTaskDshBridge(
   });
   const deliveryFlights = new Set<string>();
   async function submitSelected(event: Electron.IpcMainInvokeEvent, target: TaskTarget, summary: string, names: string[],
-    expectedDigest?: string, assistantScope?: RunnerScope) {
+    expectedDigest?: string, assistantScope?: RunnerScope, sessionReply?: string) {
     if (expectedDigest !== undefined && (typeof expectedDigest !== "string" ||
         !/^[a-f0-9]{64}$/.test(expectedDigest) || !Array.isArray(names) || names.length !== 1))
       throw Error("待交文稿版本无效，请刷新后重新提交。");
@@ -1257,7 +1278,7 @@ export function registerTaskDshBridge(
     }
     const latest = await authorizeSubmission();
     return await latest.store.deliver(latest.context, summary, names,
-      (url, body, key) => business(latest.c, url, body, key), maySubmit(latest), assistantScope?.requestId);
+      (url, body, key) => business(latest.c, url, body, key), maySubmit(latest), assistantScope?.requestId, sessionReply);
     } finally { deliveryFlights.delete(flightKey); }
   }
   ipcMain.handle("task-dsh-stage-delivery", async (event, target: TaskTarget, paths?: string[]) => {
@@ -1306,6 +1327,20 @@ export function registerTaskDshBridge(
     } finally { await unlink(temporary).catch(() => {}); }
   });
   return {
+    assistantDailyRecord: async (event: Electron.IpcMainInvokeEvent, c: Connection, date: unknown) => {
+      if (typeof date !== "string" || !assistantDayKey.test(date)) throw Error("工作区日期无效。");
+      const { store } = await workspaceFor(c);
+      const entries = await store.assistantDailyRecord(date, async (target) => {
+        try {
+          const a = await authorized(event, target, false, true);
+          return a.c.account.identity === c.account.identity && a.c.account.lease === c.account.lease && a.c.origin === c.origin;
+        } catch (error) {
+          if ([403, 404].includes((error as { status?: number }).status ?? 0)) return false;
+          throw error;
+        }
+      });
+      return { entries, notes: await store.assistantDailyNotes(date) };
+    },
     htmlDelivery: async (event: Electron.IpcMainInvokeEvent, c: Connection, sessionId: string, endSeq: number, preview: boolean) => {
       if (typeof sessionId !== "string" || !workId.test(sessionId) || !sessionId.startsWith("acceptcat-job-html-") ||
           !Number.isSafeInteger(endSeq) || endSeq < 1) return;
