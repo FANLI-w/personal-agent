@@ -2,10 +2,9 @@
  * the date. Its session presentation is assembled from the real child
  * Workspaces so their execution directories remain independent. */
 export const assistantDailySidebar = String.raw`
-  ctx.effect(() => {
+  if(window.__DSH_ASSISTANT_DAYS__&&ctx.workspaces?.list&&ctx.sessions?.list)ctx.effect(() => {
     const bridge=window.__DSH_ASSISTANT_DAYS__;
     const workspaces=ctx.workspaces?.list, sessions=ctx.sessions?.list;
-    if(!bridge||!workspaces||!sessions)return;
     const style=document.createElement('style');
     style.textContent=[
       '.deepchat-daily-native-task { display: none !important; }',
@@ -22,7 +21,7 @@ export const assistantDailySidebar = String.raw`
       '.deepchat-daily-dialog p { white-space:pre-wrap; }',
     ].join('\n');
     document.head.appendChild(style);
-    let root, disposed=false, scheduled=false, modeInitialized=false, dialog;
+    let root, disposed=false, scheduled=false, modeInitialized=false, latestDateWorkspace, dialog;
     const dates=new Map(), hidden=new Set();
     const normalize=value=>{
       const normalized=value.replaceAll('\\','/').replace(/\/+$/,'');
@@ -112,15 +111,16 @@ export const assistantDailySidebar = String.raw`
         else group.workspace=workspace;
         groups.set(date,group);
       }
-      if(groups.size&&!modeInitialized){
+      const newest=[...groups.entries()].sort(([left],[right])=>right.localeCompare(left))
+        .find(([,group])=>group.workspace)?.[1]?.workspace.workspaceId;
+      if(newest&&newest!==latestDateWorkspace){
         const view=ctx.slots.entriesOfSlot?.('sidebar.workspaces')?.[0]?.store?.create?.();
         const snapshot=view?.getSnapshot?.()??view?.state?.getSnapshot?.();
         if(snapshot){
+          if(!modeInitialized&&snapshot.groupBy==='flat')view.actions.setGroupBy('workspace');
           modeInitialized=true;
-          if(snapshot.groupBy==='flat')view.actions.setGroupBy('workspace');
-          const newest=[...groups.entries()].sort(([left],[right])=>right.localeCompare(left))
-            .find(([,group])=>group.workspace&&group.children.length)?.[1]?.workspace.workspaceId;
-          if(newest&&!Object.hasOwn(snapshot.groupExpansion,newest))view.actions.setGroupExpanded(newest,true);
+          latestDateWorkspace=newest;
+          if(!Object.hasOwn(snapshot.groupExpansion??{},newest))view.actions.setGroupExpanded(newest,true);
         }
       }
       const snapshot=sessions.getSnapshot(), archived=new Set(list.archivedSessionIds);
