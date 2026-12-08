@@ -98,7 +98,7 @@ test("new personal delegations share a date workspace, keeping permissions, rest
     store.open(task("web", "主页修订"), undefined, "html"),
     store.open(task("next", "下一天的资料", "20261209"), undefined, true),
   ]);
-  const day = path.join(root, "assistant-days", "20261208");
+  const day = path.join(await fs.realpath(root), "assistant-days", "20261208");
   assert.equal(path.dirname(slides.directory), day);
   assert.equal(path.dirname(page.directory), day);
   assert.notEqual(page.directory, slides.directory);
@@ -132,7 +132,7 @@ test("new personal delegations share a date workspace, keeping permissions, rest
   const oldDirectory = path.join(root, "assistant-jobs", legacyTask.taskId);
   const legacy = await store.open(legacyTask, oldDirectory, true);
   const retained = await restart().open(task("legacy", "更早的会话"), undefined, true);
-  assert.equal(retained.directory, oldDirectory);
+  assert.equal(retained.directory, await fs.realpath(oldDirectory));
   assert.equal(retained.sessionId, legacy.sessionId);
   assert.equal(retained.assistantDelegation, undefined);
 });
