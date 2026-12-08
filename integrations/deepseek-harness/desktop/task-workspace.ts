@@ -75,6 +75,7 @@ export type DshTaskEvent = {
   time: number;
   data: any;
 };
+type AssistantDelivery = { messageId: string; requestId: string; sessionId?: string; locator: string };
 export type DshTaskState = {
   binding: TaskBinding;
   assistantDocumentComposer?: true;
@@ -204,6 +205,81 @@ export class DshTaskWorkspace {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw error;
     }
+  }
+  async htmlDeliveryTarget(sessionId: string) {
+    if (!sessionId.startsWith("acceptcat-job-html-") || !safeId.test(sessionId)) return;
+    const entries = await readdir(this.root).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      const match = /^personal-([A-Za-z0-9_-]{1,128})\.json$/.exec(entry);
+      if (!match) continue;
+      const target = { kind: "personal" as const, taskId: match[1] };
+      const binding = await this.load(target).catch(() => undefined);
+      if (binding?.assistantManaged &&
+          (binding.sessionId === sessionId || binding.sessionHistory?.some((item) => item.sessionId === sessionId)))
+        return target;
+    }
+  }
+  async htmlDeliveries(binding: TaskBinding, messageId?: string): Promise<AssistantDelivery[]> {
+    const prefix = taskKey(binding) + ".delivery.";
+    const deliveries: AssistantDelivery[] = [];
+    for (const entry of await readdir(this.root)) {
+      if (!entry.startsWith(prefix) || !/^[a-f0-9-]{36}\.json$/.test(entry.slice(prefix.length))) continue;
+      const receipt = await readFile(path.join(this.root, entry), "utf8").then(JSON.parse).catch((error: NodeJS.ErrnoException) => {
+        if (error instanceof SyntaxError || error.code === "ENOENT") return undefined;
+        throw error;
+      });
+      if (receipt?.id !== entry.slice(prefix.length, -5) || receipt.done !== true ||
+          typeof receipt.workbenchRequestId !== "string" || !safeId.test(receipt.workbenchRequestId) ||
+          (receipt.sessionId !== undefined && (typeof receipt.sessionId !== "string" || !safeId.test(receipt.sessionId))) ||
+          typeof receipt.result?.result?.messageId !== "string" || !safeId.test(receipt.result.result.messageId) ||
+          (messageId && receipt.result.result.messageId !== messageId)) continue;
+      const sources = receipt.result.result.sources;
+      if (!Array.isArray(sources) || sources.length !== 1) continue;
+      const [source] = sources;
+      if (typeof source?.label !== "string" || !/^[^/\\:\u0000]+\.html?$/i.test(source.label) ||
+          typeof source.locator !== "string" || !/^research-library:[A-Za-z0-9_-]+:v[1-9][0-9]*:[a-f0-9]{64}$/.test(source.locator))
+        continue;
+      deliveries.push({
+        messageId: receipt.result.result.messageId, requestId: receipt.workbenchRequestId,
+        sessionId: receipt.sessionId, locator: source.locator,
+      });
+    }
+    await this.valid();
+    return deliveries;
+  }
+  async htmlDeliveryTurns(sessionId: string, throughSeq?: number) {
+    if (!sessionId.startsWith("acceptcat-job-html-") || !safeId.test(sessionId)) return new Map<string, number>();
+    const projection = await this.rpc("session/projections", { sessionId });
+    const turns = new Map<string, number>();
+    if (projection?.kind !== "sequenced" || (throughSeq !== undefined && throughSeq > projection.asOfSeq)) return turns;
+    let through = throughSeq ?? projection.asOfSeq;
+    const pages: DshTaskEvent[][] = [];
+    for (let i = 0; i < 10 && through >= 0; i++) {
+      const page = await this.rpc("session/page", { address: { kind: "session", sessionId }, throughSeq: through, maxMessages: 100 });
+      const events: DshTaskEvent[] = page.records.map((item: { event: DshTaskEvent }) => item.event);
+      pages.unshift(events);
+      if (!page.hasMore || !events.length || events[0].seq > through ||
+          (throughSeq !== undefined && events.slice(0, -1).some((event) => event.type === "turn/end"))) break;
+      through = events[0].seq - 1;
+    }
+    const inputs: Array<string | undefined> = [];
+    let started = false;
+    for (const event of pages.flat()) {
+      if (event.type === "user/message" && ["user", "user-rpc"].includes(event.data.source?.kind))
+        inputs.push(event.data.source?.rpcId);
+      else if (event.type === "turn/start") started = true;
+      else if (event.type === "turn/end") {
+        if (started && inputs.length === 1 && inputs[0] && event.data.reason?.kind === "completed")
+          turns.set(inputs[0], event.seq);
+        started = false;
+        inputs.length = 0;
+      }
+    }
+    await this.valid();
+    return turns;
   }
   async exclusive<T>(
     target: TaskTarget,
@@ -996,7 +1072,7 @@ export class DshTaskWorkspace {
         }
         delivery = {
           id: randomUUID(),
-          ...(workbenchRequestId ? { workbenchRequestId } : {}),
+          ...(workbenchRequestId ? { workbenchRequestId, sessionId: b.sessionId } : {}),
           summary,
           names,
           files,

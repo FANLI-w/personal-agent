@@ -304,6 +304,14 @@ export function registerLocalDshBridge() {
   }
   registerDshWorkbenchMaterialBridge((event) => workbenchConnection(event, true));
   registerDshWorkbenchLiteratureBridge(workbenchConnection);
+  ipcMain.handle("dsh-html-delivery", async (event, sessionId: string, endSeq: number, preview: boolean) => {
+    const connection = await workbenchConnection(event, true);
+    const result = await taskHooks.htmlDelivery(connection.hostEvent, {
+      account: connection.account, session: connection.contents.session, origin: new URL(connection.contents.getURL()).origin,
+    }, sessionId, endSeq, preview === true);
+    await connection.valid();
+    return result;
+  });
   ipcMain.handle("dsh-workbench-panel-report", async (event, value: unknown) => {
     if (event.sender !== view?.webContents || event.senderFrame !== view.webContents.mainFrame)
       throw Error("科研工具页面已变化。");
@@ -390,7 +398,9 @@ export function registerLocalDshBridge() {
     if (!view || !current || current.sessionId !== sessionId || JSON.stringify(current.files) === JSON.stringify(files)) return;
     current.files = files;
     view.webContents.send("dsh-assistant-composer-files", { sessionId, token: current.token, files });
-  }, target => { void clearAssistantComposer(target); });
+  }, target => { void clearAssistantComposer(target); }, sessionId => {
+    if (view && !view.webContents.isDestroyed()) view.webContents.send("dsh-html-delivery-ready", sessionId);
+  });
   ipcMain.handle('local-dsh-connect', async (event) => { authorize(event, false); await start(event); return snapshot(); });
   ipcMain.handle('local-dsh-disconnect', async (event) => { authorize(event, false); await stop(); });
   ipcMain.handle("local-dsh-start", async (event) => { authorize(event); await start(event); return snapshot(); });

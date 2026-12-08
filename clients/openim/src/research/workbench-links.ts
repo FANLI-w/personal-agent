@@ -8,6 +8,11 @@ export function nativeWorkbenchTaskPath(id: string, kind: WorkbenchTaskKind, mod
   return `/dsh?${new URLSearchParams({ task: id, taskKind: kind, ...(mode ? { mode } : {}) })}`;
 }
 
+export function nativeWorkbenchDeliveryPath(taskId: string, messageId: string) {
+  if (!Id.safeParse(messageId).success) throw new Error("交付链接无效。");
+  return nativeWorkbenchTaskPath(taskId, "personal") + "&deliveryMessage=" + encodeURIComponent(messageId);
+}
+
 export function workbenchTaskPath(id: string, kind: WorkbenchTaskKind = "personal") {
   if (!Id.safeParse(id).success) throw new Error("任务链接无效。");
   return `/workbench?${new URLSearchParams({

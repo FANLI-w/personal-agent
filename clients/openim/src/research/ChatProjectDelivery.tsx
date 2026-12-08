@@ -9,7 +9,7 @@ import SafeMessageMarkdown from "./SafeMessageMarkdown";
 import { TaskDeliveryDownload } from "./TaskDeliveryDownload";
 import { useResearchRead } from "./useResearchRead";
 import { workbenchJobLabel } from "./workbench-job-status";
-import { workbenchTaskPath } from "./workbench-links";
+import { nativeWorkbenchDeliveryPath, workbenchTaskPath } from "./workbench-links";
 import "./chat-project-delivery.scss";
 
 export function ChatProjectDelivery({
@@ -58,6 +58,8 @@ export function ChatProjectDelivery({
   const showJobStatus = kind === "receipt" && job && (!automaticDispatch ||
     job.status === "pending_device" || job.status === "cancelled" || job.failure === "authority_changed");
   const sources = isWorkbenchResult && !task?.summaryOnly ? receipt?.sources ?? result?.sources ?? [] : [];
+  const openDeliverySession = isWorkbenchResult && simpleDelivery && !task?.summaryOnly &&
+    Boolean(window.electronAPI?.localDsh?.taskOpenDeliverySession);
   const canReview =
     (kind === "result" || kind === "receipt" || kind === "workbench_result") &&
     task &&
@@ -94,11 +96,16 @@ export function ChatProjectDelivery({
           ? "桌面端在线后会开始处理。" : workbenchJobLabel(job)}
       </p>}
       {receipt?.filesUnavailable && <p role="status">这次提交中有文件暂不可读取。</p>}
-      {sources.length > 0 && <div className="chat-project-delivery-actions">
+      {(sources.length > 0 || openDeliverySession) && <div className="chat-project-delivery-actions">
         {sources.map(({ locator, label }) => (
           <TaskDeliveryDownload key={locator} appearance="receipt" target={{ taskId, kind: "personal" }}
             locator={locator} label={label} />
         ))}
+        {openDeliverySession && (
+          <Button onClick={() => navigate(nativeWorkbenchDeliveryPath(taskId, messageId))}>
+            去工作台查看
+          </Button>
+        )}
       </div>}
       {source && !source.withdrawn && (
         <button

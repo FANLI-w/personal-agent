@@ -131,7 +131,84 @@ function apply(ctx){
     return ()=>{unsubscribe();window.removeEventListener('dsh-workbench-panel-request',request);};
   },'DeepChat workbench panel');
   const {jsx: composerNode}=loadDshModule('react/jsx-runtime');
-  const {useSyncExternalStore}=loadDshModule('react');
+  const {useEffect,useRef,useState,useSyncExternalStore}=loadDshModule('react');
+  const previewPolicy="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
+  const deliveryTail='conversation.chat.turnTail';
+  ctx.slots.inject(deliveryTail,()=>ctx.slots.register({
+    name:deliveryTail,id:'deepchat-html-delivery',
+    inject:sessionId=>({sessionId}),
+  },({sessionId,turn})=>{
+    const endSeq=turn?.end?.seq;
+    if(!sessionId?.startsWith('acceptcat-job-html-')||turn?.end?.data.reason?.kind!=='completed'||!endSeq)return null;
+    return composerNode(HtmlDelivery,{sessionId,endSeq},sessionId+':'+endSeq);
+  }));
+  function HtmlDelivery({sessionId,endSeq}){
+    const bridge=window.__DSH_HTML_DELIVERY__;
+    const [filename,setFilename]=useState('');
+    const [preview,setPreview]=useState();
+    const [busy,setBusy]=useState(false);
+    const [failure,setFailure]=useState('');
+    const dialog=useRef(null);
+    useEffect(()=>{
+      if(!bridge)return;
+      let current=true,request=0;
+      const refresh=()=>{
+        const reading=++request;
+        void bridge.describe(sessionId,endSeq).then(value=>{
+          if(current&&request===reading)setFilename(value?.filename||'');
+        }).catch(()=>{if(current&&request===reading)setFilename('');});
+      };
+      const ready=({detail})=>{if(detail===sessionId)refresh();};
+      refresh();
+      window.addEventListener('dsh-html-delivery-ready',ready);
+      return ()=>{current=false;window.removeEventListener('dsh-html-delivery-ready',ready);};
+    },[bridge,sessionId,endSeq]);
+    useEffect(()=>{
+      if(preview&&dialog.current&&!dialog.current.open)dialog.current.showModal();
+    },[preview]);
+    if(!filename)return null;
+    const open=async()=>{
+      setBusy(true);
+      setFailure('');
+      try{
+        const value=await bridge.preview(sessionId,endSeq);
+        if(typeof value?.html!=='string')throw Error('这份交付暂不可预览。');
+        setPreview(value);
+      }catch{
+        setFailure('这份交付暂不可预览，请重试。');
+      }finally{setBusy(false);}
+    };
+    return composerNode('div',{
+      style:{display:'flex',flexWrap:'wrap',alignItems:'baseline',gap:'4px',overflowWrap:'anywhere'},
+      children:[
+        composerNode('span',{children:'交付物：'},'label'),
+        composerNode('button',{
+          type:'button',disabled:busy,onClick:open,title:'预览 '+filename,
+          style:{background:'transparent',border:'0',color:'inherit',cursor:'pointer',font:'inherit',textDecoration:'underline',overflowWrap:'anywhere',minWidth:0,textAlign:'left'},
+          children:filename,
+        },'file'),
+        failure&&composerNode('span',{role:'alert',children:failure},'error'),
+        preview&&composerNode('dialog',{
+          ref:dialog,'aria-label':preview.filename,onClose:()=>setPreview(undefined),
+          style:{width:'min(940px, 90vw)',maxHeight:'90vh',padding:0,border:'1px solid currentColor',borderRadius:'10px',background:'Canvas',color:'CanvasText'},
+          children:[
+            composerNode('header',{
+              style:{display:'flex',alignItems:'center',justifyContent:'space-between',gap:'12px',padding:'12px 16px'},
+              children:[
+                composerNode('strong',{children:preview.filename},'name'),
+                composerNode('button',{type:'button',onClick:()=>dialog.current?.close(),children:'关闭'},'close'),
+              ],
+            },'header'),
+            composerNode('iframe',{
+              title:preview.filename,sandbox:'',csp:previewPolicy,referrerPolicy:'no-referrer',
+              srcDoc:'<!doctype html><meta http-equiv="Content-Security-Policy" content="'+previewPolicy+'"><body inert>'+preview.html,
+              style:{display:'block',width:'100%',height:'min(66vh, 660px)',border:'0',background:'#fff'},
+            },'preview'),
+          ],
+        },'dialog'),
+      ],
+    });
+  }
   let active;
   const initialized=new Set(), listeners=new Set();
   const subscribe=listener=>{listeners.add(listener);return ()=>listeners.delete(listener);};
