@@ -32,7 +32,14 @@
 
 任务要拆成子任务，原因有两个：一个人做完所有事，团队就没有协作可言；一个大任务整包交给 AI，委托方只看到最终结果，不知道中间怎么做的，也就没法判断真伪。
 
-https://github.com/user-attachments/assets/2ab65a4c-43bf-4dc8-bea8-e2dd81408e18
+<p align="center">
+  <a href="docs/assets/demo-task.mp4">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/task-review.png" />
+      <img src="docs/assets/demo-task.webp" width="100%" alt="一张任务卡从派发到验收的完整过程" />
+    </picture>
+  </a>
+</p>
 
 ### 二 · 团队到个人，个人到团队
 
@@ -40,7 +47,14 @@ https://github.com/user-attachments/assets/2ab65a4c-43bf-4dc8-bea8-e2dd81408e18
 
 在一个群里，不等于在这个组里有权限。每个人看到的部分，是按自己的权限裁过的。
 
-https://github.com/user-attachments/assets/5d748e7c-b776-418c-93be-86485d2a6cf0
+<p align="center">
+  <a href="docs/assets/demo-team.mp4">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/demo-cover.png" />
+      <img src="docs/assets/demo-team.webp" width="100%" alt="群聊、群助理整理结果和个人助理看到的内容依次出现" />
+    </picture>
+  </a>
+</p>
 
 ### 三 · 记忆怎么被用起来
 
