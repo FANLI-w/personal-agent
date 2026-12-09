@@ -63,14 +63,18 @@ const contextOf = (row: ActiveRow, entries: readonly StoredEntry[], detail: bool
 }
 
 /** The previous assistant turn's topic refs decide whether this turn continues the topic. */
-function priorTopicIds(s: ChatService, conversationId: string, sequence: number): string[] | undefined {
-  const value = s.db.prepare(`SELECT json_extract(t.request_json,'$.relationshipTopicIds') ids FROM chat_messages m
+function priorTopicTurn(s: ChatService, conversationId: string, sequence: number): { ids: string[]; at?: string } | undefined {
+  const value = s.db.prepare(`SELECT json_extract(t.request_json,'$.relationshipTopicIds') ids, json_extract(t.document,'$.updatedAt') at
+    FROM chat_messages m
     JOIN chat_turns t ON t.id=json_extract(m.document,'$.turnId')
     WHERE m.conversation_id=? AND m.sequence<? AND json_extract(m.document,'$.origin')='model'
-    ORDER BY m.sequence DESC LIMIT 1`).get(conversationId, sequence) as { ids?: unknown } | undefined
+    ORDER BY m.sequence DESC LIMIT 1`).get(conversationId, sequence) as { ids?: unknown; at?: unknown } | undefined
   if (!value) return undefined
-  if (!value.ids) return []
-  try { return JSON.parse(String(value.ids)) as string[] } catch { return [] }
+  let ids: string[] = []
+  if (value.ids) {
+    try { ids = JSON.parse(String(value.ids)) as string[] } catch { ids = [] }
+  }
+  return { ids, ...(value.at ? { at: String(value.at) } : {}) }
 }
 
 const clipSummary = (summary: string) => {
@@ -85,8 +89,6 @@ export type TopicOptions = {
   conversationId?: string
   sequence?: number
   query?: string
-  /** Earliest message time in the current dialogue window. */
-  windowStart?: number
 }
 
 /**
@@ -103,12 +105,12 @@ export function topicReference(s: ChatService, assistantId: string, conversation
   if (active && topicRelationshipSourcesCurrent(s, active.id) && Date.parse(active.last_active_at) >= (options.now ?? Date.now()) - freshMs) {
     const auto = options.conversationId !== undefined && options.sequence !== undefined
     const review = auto && !!options.query && reviewPattern.test(options.query)
-    const prior = auto ? priorTopicIds(s, options.conversationId!, options.sequence!) : undefined
+    const prior = auto ? priorTopicTurn(s, options.conversationId!, options.sequence!) : undefined
+    const touched = !!prior?.at && Date.parse(active.last_active_at) > Date.parse(prior.at)
     const continuation = auto
-      ? prior === undefined || Number(active.version) === 1 || prior.includes(String(active.id))
+      ? !prior || Number(active.version) === 1 || prior.ids.includes(String(active.id)) || touched
       : true
-    const inWindow = options.windowStart !== undefined && Date.parse(active.last_active_at) >= options.windowStart
-    reference.topic = contextOf(active, topicEntries(s.db, active.id), review || (continuation && !inWindow), review)
+    reference.topic = contextOf(active, topicEntries(s.db, active.id), continuation || review, review)
   }
   if (options.includeIndex) {
     const rows = s.db.prepare("SELECT id,title,summary,state,count(*) OVER () AS total FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state IN ('active','paused') ORDER BY last_active_at DESC,id DESC LIMIT ?")
