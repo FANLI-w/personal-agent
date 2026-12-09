@@ -40,8 +40,8 @@ export function apply(ctx, config) {
     const sources=scope.tools.register({name:sourcesTool,description:'读取这次助理工作台任务已授权的资料。网页修改时返回原件 HTML 源码。',
       parameters:{type:'object',properties:{},additionalProperties:false},output:toolOutput,
       execute:async(_args,exec)=>JSON.stringify(await call('task-sources',{sessionId:exec.agent.session.id}))});
-    const writer=scope.tools.register({name:writingTool,description:'把已检查的最终内容保存为本任务预先指定的一份实际工作台文件。PPTX 的每节为一张幻灯片，XLSX 使用 rows，其余使用 sections。仅可保存一份成果。',
-      parameters:{type:'object',properties:{title:text,sections:{type:'array',items:{type:'object',properties:{title:text,body:text},required:['title','body'],additionalProperties:false}},
+    const writer=scope.tools.register({name:writingTool,description:'保存本任务已检查的一份实际工作台文件。Word 只有标题和正文时传 title 与 body，仅有明确章节时传 sections。PPTX 和其他分节文件使用 sections，其中 PPTX 每节为一张幻灯片。XLSX 使用 rows。',
+      parameters:{type:'object',properties:{title:text,body:text,sections:{type:'array',items:{type:'object',properties:{title:text,body:text},required:['title','body'],additionalProperties:false}},
         rows:{type:'array',items:{type:'array',items:text}}},required:['title'],additionalProperties:false},output:toolOutput,
       execute:async(document,exec)=>{
         exec.signal.throwIfAborted();

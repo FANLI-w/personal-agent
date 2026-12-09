@@ -86,7 +86,7 @@ export async function verifyAssistantWorkbenchOutput(file: string, format: Assis
 }
 
 type Section = { title: string; body: string };
-type Document = { title: string; sections?: Section[]; rows?: string[][] };
+type Document = { title: string; body?: string; sections?: Section[]; rows?: string[][] };
 type OfficeExporters = {
   makeDocx: (doc: { title: string; sections: { heading: string; body: string }[] }) => Buffer;
   makePptx: (doc: { title: string; slides: (Section & { layout: string })[] }) => Buffer;
@@ -99,6 +99,43 @@ const officeExporter = {
 };
 const markup = (value: string) => value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
   .replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!);
+
+const wordFieldLabel = /(?:^|[，,。；;：:\n]\s*)(?<label>文档标题|文档名|题名|标题|正文内容|正文|内容)\s*(?:(?:叫(?:做)?|写(?:成|为)?|是|为|用)\s*)?[:：]?\s*/gu;
+const quotedWordValue = /^(?:“([^”]+)”|「([^」]+)」|《([^》]+)》|"([^"]+)")/u;
+const wordFileRequest = /^(?:(?:请|麻烦(?:你)?|帮我|给我|替我)\s*)*(?:(?:制作|生成|创建|新建|做|写)\s*(?:一份|一个)?\s*(?:Word\s*(?:文件|文档)?|\.docx\s*(?:文件|文档)?)|(?:把|将)\s*(?:做好的\s*)?(?:Word\s*(?:文件|文档)?|\.docx\s*(?:文件|文档)?|文件|文档)\s*(?:发回这里|发给我|发到这里|交回这里)|只(?:需要|需|要|写)(?:这两项|标题[和与及]正文))$/iu;
+
+// Preserve literal fields when the rest is only the file request. Instructions
+// that add requirements still go through the model and the same Word writer.
+export function literalAssistantWordDocument(instructions: string, filename?: string) {
+  const input = instructions.trim();
+  const fields: Partial<Pick<Document, 'title' | 'body'>> = {};
+  const remaining: string[] = [];
+  let end = 0;
+  for (const match of input.matchAll(wordFieldLabel)) {
+    if (match.index < end) continue;
+    const valueAt = match.index + match[0].length;
+    const tail = input.slice(valueAt);
+    const quoted = quotedWordValue.exec(tail);
+    // Unquoted fields use a colon and occupy their own line.
+    const plain = /[:：]\s*$/u.test(match[0]) && (match.index === 0 || input[match.index] === '\n')
+      ? /^[^\r\n]+/u.exec(tail) : null;
+    const value = quoted ? quoted.slice(1).find(part => part !== undefined) : plain?.[0].trim();
+    if (!value?.trim()) return;
+    const field = /^(?:正文|正文内容|内容)$/u.test(match.groups!.label!) ? 'body' : 'title';
+    if (fields[field] !== undefined) return;
+    fields[field] = value;
+    remaining.push(input.slice(end, match.index));
+    end = valueAt + (quoted ?? plain)![0].length;
+  }
+  remaining.push(input.slice(end));
+  const directives = remaining.join('\n').split(/[，,。；;！!\r\n]/u).map(part => part.trim().replace(/[:：]$/u, '')).filter(Boolean);
+  if (!fields.title || !fields.body || directives.some(part => {
+    if (wordFileRequest.test(part)) return false;
+    const named = /^(?:请\s*)?(?:文件名(?:用|为|是)?|命名为)\s*[:：]?\s*(.+)$/u.exec(part)?.[1];
+    return !filename || ![filename, `“${filename}”`, `「${filename}」`, `《${filename}》`, `"${filename}"`].includes(named ?? '');
+  })) return;
+  return { title: fields.title, body: fields.body };
+}
 
 async function officeExporters(home: string) {
   const directory = path.join(home, 'profiles', 'web', 'node_modules', researchPlugin.name);
@@ -117,6 +154,25 @@ async function officeExporters(home: string) {
   } finally { await handle.close(); }
   // The profile is writable. Execute the verified snapshot rather than reopening its path.
   return await import(`data:text/javascript;base64,${bytes.toString('base64')}`) as OfficeExporters;
+}
+
+function wordDocument(document: Document, exporters: OfficeExporters) {
+  const paragraph = (style: string, line: string) =>
+    `<w:p><w:pPr><w:pStyle w:val="${style}"/></w:pPr><w:r><w:t xml:space="preserve">${markup(line)}</w:t></w:r></w:p>`;
+  const paragraphs = (style: string, value: string) => value.split(/\r\n?|\n/u).map(line => paragraph(style, line)).join('');
+  const contents = paragraphs('Title', document.title) + (document.body !== undefined
+    ? paragraphs('BodyText', document.body)
+    : document.sections!.map(section => paragraphs('Heading1', section.title) + paragraphs('BodyText', section.body)).join(''));
+  // Reuse the verified exporter's package, styles, and page setup. Supply the
+  // actual paragraphs here because its section format always inserts numbers.
+  const AdmZip = require("adm-zip");
+  const zip = new AdmZip(exporters.makeDocx({ title: document.title, sections: [] }));
+  const part = officeParts.docx;
+  const body = /<w:body>[\s\S]*?(?=<w:sectPr>)/u;
+  const main: string = zip.readAsText(part);
+  if (!body.test(main)) throw Error('科研插件的 Word 文档结构无法核验。');
+  zip.updateFile(part, Buffer.from(main.replace(body, () => '<w:body>' + contents)));
+  return zip.toBuffer() as Buffer;
 }
 
 function spreadsheet(rows: string[][], zip: OfficeExporters['zipEntries']) {
@@ -162,6 +218,10 @@ export async function renderAssistantWorkbenchOutput(format: Exclude<AssistantWo
       throw Error('请提供最多 100 行 26 列的文本表格。');
     return spreadsheet(rows, (await officeExporters(home)).zipEntries);
   }
+  if (format === 'docx' && document.body !== undefined) {
+    if (!text(document.body, 8000) || document.sections !== undefined) throw Error('请提供有效的 Word 正文，或单独提交自带标题的章节。');
+    return wordDocument(document, await officeExporters(home));
+  }
   const sections = document.sections;
   if (!Array.isArray(sections) || !sections.length || sections.length > 30 ||
     sections.some(section => !section || !text(section.title, 200) || !text(section.body, format === 'pptx' ? 550 : 8000)))
@@ -169,14 +229,7 @@ export async function renderAssistantWorkbenchOutput(format: Exclude<AssistantWo
   if (format === 'pdf') return printPdf(document.title, sections);
   if (format === 'tex') return typeset(document.title, sections);
   const exporters = await officeExporters(home);
-  if (format === 'docx') {
-    const normalized = (heading: string) => heading.normalize('NFKC').trim().replace(/\s+/g, ' ');
-    const title = normalized(document.title);
-    return exporters.makeDocx({ title: document.title, sections: sections.map(section => ({
-      heading: normalized(section.title) === title ? (title === '正文' ? '内容' : '正文') : section.title,
-      body: section.body,
-    })) });
-  }
+  if (format === 'docx') return wordDocument(document, exporters);
   return exporters.makePptx({ title: document.title,
     slides: sections.map((section, index) => ({ ...section, layout: index === 0 && section.body.length < 160 ? 'cover' : 'bullets' })) });
 }

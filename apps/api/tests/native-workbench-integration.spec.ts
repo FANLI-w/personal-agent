@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID, createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { createRequire } from 'node:module'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile, readdir, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -30,6 +31,7 @@ const nativeRuntime: any = { WorkContext, ScopedMemorySnapshot, WorkbenchSetupGr
 }
 const require = createRequire(path.join(client, 'electron/main/taskDshManage.ts'))
 const AdmZip = createRequire(import.meta.url)('adm-zip')
+const officeArchive = path.join(client, 'tools/plugins/dsh-research-workbench-0.7.2.tgz')
 
 function wordDocument(title: string, body: string) {
   const zip = new AdmZip()
@@ -44,17 +46,18 @@ function wordDocument(title: string, body: string) {
 function nativeModule(file: string, dependencies: Record<string, unknown>, timers: ReturnType<typeof setInterval>[] = []) {
   const module = { exports: {} as any }
   const source = ts.transpileModule(readFileSync(path.join(client, 'electron/main', file), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+    fileName: file + '.cts',
+    compilerOptions: { module: ts.ModuleKind.Node16, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
   }).outputText
   vm.runInNewContext(source, {
     module, exports: module.exports, process, Buffer, TextEncoder, TextDecoder, URL, URLSearchParams, AbortSignal, setTimeout, clearTimeout,
     setInterval: (fn: () => void, ms: number) => { const timer = setInterval(fn, ms); timers.push(timer); return timer }, clearInterval,
     require: (name: string) => name in dependencies ? dependencies[name] : require(name),
-  })
+  }, { importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER })
   return module.exports
 }
 
-async function fixture(advertiseScopedMemory = true, renderWord?: (title: string, body: string) => Buffer) {
+async function fixture(advertiseScopedMemory = true, renderWord?: (title: string, body: string) => Buffer, bundledOffice = false) {
   const root = mkdtempSync(path.join(tmpdir(), 'native-workbench-integration-'))
   cleanup.push(() => rmSync(root, { recursive: true, force: true }))
   const master = path.join(root, 'synthetic-master.key')
@@ -145,9 +148,17 @@ async function fixture(advertiseScopedMemory = true, renderWord?: (title: string
       return { status: 200, body: JSON.stringify({ result: { ok: true, value } }) }
     }) },
   }
+  const officePlugin = { name: 'dsh-research-workbench', version: '0.7.2' }
+  if (bundledOffice) {
+    const directory = path.join(root, 'local-dsh', 'accounts', account.identity, 'profiles', 'web', 'node_modules', officePlugin.name)
+    mkdirSync(path.join(directory, 'lib', 'workbench'), { recursive: true })
+    for (const file of ['package.json', 'lib/workbench/office.js']) {
+      writeFileSync(path.join(directory, file), execFileSync('tar', ['-xOf', officeArchive, 'package/' + file]))
+    }
+  }
   const output = nativeModule('assistantWorkbenchOutput.ts', {
     electron, './localDshRuntime': nativeRuntime, 'adm-zip': AdmZip,
-    '../utils/dshPlugin': { researchPlugin: { name: 'dsh-research-workbench', version: '0.7.2' } },
+    '../utils/dshPlugin': { researchPlugin: officePlugin },
   })
   const localParser = renderWord && nativeModule('../utils/localFolderParser.ts', {
     'adm-zip': AdmZip, './localFolder': { localFolderFail: (code: string) => { throw Error(code) } },
@@ -208,6 +219,64 @@ async function fixture(advertiseScopedMemory = true, renderWord?: (title: string
 
 const editHeaders = { 'x-acceptcat-workbench-edit': 'html-v1', 'x-acceptcat-workbench-jobs': 'jobs-v1', 'x-acceptcat-task-files': 'files-v1' }
 const delegationHeaders = { ...editHeaders, 'x-acceptcat-file-delegation': 'files-v1' }
+
+it.skipIf(!existsSync(officeArchive))('delivers the title and exact body from the private Word request', async () => {
+  const f = await fixture(true, undefined, true)
+  const conversation = 'chat/conversations/' + f.conversation.id
+  const title = '冬日星图交流会', body = '周五下午三点，一起交流冬季星图。'
+  const text = `帮我做一份 Word 文档，标题写“${title}”，正文写“${body}”请把做好的 .docx 文件发回这里。`
+  const sent = await f.call(conversation + '/agent-messages', { text }, 0, delegationHeaders)
+  expect(sent.statusCode, sent.body).toBe(201)
+  const { message } = sent.json().data
+  const [{ taskId, requestId }] = (await f.call('me/workbench-jobs?edit=files-v1')).json().data
+  f.target.taskId = taskId
+  f.set({ route: '#/chat' })
+  await expect.poll(() => f.relay.workbenchReady()).toBe(true)
+  await Promise.all([f.poll(), f.poll()])
+  expect(f.prompts).toHaveLength(1)
+  expect(f.prompts[0].content[0].text).toContain('只需要标题和正文时使用 body')
+  const { sessionId } = f.prompts[0]
+  const agent = { session: { id: sessionId } }, signal = new AbortController().signal
+  await f.preStep(sessionId)
+  // Reproduce the old model response. Its extra heading must never reach the file.
+  const result = await f.tools.get('acceptcat_workbench_write').execute({
+    title, sections: [{ title: '活动通知', body }],
+  }, { agent, signal })
+  const filename = title + '.docx'
+  expect(JSON.parse(result)).toEqual({ filename })
+  f.events.push({ type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { source: { kind: 'user', rpcId: requestId } } },
+    { type: 'turn/end', seq: 3, data: { turn: 1, reason: { kind: 'completed' } } })
+  f.set({ running: false })
+  await expect.poll(async () => (await f.call('work-execution/personal/' + taskId)).json().data.execution.phase,
+    { interval: 250, timeout: 7500 }).toBe('finished')
+  await f.poll()
+  await f.poll()
+  const completed = (await f.call('work/tasks/' + taskId, undefined, 0, delegationHeaders)).json().data
+  expect(completed).toMatchObject({ status: 'awaiting_review' })
+  expect(completed.result.sources).toHaveLength(1)
+  const [{ label, locator }] = completed.result.sources
+  expect(label).toBe(filename)
+  const [, fileId] = locator.split(':')
+  const downloaded = await f.call('research-library/files/' + fileId + '/content?version=1')
+  expect(downloaded.statusCode, downloaded.body).toBe(200)
+  const xml = new AdmZip(downloaded.rawPayload).readAsText('word/document.xml')
+  expect([...xml.matchAll(/<w:p>([\s\S]*?)<\/w:p>/gu)].map(([, paragraph]) =>
+    [/<w:pStyle w:val="([^"]+)"/u.exec(paragraph!)?.[1], /<w:t[^>]*>(.*?)<\/w:t>/u.exec(paragraph!)?.[1]])).toEqual([
+    ['Title', title], ['BodyText', body],
+  ])
+  const receiptPath = conversation + '/messages/' + completed.result.messageId
+  expect((await f.call(receiptPath + '/details')).json().data).toMatchObject({
+    replyTo: { messageId: message.id }, message: { text: `「${filename}」已交回，可以下载查看。` },
+  })
+  expect(f.businessCalls.filter(call => call.url.endsWith('/work/tasks/' + taskId + '/result'))).toHaveLength(1)
+  f.set({ route: '#/dsh?task=' + taskId + '&taskKind=personal&deliveryMessage=' + completed.result.messageId })
+  await f.ipc('task-dsh-open-delivery-session', completed.result.messageId)
+  expect(f.selected).toEqual([sessionId])
+  // Optional retained evidence comes from the real private-chat download above.
+  const evidenceDirectory = process.env.DEEPCHAT_WORD_ACCEPTANCE_DIR
+  if (evidenceDirectory) writeFileSync(path.join(evidenceDirectory, filename), downloaded.rawPayload)
+}, 15000)
 
 it('returns an edited Word attachment to its private chat with the same native session and separate original', async () => {
   const original = wordDocument('周一讨论', '请携带材料。')
