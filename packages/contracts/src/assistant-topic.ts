@@ -54,7 +54,8 @@ export const AssistantTopic = z.strictObject({
   /** Defaults keep revisions written before the entry migration readable. */
   context: z.string().trim().max(400).default(''),
   entries: z.array(AssistantTopicEntry).max(100).default([]),
-  body: AssistantTopicBody,
+  /** Legacy projection kept only so revisions written before the cutover still parse. */
+  body: AssistantTopicBody.optional(),
   state: AssistantTopicState,
   origin: AssistantTopicOrigin,
   version: Version,
@@ -78,18 +79,40 @@ export const AssistantTopicIndex = z.strictObject({
   updatedAt: Instant,
 })
 
+export const AssistantTopicAdd = z.strictObject({
+  section: z.enum(['decision', 'open_question', 'next', 'constraint']),
+  text: z.string().trim().min(1).max(300),
+  sourceMessageId: z.string().trim().min(1).max(128).optional(),
+})
+export const AssistantTopicReplace = z.strictObject({
+  id: z.string().regex(/^[dqnc][1-9]\d{0,2}$/),
+  text: z.string().trim().min(1).max(300),
+})
+export const AssistantTopicRetire = z.strictObject({
+  id: z.string().regex(/^[dqnc][1-9]\d{0,2}$/),
+  resolution: z.enum(['superseded', 'done', 'obsolete']),
+})
+
 export const AssistantTopicInput = z.strictObject({
   assistantId: Id,
   title: z.string().trim().min(1).max(60),
   summary: z.string().trim().min(1).max(300),
-  body: AssistantTopicBody.default(emptyAssistantTopicBody),
+  context: z.string().trim().max(400).optional(),
+  add: z.array(AssistantTopicAdd).max(3).optional(),
+  body: AssistantTopicBody.optional(),
 })
 
 export const AssistantTopicUpdate = z.strictObject({
   expectedVersion: Version,
   title: z.string().trim().min(1).max(60).optional(),
   summary: z.string().trim().min(1).max(300).optional(),
+  context: z.string().trim().max(400).optional(),
+  add: z.array(AssistantTopicAdd).max(3).optional(),
+  replace: z.array(AssistantTopicReplace).max(3).optional(),
+  retire: z.array(AssistantTopicRetire).max(3).optional(),
   body: AssistantTopicBody.optional(),
+}).refine(value => (value.replace?.length ?? 0) + (value.retire?.length ?? 0) <= 3, {
+  message: 'replace 与 retire 合计不超过 3 条',
 })
 
 export const AssistantTopicHistory = z.strictObject({

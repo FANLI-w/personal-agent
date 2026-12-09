@@ -54,6 +54,20 @@ const titleKey = (text: string) => key(text).replace(/[\s\p{P}\p{S}]+/gu, '')
 const sameTitle = (a: string, b: string) => titleKey(a) === titleKey(b)
 const importanceRank = { low: 0, medium: 1, high: 2 } as const
 
+/** Revisions written before the cutover carry body only; expose them as entries. */
+function legacyRevisionEntries(body: AssistantTopicBody, version: number) {
+  const rows: { id: string; section: 'decision' | 'open_question' | 'next' | 'constraint'; text: string; status: 'active' | 'resolved'; resolution: 'superseded' | null; position: number }[] = []
+  body.decisions.forEach((decision, index) => rows.push({
+    id: `rev_${version}_d${index + 1}`, section: 'decision', text: decision.text,
+    status: decision.status === 'superseded' ? 'resolved' : 'active',
+    resolution: decision.status === 'superseded' ? 'superseded' : null, position: index,
+  }))
+  for (const [section, prefix, key] of [['open_question', 'q', 'openQuestions'], ['next', 'n', 'next'], ['constraint', 'c', 'constraints']] as const) {
+    body[key].forEach((text, index) => rows.push({ id: `rev_${version}_${prefix}${index + 1}`, section, text, status: 'active', resolution: null, position: index }))
+  }
+  return rows
+}
+
 export function agentOwner(s: ChatService, assistantId: string) {
   const contact = s.contact(assistantId)
   if (contact.identity.kind !== 'personal_agent' || contact.identity.ownerMemberId !== s.c.actor.id) fail('NOT_FOUND')
@@ -70,14 +84,19 @@ const bodyOf = (s: ChatService, value: Row) => renderTopicBody(String(value.cont
 
 function view(s: ChatService, value: Row): AssistantTopicValue {
   const state = value.state
+  const rows = topicEntries(s.db, value.id).filter(entry => entry.status !== 'revoked')
+  const active = rows.filter(entry => entry.status === 'active')
+  const resolved = rows.filter(entry => entry.status === 'resolved')
+  const visible = [...active, ...resolved.slice(Math.max(0, 100 - active.length))]
+    .sort((left, right) => left.section.localeCompare(right.section) || Number(left.position) - Number(right.position))
   return AssistantTopic.parse({
     id: value.id,
     assistantId: value.assistant_id,
     title: value.title,
     titleStatus: value.title_status,
     summary: value.summary,
-    context: String(value.context ?? ''),
-    entries: topicEntries(s.db, value.id).filter(entry => entry.status !== 'revoked').map(entry => ({
+    context: String(value.context ?? '').slice(0, 400),
+    entries: visible.map(entry => ({
       id: entry.id,
       section: entry.section,
       text: entry.text,
@@ -85,7 +104,6 @@ function view(s: ChatService, value: Row): AssistantTopicValue {
       resolution: entry.resolution ?? null,
       position: Number(entry.position),
     })),
-    body: bodyOf(s, value),
     state,
     origin: value.origin,
     version: value.version,
@@ -226,13 +244,19 @@ function write(s: ChatService, value: Row, patch: { title?: string; summary?: st
 export function createTopic(s: ChatService, input: AssistantTopicInput, origin: Row['origin'], subject: ActorFacts, titleStatus: Row['title_status'] = 'final') {
   assertAllowed('personal', 'memory', subject, 'write')
   agentOwner(s, input.assistantId)
-  assertBody(input.body)
+  const fromVerbs = input.add?.length || input.context !== undefined
+  const parsed = fromVerbs ? TopicVerbPatch.safeParse({ context: input.context, add: input.add }) : undefined
+  if (parsed && !parsed.success) fail('VALIDATION_ERROR')
+  const planned = parsed?.success ? planTopicPatch([], parsed.data) : undefined
+  const body = planned ? renderTopicBody(planned.context ?? '', planned.entries) : input.body ?? AssistantTopicBody.parse({})
+  assertBody(body)
   const existing = s.db.prepare("SELECT id FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state='active'").get(s.c.actor.id, input.assistantId)
   if (existing) fail('INVALID_STATE')
   const id = randomUUID(), at = now()
   s.db.prepare('INSERT INTO assistant_topics(id,owner_id,assistant_id,title,title_status,summary,body_json,context,state,origin,version,created_at,updated_at,last_active_at) VALUES(?,?,?,?,?,?,?,?,\'active\',?,1,?,?,?)')
-    .run(id, s.c.actor.id, input.assistantId, input.title, titleStatus, input.summary, JSON.stringify(input.body), input.body.context, origin, at, at, at)
-  syncTopicEntries(s.db, id, input.body, 1, at)
+    .run(id, s.c.actor.id, input.assistantId, input.title, titleStatus, input.summary, JSON.stringify(body), String(body.context), origin, at, at, at)
+  if (planned) saveTopicEntries(s.db, id, planned.entries, 1, at)
+  else syncTopicEntries(s.db, id, body, 1, at)
   const created = row(s, id)
   revision(s, view(s, created))
   return created
@@ -247,7 +271,7 @@ export function applyTopicPatch(s: ChatService, patch: AssistantTopicPatch, subj
   if (isVerbPatch(patch.body)) {
     const parsed = TopicVerbPatch.safeParse(patch.body)
     if (!parsed.success) fail('VALIDATION_ERROR')
-    return applyVerbTopicPatch(s, current, patch, parsed.data)
+    return applyVerbTopicPatch(s, current, patch, parsed.data, 'curator')
   }
   const before = bodyOf(s, current), body = curatorBody(before, patch.body ?? {})
   // Any substantive body change may retitle or resummarize: convergence is the
@@ -262,7 +286,7 @@ export function applyTopicPatch(s: ChatService, patch: AssistantTopicPatch, subj
  * The caller's transaction is the atomic boundary; a version race rolls back
  * the entry writes together with the topic row.
  */
-function applyVerbTopicPatch(s: ChatService, current: Row, patch: AssistantTopicPatch, verbs: TopicVerbPatch) {
+function applyVerbTopicPatch(s: ChatService, current: Row, patch: AssistantTopicPatch, verbs: TopicVerbPatch, origin: Row['origin']) {
   const at = now(), version = current.version + 1
   const before = bodyOf(s, current)
   const planned = planTopicPatch(topicEntries(s.db, current.id), verbs)
@@ -277,7 +301,7 @@ function applyVerbTopicPatch(s: ChatService, current: Row, patch: AssistantTopic
       accept && title ? title : current.title,
       nextTitleStatus(current, accept ? title : undefined, body),
       accept && patch.summary ? patch.summary : current.summary,
-      JSON.stringify(body), context, 'curator', version, at, at, current.id, s.c.actor.id, current.version,
+      JSON.stringify(body), context, origin, version, at, at, current.id, s.c.actor.id, current.version,
     )
   if (changed.changes !== 1) fail('VERSION_CONFLICT')
   const updated = row(s, current.id)
@@ -328,6 +352,13 @@ export function handleAssistantTopic(s: ChatService, name: string, req: ChatRequ
     const current = row(s, req.params.id!), input = AssistantTopicUpdate.parse(req.body)
     if (current.state === 'closed') fail('INVALID_STATE')
     s.c.checkVersion(current.version, input.expectedVersion)
+    const verbs = input.add?.length || input.replace?.length || input.retire?.length || input.context !== undefined
+    if (verbs) {
+      assertAllowed('personal', 'memory', { owner: true }, 'write')
+      const parsed = TopicVerbPatch.safeParse({ context: input.context, add: input.add, replace: input.replace, retire: input.retire })
+      if (!parsed.success) fail('VALIDATION_ERROR')
+      return { data: view(s, applyVerbTopicPatch(s, current, { topicId: current.id, baseVersion: input.expectedVersion, title: input.title, summary: input.summary }, parsed.data, 'owner')) }
+    }
     const body = replaceBody(bodyOf(s, current), input.body ?? {})
     return { data: view(s, write(s, current, { title: input.title, summary: input.summary, body, origin: 'owner' })) }
   }
@@ -350,7 +381,10 @@ export function handleAssistantTopic(s: ChatService, name: string, req: ChatRequ
     const topic = view(s, row(s, req.params.id!))
     const revisions = s.db.prepare('SELECT document FROM assistant_topic_revisions WHERE topic_id=? ORDER BY version DESC LIMIT 100').all(topic.id).reverse().flatMap(entry => {
       const parsed = AssistantTopic.safeParse(JSON.parse(String(entry.document)))
-      return parsed.success ? [{ ...parsed.data, allowedActions: [] }] : []
+      if (!parsed.success) return []
+      const { body, ...value } = parsed.data
+      if (value.entries.length || !body) return [{ ...value, allowedActions: [] }]
+      return [{ ...value, allowedActions: [], context: body.context.slice(0, 400), entries: legacyRevisionEntries(body, value.version) }]
     })
     return { data: AssistantTopicHistory.parse({ topic, revisions }) }
   }

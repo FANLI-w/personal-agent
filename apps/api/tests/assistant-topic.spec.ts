@@ -181,13 +181,14 @@ it('replaces current sections, keeps decisions and ignores punctuation-only rena
     applyTopicPatch(service, { topicId: created.id, baseVersion: 1, body, ...extra } as never, { agent: 'assistant' })
   curate({ constraints: ['控糖'], next: ['先备菜'] }, { baseVersion: 1, title: '健康午餐', summary: '午餐流程' })
   let topic = (await s.call('assistantTopic', owner, null, { id: created.id })).value.data
-  expect(topic.body.constraints).toEqual(['控糖'])
-  expect(topic.body.next).toEqual(['先备菜'])
-  expect(topic.body.decisions.map((entry: { text: string }) => entry.text)).toEqual(['用隔夜饭'])
+  const entries = (section: string, status?: string) => topic.entries.filter((entry: { section: string; status: string }) => entry.section === section && (!status || entry.status === status))
+  expect(entries('constraint', 'active').map((entry: { text: string }) => entry.text)).toEqual(['控糖'])
+  expect(entries('next', 'active').map((entry: { text: string }) => entry.text)).toEqual(['先备菜'])
+  expect(entries('decision', 'active').map((entry: { text: string }) => entry.text)).toEqual(['用隔夜饭'])
   expect(topic).toMatchObject({ title: '健康午餐', titleStatus: 'provisional' })
   curate({ decisions: [{ text: '用隔夜饭', status: 'superseded' }, { text: '用杂粮饭', status: 'confirmed' }] }, { baseVersion: 2 })
   topic = (await s.call('assistantTopic', owner, null, { id: created.id })).value.data
-  expect(topic.body.decisions).toMatchObject([{ text: '用隔夜饭', status: 'superseded' }, { text: '用杂粮饭', status: 'confirmed' }])
+  expect(topic.entries.filter((entry: { section: string }) => entry.section === 'decision').map((entry: { text: string; status: string }) => ({ text: entry.text, status: entry.status }))).toMatchObject([{ text: '用隔夜饭', status: 'resolved' }, { text: '用杂粮饭', status: 'active' }])
   expect(topicReference(service, owner.agentId, 'personal')?.topic?.decisions).toEqual(['用杂粮饭'])
   curate({ context: '健康午餐的流程', next: ['先备菜', '按人份定量'] }, { baseVersion: 3, title: '健康午餐。' })
   topic = (await s.call('assistantTopic', owner, null, { id: created.id })).value.data
@@ -297,13 +298,6 @@ it('applies a verb patch by short id and keeps the body projection', { timeout: 
   expect(updated.version).toBe(2)
   const saved = (await s.call('assistantTopic', owner, null, { id: topic.id })).value.data
   expect(saved).toMatchObject({ title: 'A17 校对', titleStatus: 'provisional' })
-  expect(saved.body).toMatchObject({
-    context: '第四轮',
-    decisions: [{ text: '用多重插补', status: 'confirmed' }, { text: '旧方案', status: 'superseded' }, { text: '固定随机种子', status: 'confirmed' }],
-    openQuestions: ['种子'],
-    next: ['补跑并核对'],
-    constraints: [],
-  })
   expect(saved.context).toBe('第四轮')
   expect(saved.entries.map((entry: { section: string; text: string; status: string; resolution: string | null }) => ({
     section: entry.section, text: entry.text, status: entry.status, resolution: entry.resolution,

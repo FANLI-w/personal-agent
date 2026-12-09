@@ -402,7 +402,7 @@ it('applies an update_topic patch and consumes one job', { timeout: 30000 }, asy
   expect(f.job(turnId)).toMatchObject({ status: 'succeeded' })
   expect(JSON.parse(f.job(turnId).result_json!)).toMatchObject({ action: 'update_topic', version: 2 })
   expect(f.current()).toMatchObject({ version: 2, title: '新标题', summary: '新摘要', title_status: 'provisional' })
-  expect(f.call('assistantTopic', null, f.topic.id).data.body.context).toBe('原来的背景')
+  expect(f.call('assistantTopic', null, f.topic.id).data.context).toBe('原来的背景')
   expect(prompt).toContain('上一轮合成回复')
 })
 
@@ -449,8 +449,8 @@ it('shapes over-long output instead of rejecting the patch', { timeout: 30000 },
   const saved = f.call('assistantTopic', null, f.topic.id).data
   expect(saved.title.length).toBe(60)
   expect(saved.summary.length).toBe(300)
-  expect(saved.body.context.length).toBe(1000)
-  expect(saved.body.decisions.length).toBe(3)
+  expect(saved.context.length).toBe(400)
+  expect(saved.entries.filter((entry: { section: string }) => entry.section === 'decision').length).toBe(3)
   expect(JSON.parse(f.job(turnId).result_json!).shaped.trimmed).toBeGreaterThan(0)
 })
 
@@ -517,10 +517,9 @@ it('applies verb patches and rejects a fabricated source id', { timeout: 30000 }
     })
   }).tick()).toBe(true)
   expect(f.job(first).status).toBe('succeeded')
-  expect(f.call('assistantTopic', null, f.topic.id).data.body).toMatchObject({
-    context: '新的背景',
-    decisions: [{ text: '用多重插补', status: 'confirmed' }],
-  })
+  const saved = f.call('assistantTopic', null, f.topic.id).data
+  expect(saved.context).toBe('新的背景')
+  expect(saved.entries).toContainEqual(expect.objectContaining({ section: 'decision', text: '用多重插补', status: 'active' }))
 
   const second = f.queue()
   expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async input => {

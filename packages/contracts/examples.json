@@ -3966,14 +3966,6 @@
           "summary": "synthetic",
           "context": "",
           "entries": [],
-          "body": {
-            "context": "",
-            "decisions": [],
-            "openQuestions": [],
-            "next": [],
-            "constraints": [],
-            "notes": []
-          },
           "state": "active",
           "origin": "curator",
           "version": 1,
@@ -4000,15 +3992,7 @@
         "body": {
           "assistantId": "synthetic",
           "title": "synthetic",
-          "summary": "synthetic",
-          "body": {
-            "context": "",
-            "decisions": [],
-            "openQuestions": [],
-            "next": [],
-            "constraints": [],
-            "notes": []
-          }
+          "summary": "synthetic"
         }
       },
       "response": {
@@ -4020,14 +4004,6 @@
           "summary": "synthetic",
           "context": "",
           "entries": [],
-          "body": {
-            "context": "",
-            "decisions": [],
-            "openQuestions": [],
-            "next": [],
-            "constraints": [],
-            "notes": []
-          },
           "state": "active",
           "origin": "curator",
           "version": 1,
@@ -4066,14 +4042,6 @@
           "summary": "synthetic",
           "context": "",
           "entries": [],
-          "body": {
-            "context": "",
-            "decisions": [],
-            "openQuestions": [],
-            "next": [],
-            "constraints": [],
-            "notes": []
-          },
           "state": "active",
           "origin": "curator",
           "version": 1,
@@ -4112,14 +4080,6 @@
           "summary": "synthetic",
           "context": "",
           "entries": [],
-          "body": {
-            "context": "",
-            "decisions": [],
-            "openQuestions": [],
-            "next": [],
-            "constraints": [],
-            "notes": []
-          },
           "state": "active",
           "origin": "curator",
           "version": 1,
@@ -4158,14 +4118,6 @@
           "summary": "synthetic",
           "context": "",
           "entries": [],
-          "body": {
-            "context": "",
-            "decisions": [],
-            "openQuestions": [],
-            "next": [],
-            "constraints": [],
-            "notes": []
-          },
           "state": "active",
           "origin": "curator",
           "version": 1,
@@ -4201,14 +4153,6 @@
             "summary": "synthetic",
             "context": "",
             "entries": [],
-            "body": {
-              "context": "",
-              "decisions": [],
-              "openQuestions": [],
-              "next": [],
-              "constraints": [],
-              "notes": []
-            },
             "state": "active",
             "origin": "curator",
             "version": 1,

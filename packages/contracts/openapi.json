@@ -38125,15 +38125,44 @@
                     "minLength": 1,
                     "maxLength": 300
                   },
+                  "context": {
+                    "type": "string",
+                    "maxLength": 400
+                  },
+                  "add": {
+                    "maxItems": 3,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "enum": [
+                            "decision",
+                            "open_question",
+                            "next",
+                            "constraint"
+                          ]
+                        },
+                        "text": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 300
+                        },
+                        "sourceMessageId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "text"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
                   "body": {
-                    "default": {
-                      "context": "",
-                      "decisions": [],
-                      "openQuestions": [],
-                      "next": [],
-                      "constraints": [],
-                      "notes": []
-                    },
                     "type": "object",
                     "properties": {
                       "context": {
@@ -38275,23 +38304,14 @@
                 "required": [
                   "assistantId",
                   "title",
-                  "summary",
-                  "body"
+                  "summary"
                 ],
                 "additionalProperties": false
               },
               "example": {
                 "assistantId": "synthetic",
                 "title": "synthetic",
-                "summary": "synthetic",
-                "body": {
-                  "context": "",
-                  "decisions": [],
-                  "openQuestions": [],
-                  "next": [],
-                  "constraints": [],
-                  "notes": []
-                }
+                "summary": "synthetic"
               }
             }
           }
@@ -38597,7 +38617,6 @@
                         "summary",
                         "context",
                         "entries",
-                        "body",
                         "state",
                         "origin",
                         "version",
@@ -38623,14 +38642,6 @@
                     "summary": "synthetic",
                     "context": "",
                     "entries": [],
-                    "body": {
-                      "context": "",
-                      "decisions": [],
-                      "openQuestions": [],
-                      "next": [],
-                      "constraints": [],
-                      "notes": []
-                    },
                     "state": "active",
                     "origin": "curator",
                     "version": 1,
@@ -39099,7 +39110,6 @@
                         "summary",
                         "context",
                         "entries",
-                        "body",
                         "state",
                         "origin",
                         "version",
@@ -39125,14 +39135,6 @@
                     "summary": "synthetic",
                     "context": "",
                     "entries": [],
-                    "body": {
-                      "context": "",
-                      "decisions": [],
-                      "openQuestions": [],
-                      "next": [],
-                      "constraints": [],
-                      "notes": []
-                    },
                     "state": "active",
                     "origin": "curator",
                     "version": 1,
@@ -39338,6 +39340,92 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 300
+                  },
+                  "context": {
+                    "type": "string",
+                    "maxLength": 400
+                  },
+                  "add": {
+                    "maxItems": 3,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "enum": [
+                            "decision",
+                            "open_question",
+                            "next",
+                            "constraint"
+                          ]
+                        },
+                        "text": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 300
+                        },
+                        "sourceMessageId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "text"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "replace": {
+                    "maxItems": 3,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[dqnc][1-9]\\d{0,2}$"
+                        },
+                        "text": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 300
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "text"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "retire": {
+                    "maxItems": 3,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[dqnc][1-9]\\d{0,2}$"
+                        },
+                        "resolution": {
+                          "type": "string",
+                          "enum": [
+                            "superseded",
+                            "done",
+                            "obsolete"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "resolution"
+                      ],
+                      "additionalProperties": false
+                    }
                   },
                   "body": {
                     "type": "object",
@@ -39790,7 +39878,6 @@
                         "summary",
                         "context",
                         "entries",
-                        "body",
                         "state",
                         "origin",
                         "version",
@@ -39816,14 +39903,6 @@
                     "summary": "synthetic",
                     "context": "",
                     "entries": [],
-                    "body": {
-                      "context": "",
-                      "decisions": [],
-                      "openQuestions": [],
-                      "next": [],
-                      "constraints": [],
-                      "notes": []
-                    },
                     "state": "active",
                     "origin": "curator",
                     "version": 1,
@@ -40335,7 +40414,6 @@
                         "summary",
                         "context",
                         "entries",
-                        "body",
                         "state",
                         "origin",
                         "version",
@@ -40361,14 +40439,6 @@
                     "summary": "synthetic",
                     "context": "",
                     "entries": [],
-                    "body": {
-                      "context": "",
-                      "decisions": [],
-                      "openQuestions": [],
-                      "next": [],
-                      "constraints": [],
-                      "notes": []
-                    },
                     "state": "active",
                     "origin": "curator",
                     "version": 1,
@@ -40880,7 +40950,6 @@
                         "summary",
                         "context",
                         "entries",
-                        "body",
                         "state",
                         "origin",
                         "version",
@@ -40906,14 +40975,6 @@
                     "summary": "synthetic",
                     "context": "",
                     "entries": [],
-                    "body": {
-                      "context": "",
-                      "decisions": [],
-                      "openQuestions": [],
-                      "next": [],
-                      "constraints": [],
-                      "notes": []
-                    },
                     "state": "active",
                     "origin": "curator",
                     "version": 1,
@@ -41385,7 +41446,6 @@
                             "summary",
                             "context",
                             "entries",
-                            "body",
                             "state",
                             "origin",
                             "version",
@@ -41691,7 +41751,6 @@
                               "summary",
                               "context",
                               "entries",
-                              "body",
                               "state",
                               "origin",
                               "version",
@@ -41726,14 +41785,6 @@
                       "summary": "synthetic",
                       "context": "",
                       "entries": [],
-                      "body": {
-                        "context": "",
-                        "decisions": [],
-                        "openQuestions": [],
-                        "next": [],
-                        "constraints": [],
-                        "notes": []
-                      },
                       "state": "active",
                       "origin": "curator",
                       "version": 1,
