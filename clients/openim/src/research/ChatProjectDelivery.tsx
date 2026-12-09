@@ -70,7 +70,7 @@ export function ChatProjectDelivery({
     !result.accepted &&
     !result.changesRequested &&
     task.allowedActions.includes("review");
-  const showTaskLink = showTaskActions || canReview ||
+  const showTaskLink = showTaskActions ||
     (task && !task.summaryOnly && (isWorkbenchFailure || (automaticDispatch && job?.status === "blocked")));
   const sourceText =
     source && !source.withdrawn ? source.text.trim().replace(/\s+/g, " ") : "";

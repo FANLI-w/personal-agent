@@ -429,7 +429,7 @@ test('delivery card uses its historical text and only offers review for the curr
  assert.equal(automatic.find(node=>node.props.className==='chat-project-delivery-summary').props.children,'改好后在这里发给你。');
  assert.equal(automatic.some(node=>node.props.role==='status'),false);
  assert.equal(hasTaskActions(automatic),false);
- assert.equal(nodes(ChatProjectDelivery({...receiptProps,receipt:undefined})).find(node=>node.type==='Button').props.children,'查看并验收');
+ assert.equal(hasTaskActions(nodes(ChatProjectDelivery({...receiptProps,receipt:undefined}))),false);
  task.workbenchJob.status='pending_device';
  const waiting=nodes(ChatProjectDelivery({...props,kind:'receipt',messageId:'dispatch'}));
  assert.equal(waiting.find(node=>node.props.role==='status').props.children,'桌面端在线后会开始处理。');
@@ -446,7 +446,7 @@ test('delivery card uses its historical text and only offers review for the curr
   assert.equal(items.some(node=>node.type==='NativeWorkbenchTaskButton'),false);
   items.find(node=>node.type==='Button'&&node.props.children==='去工作台查看').props.onClick();
   assert.equal(navigations.at(-1),'/dsh?task=work&taskKind=personal&deliveryMessage=delivery');
-  assert.ok(items.some(node=>node.type==='Button'&&node.props.children==='查看并验收'));
+  assert.deepEqual(items.filter(node=>node.type==='Button').map(node=>node.props.children),['去工作台查看']);
   task.workbenchJob.status='blocked';
   task.workbenchJob.failure='unsupported_input';
   const blocked=nodes(ChatProjectDelivery(dispatchProps));
