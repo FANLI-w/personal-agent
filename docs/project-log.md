@@ -3893,3 +3893,10 @@ HTTP 回归通过真实上传接口和正常附件回复，使用截图原话创
 - 正式问题是未指定文件名的「冬日星图交流会」被交成内部名称，文档还新增「1. 活动通知」。隔离联调复用原委托文字，让合成模型返回旧结构，经过真实本地 API、SQLite、桌面桥接和校验过的随包导出器生成并下载 `冬日星图交流会.docx`。下载字节的 Word 主文档恰好两段，标题「冬日星图交流会」和正文「周五下午三点，一起交流冬季星图。」。私聊回执引用委托消息，重复轮询只发一次交付，点击交付会话入口定位本轮原生会话。
 - 原生工作台 API 联调 11 项、桌面本机 DSH 123 项及 Electron 类型检查通过。另覆盖正文和标题颠倒或分行、显式文件名及章节、标题中的文件名保留字符和同一轮并发保存。Git 外证据在 `D:/deepseek-agent/.runtime/assistant-word-title-and-body-20261209/`，包含从实际私聊下载的样稿、日志和首次测试夹具导入失败。样稿 SHA-256 为 `817fcce8c0ef8d867cba953a96d5b6b6ebb1ba4504c3f2f0c0ee95430b9a7dd9`。
 - 本批未部署。公开版为 Windows 1.0.26，已部署 API 与 worker 对应 `d12ae647`，契约 0.65.0、迁移 053。正式账号、厂商模型和更新安装留待验收。
+
+
+## 2026-12-09 · GitHub 首页四模块展示
+
+- 基于主线 `6740b4b9`（包含 PR #352）。以合并提交保留 FANLI-w 的 [PR #343](https://github.com/luoyan96/personal-agent/pull/343) 原提交和演示，保留已发布的 Windows 1.0.26、Android 0.4.0 ARM64 预览及实际任务审阅截图入口。按 [12 月 7 日框架总纲](development/framework-charter.md) 区分已具备的群内助理和拟议的跨助理交接，个人文件委托入口按公开发布说明更新；许可和署名以 [NOTICE](../NOTICE.md) 与[素材说明](assets/README.md)为准。
+- 原素材 4 段 WebP、2 段 MP4 和 1 张 PNG 均完整解码；抽看浏览帧后未见明显凭证、可识别账号或学生材料。两段 MP4 的音轨全程静音。为记忆、个人助理补两张静态预览，四个模块均采用浏览器的减少动态效果设置。GitHub Markdown 渲染保留四组静态回退、动图与视频入口。抽帧及渲染文件存于 Git 外 `%TEMP%/deepchat-readme-showcase-dec9/`。
+- 官网、Windows 1.0.26 安装包和 Android 预览包响应 HTTP 200；Windows 官网安装包的 Content-Length 为 425,302,573，与 GitHub Release 附件大小一致。`pnpm run check:content` 核对 456 份 Markdown 与 19 个 Skill，`git diff --check` 通过。本批只涉及首页文档和素材，沿用 API 与 worker `d12ae647`、契约 0.65.0、迁移 053，无客户端构建、线上部署或真实模型验收。

@@ -6,6 +6,10 @@
 
 这是桌面候选。公开版仍为 Windows 1.0.26。已部署 API 与 worker 对应 `d12ae647`，契约 0.65.0、迁移 053。
 
+## 2026-12-09 · GitHub 首页四模块展示
+
+首页整合了 FANLI-w 的 [PR #343](https://github.com/luoyan96/personal-agent/pull/343)，按任务验收、团队交接、记忆和个人助理介绍产品。概念动效标明是流程示意，群助理向个人助理转交摘录仍在设计。Windows 下载入口对应已公开的 1.0.26，Android 为 0.4.0 ARM64 预览。[素材与署名](assets/README.md) · [核验记录](project-log.md#2026-12-09--github-首页四模块展示)
+
 ## 2026-12-09 · Windows 1.0.26 发布准备
 
 个人助理从原私聊接下明确的文件委托，完成后在同一对话附上可下载的交付版本和工作台会话入口。支持 Word、PPT、Excel、PDF、TeX 及已有 HTML，也可引用上次交付的文件继续处理。[PR #349](https://github.com/luoyan96/personal-agent/pull/349) 已合入主线 `d12ae647`。本版需要配套 API 和 worker，沿用契约 0.65.0 与迁移 053。正式安装包以 GitHub Releases 为准。
