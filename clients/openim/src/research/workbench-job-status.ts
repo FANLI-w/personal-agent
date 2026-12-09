@@ -6,7 +6,7 @@ export function workbenchJobLabel(job: WorkbenchJob): string {
       case "missing_input":
         return "等你补充这次要用的资料";
       case "unsupported_input":
-        return "网页超过自动修改的大小限制";
+        return job.format === "html" ? "当前网页无法自动修改" : "工作台无法读取这次要用的原件";
       case "missing_output":
         return "这次没有生成要求的文件";
       case "invalid_output":

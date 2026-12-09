@@ -395,6 +395,21 @@ test("real Footer file-only HTML sends the original bytes in one assistant reque
   assert.equal(Buffer.from(body.contentBase64, "base64").toString("utf8"), html);
 });
 
+test("real Footer sends a Word original and edit instructions in one assistant request", async () => {
+  const f = await fixture();
+  const file = new File([Uint8Array.of(0x50, 0x4b, 0x03, 0x04)], "会议纪要.docx");
+  const instruction = "请将会议时间改成周五，改好发我。";
+  f.stage([file]);
+  f.type(instruction);
+  assert.equal(await f.waitForSubmission(f.send), "acknowledged");
+  assert.deepEqual(f.calls.map(({ kind }) => kind), ["make", "sdk", "api"]);
+  const { route, body } = f.calls[2].request;
+  assert.equal(route, "agentFileMessage");
+  assert.equal(body.filename, file.name);
+  assert.equal(body.text, instruction);
+  assert.deepEqual(Buffer.from(body.contentBase64, "base64"), Buffer.from(await file.arrayBuffer()));
+});
+
 test("consultation rejects attachments and sends text only to the canonical Agent endpoint", async () => {
   const f = await fixture({ consultation: true });
   f.stage([document()]);

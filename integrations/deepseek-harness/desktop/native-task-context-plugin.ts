@@ -206,7 +206,7 @@ function apply(ctx){
     if(!file)return null;
     const {filename,primary}=file;
     const fileLabel=isSource?'源文件 · '+filename:filename;
-    const primaryLabel=primary==='preview'?'预览':'用默认应用打开';
+    const primaryLabel=primary==='preview'?'预览':primary==='reveal'?'在文件夹中显示':'用默认应用打开';
     const showContextMenu=event=>{
       if(busy||!menu.current)return;
       event.preventDefault();
@@ -225,7 +225,7 @@ function apply(ctx){
       try{
         const value=await fileBridge.perform(kind,sessionId,seq,action);
         if(action==='preview'&&typeof value?.html==='string')setPreview(value);
-        else if(value?.openFailed)setFailure('打开失败，请检查本机是否已为 .docx 设置默认应用。');
+        else if(value?.openFailed)setFailure('打开失败，请检查本机是否已为此文件类型设置默认应用。');
         else if(!value?.done)throw Error();
       }catch{
         setFailure(action==='preview'?'暂时无法预览，请核对文件权限或版本后重试。':
@@ -241,7 +241,7 @@ function apply(ctx){
           type:'button',disabled:busy,onClick:()=>perform(primary),onContextMenu:showContextMenu,title:primaryLabel+' '+filename,
           style:fileButtonStyle,children:fileLabel,
         },'file'),
-        composerNode('button',{
+        primary!=='reveal'&&composerNode('button',{
           type:'button',disabled:busy,onClick:()=>perform('reveal'),'aria-label':'在文件夹中显示 '+filename,
           style:fileButtonStyle,children:'在文件夹中显示',
         },'reveal'),
@@ -252,7 +252,7 @@ function apply(ctx){
             background:'Canvas',color:'CanvasText',boxShadow:'0 4px 14px rgb(0 0 0 / 14%)'},
           children:[
             composerNode('button',{type:'button',style:menuButtonStyle,onClick:()=>perform(primary),children:primaryLabel},'primary'),
-            composerNode('button',{type:'button',style:menuButtonStyle,onClick:()=>perform('reveal'),children:'在文件夹中显示'},'reveal'),
+            primary!=='reveal'&&composerNode('button',{type:'button',style:menuButtonStyle,onClick:()=>perform('reveal'),children:'在文件夹中显示'},'reveal'),
           ],
         },'menu'),
         failure&&composerNode('span',{role:'alert',children:failure},'error'),

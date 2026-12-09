@@ -12,6 +12,7 @@ type BlockReason = Extract<Failure, 'unsupported_input' | 'missing_output' | 'in
 
 function storedEdit(s: ChatService, taskId: string) {
   return s.db.prepare(`SELECT status, json_extract(document,'$.workspaceSetup.requestId') request_id,
+    json_extract(document,'$.workspaceSetup.automaticEdit.delegation') delegation,
     json_extract(document,'$.resultMessageId') result_id
     FROM personal_work_tasks WHERE id=? AND owner_id=? AND json_type(document,'$.workspaceSetup.automaticEdit')='object'`)
     .get(taskId, s.c.actor.id)
@@ -26,15 +27,26 @@ export function automaticEditJob(s: ChatService, taskId: string): WorkbenchJob |
   const row = storedEdit(s, taskId)
   if (!row) return
   const requestId = String(row.request_id)
-  const base = { requestId, format: 'html' as const, instructions: '按原委托修改网页。', acceptanceCriteria: '保存一份修订后的 HTML 文件。' }
+  const delegation = row.delegation ? JSON.parse(String(row.delegation)) as {format: WorkbenchJob['format']; outputFilename?: string} : undefined
+  const format = delegation?.format ?? 'html'
+  const base = { requestId, format, instructions: delegation ? '按原委托处理文件。' : '按原委托修改网页。',
+    acceptanceCriteria: delegation ? `保存一份可打开的 ${format.toUpperCase()} 文件，满足本次委托。` : '保存一份修订后的 HTML 文件。',
+    ...(delegation ? { delegation: true as const, ...(delegation.outputFilename ? { outputFilename: delegation.outputFilename } : {}) } : {}) }
   if (row.status === 'completed' || row.status === 'cancelled') return { ...base, status: row.status }
   try {
-    const { doc, edit, original } = automaticEditTask(s, taskId)
+    const { doc, edit, chat, library } = automaticEditTask(s, taskId)
     if (row.result_id) return { ...base, status: 'awaiting_review' }
     const run = phase(s, taskId, requestId)
     const failure = edit.failure ?? (run === 'failed' ? 'execution_failed' : run === 'stopped' ? 'execution_stopped' : undefined)
     if (failure) return { ...base, status: 'blocked', failure }
-    return { ...base, instructions: doc.goal, chatSource: original.metadata,
+    const chatPages = chat && format !== 'html' ? s.fileDocumentForMessage(chat.metadata.messageId, doc.sourceConversationId!)?.pages : undefined
+    const selection = edit.delegation?.chatPageNumbers
+    const selectedPages = selection?.length ? chatPages?.filter(page => selection.includes(page.pageNumber)) : chatPages
+    const excerpts = selectedPages?.length && selectedPages.length <= 3 && (!selection?.length || selectedPages.length === selection.length) &&
+      selectedPages.every(page => page.text.trim() && page.text.length <= 2000) ? selectedPages : undefined
+    return { ...base, instructions: doc.goal,
+      ...(chat ? { chatSource: chat.metadata } : {}), ...(excerpts?.length ? { chatSourceExcerpts: excerpts } : {}),
+      ...(library ? { sourceFiles: [{ id: library.id, version: library.version, sha256: library.sha256 }] } : {}),
       status: ['claimed', 'running', 'uncertain'].includes(String(run)) ? 'running' : 'pending_device' }
   } catch (error) {
     if (!(error instanceof ApiError)) throw error
@@ -42,12 +54,13 @@ export function automaticEditJob(s: ChatService, taskId: string): WorkbenchJob |
   }
 }
 
-export function automaticEditJobs(s: ChatService, limit: number) {
+export function automaticEditJobs(s: ChatService, limit: number, allowDelegations = false) {
   const jobs: { taskId: string; requestId: string }[] = []
   if (limit < 1) return jobs
   const rows = s.db.prepare(`SELECT id FROM personal_work_tasks WHERE owner_id=? AND status='active'
     AND json_type(document,'$.workspaceSetup.automaticEdit')='object' AND json_extract(document,'$.resultMessageId') IS NULL
-    AND json_extract(document,'$.workspaceSetup.automaticEdit.failure') IS NULL ORDER BY updated_at,id`).iterate(s.c.actor.id)
+    AND (?=1 OR json_type(document,'$.workspaceSetup.automaticEdit.delegation') IS NULL)
+    AND json_extract(document,'$.workspaceSetup.automaticEdit.failure') IS NULL ORDER BY updated_at,id`).iterate(s.c.actor.id, Number(allowDelegations))
   for (const row of rows) {
     const taskId = String(row.id), job = automaticEditJob(s, taskId)
     if (job?.status === 'pending_device' || job?.status === 'running') jobs.push({ taskId, requestId: job.requestId })
@@ -60,21 +73,26 @@ export function authorizeAutomaticEditExecution(s: ChatService, taskId: string, 
   const job = automaticEditJob(s, taskId)
   if (!job) return
   if (job.requestId !== requestId || !['running', 'pending_device'].includes(job.status)) fail('FORBIDDEN')
-  const { setup, original } = automaticEditTask(s, taskId)
-  if (!setup.sourceImported || setup.lease?.deviceId !== deviceId || original.metadata.byteLength > workbenchHtmlEditMaxBytes) fail('FORBIDDEN')
+  const { setup, chat, library, edit } = automaticEditTask(s, taskId)
+  if (setup.lease?.deviceId !== deviceId || (chat || library) && !setup.sourceImported || edit.delegation && !setup.workspaceReady ||
+      job.format === 'html' && (chat?.metadata.byteLength ?? library?.byteLength ?? 0) > workbenchHtmlEditMaxBytes) fail('FORBIDDEN')
 }
 
 export function recordAutomaticEditOutcome(s: ChatService, taskId: string, requestId: string, reason: BlockReason) {
-  const { row, doc, setup, edit, original } = automaticEditTask(s, taskId)
+  const { row, doc, setup, edit, chat, library } = automaticEditTask(s, taskId)
   if (doc.resultMessageId || edit.failure || setup.requestId !== requestId) fail('INVALID_STATE')
-  if (reason === 'unsupported_input' ? original.metadata.byteLength <= workbenchHtmlEditMaxBytes
-    : phase(s, taskId, requestId) !== 'finished') fail('INVALID_STATE')
+  const run = phase(s, taskId, requestId)
+  if (reason === 'unsupported_input' ? edit.delegation
+    ? !chat && !library || run !== undefined
+    : !chat || chat.metadata.byteLength <= workbenchHtmlEditMaxBytes
+    : run !== 'finished') fail('INVALID_STATE')
   edit.failure = reason
   s.db.prepare('UPDATE personal_work_tasks SET document=?,updated_at=? WHERE id=?')
     .run(JSON.stringify(doc), new Date(s.clock()).toISOString(), row.id!)
   edit.failureMessageId = recordAssistantWorkspaceResult(s, row, reason === 'unsupported_input'
-    ? '网页文件超过了自动修改的大小限制。可以打开任务继续处理。'
-    : '这次没能生成可交付的修订稿。可以打开任务查看原因。')
+    ? edit.delegation ? '当前工作台没能读取这份原件，处理尚未开始。请查看任务，或换成可读取的原件再发一次。'
+      : '网页文件超过了自动修改的大小限制。可以打开任务继续处理。'
+    : edit.delegation ? '这次没有生成可交付的文件。可以打开任务查看原因。' : '这次没能生成可交付的修订稿。可以打开任务查看原因。')
   s.db.prepare('UPDATE personal_work_tasks SET document=? WHERE id=?').run(JSON.stringify(doc), row.id!)
   return automaticEditJob(s, taskId)!
 }
@@ -84,8 +102,8 @@ export function notifyAutomaticEditFailure(s: ChatService, taskId: string, reque
   try {
     const { row, doc, setup, edit } = automaticEditTask(s, taskId)
     if (setup.requestId !== requestId || doc.resultMessageId || edit.failureMessageId) return
-    edit.failureMessageId = recordAssistantWorkspaceResult(s, row,
-      '这次修改中断了，还没有交付文件。可以打开任务查看原因。')
+    edit.failureMessageId = recordAssistantWorkspaceResult(s, row, edit.delegation
+      ? '这次处理没有完成，还没有交付文件。可以打开任务查看原因。' : '这次修改中断了，还没有交付文件。可以打开任务查看原因。')
     s.db.prepare('UPDATE personal_work_tasks SET document=?,updated_at=? WHERE id=?')
       .run(JSON.stringify(doc), new Date(s.clock()).toISOString(), row.id!)
   } catch (error) {
@@ -94,20 +112,26 @@ export function notifyAutomaticEditFailure(s: ChatService, taskId: string, reque
 }
 
 export function recordAutomaticEditResult(s: ChatService, taskId: string, requestId: string, locator: string, executionNote: string) {
-  const { row, doc, setup, original } = automaticEditTask(s, taskId)
-  if (doc.resultMessageId || setup.requestId !== requestId || !setup.sourceImported ||
+  const { row, doc, setup, edit, chat, library: libraryOriginal } = automaticEditTask(s, taskId)
+  if (doc.resultMessageId || setup.requestId !== requestId || (chat || libraryOriginal) && !setup.sourceImported ||
     phase(s, taskId, requestId) !== 'finished') fail('INVALID_STATE')
   const [, id, version, digest] = /^research-library:([A-Za-z0-9_-]+):v([1-9][0-9]*):([a-f0-9]{64})$/.exec(locator) ?? []
-  if (!id || original.metadata.sha256 === digest || original.metadata.byteLength > workbenchHtmlEditMaxBytes) fail('VALIDATION_ERROR')
+  const original = chat?.metadata ?? libraryOriginal
+  if (!id || original?.sha256 === digest) fail('VALIDATION_ERROR')
   const library = new ResearchLibraryService(s.db, s.c.actor, s.config.blobRoot)
-  if (library.pageSource(id, Number(version)).metadata.byteLength > workbenchHtmlEditMaxBytes) fail('VALIDATION_ERROR')
+  const format = edit.delegation?.format ?? 'html'
+  const metadata = library.pageSource(id, Number(version)).metadata
+  if (edit.delegation?.outputFilename && edit.delegation.outputFilename !== metadata.filename) fail('VALIDATION_ERROR')
+  if (format === 'html' && (!original || Math.max(original.byteLength, metadata.byteLength) > workbenchHtmlEditMaxBytes)) fail('VALIDATION_ERROR')
   const result = library.content(id, Number(version))
+  if (format !== 'html') return recordAssistantWorkspaceResult(s, row, `「${result.file.filename.slice(0, 125)}」已交回，可以下载查看。`)
   const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   let summary: string
   try {
     const html = decode.decode(result.bytes)
     if (html.includes('\0') || !/<[a-z][a-z0-9-]*(?:\s|\/?>)/i.test(html)) fail('VALIDATION_ERROR')
-    summary = summarizeHtmlDelivery(decode.decode(readAssistantChatOriginal(original)), html, executionNote)
+    const originalBytes = chat ? readAssistantChatOriginal(chat) : library.content(libraryOriginal!.id, libraryOriginal!.version).bytes
+    summary = summarizeHtmlDelivery(decode.decode(originalBytes), html, executionNote)
   } catch (error) {
     if (error instanceof ApiError) throw error
     fail('VALIDATION_ERROR')

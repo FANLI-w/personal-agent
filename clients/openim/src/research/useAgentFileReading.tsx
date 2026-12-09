@@ -33,11 +33,11 @@ type Reading = {
   agentFileText?: string;
 };
 const fileFailures: Record<string, string> = {
-  FILE_UNSUPPORTED: "请使用配套服务支持的 PDF、TXT、Markdown、CSV 或 HTML 附件。",
+  FILE_UNSUPPORTED: "请使用配套服务支持的 PDF、Word（.docx）、TXT、Markdown、CSV 或 HTML 附件。",
   FILE_TOO_LARGE: "文件超过 10 MiB，请拆分或减小文件后重新发送。",
   FILE_INVALID_ENCODING: "文字文件不是有效的 UTF-8 编码，请另存为 UTF-8 后重新发送。",
   FILE_ENCRYPTED: "PDF 已加密，请使用你有权阅读的未加密版本。",
-  FILE_NO_TEXT: "文件没有可提取文字。HTML 只能读取静态正文，扫描 PDF 需要先提取文字。",
+  FILE_NO_TEXT: "文件没有可提取文字。Word 和 HTML 可读取正文，扫描 PDF 需要先提取文字。",
   FILE_PARSE_FAILED: "无法解析此文件，请检查文件是否损坏，或改为文字文件。",
   FILE_PARSE_TIMEOUT: "文件解析超时，请稍后重试阅读，或拆分成较小文件。",
   FILE_EXTRACTION_LIMIT: "文件页数或文字量超过读取限制，请拆分后重新发送。",

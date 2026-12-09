@@ -57,7 +57,7 @@ function authorizeTask(s:ChatService,kind:string,id:string,write=false) {
   }else{
     const task=personalWork(s,id)
     if(task.summaryOnly||write&&!task.allowedActions.some(a=>a==='run'||a==='submit')&&task.workbenchJob?.status!=='running'&&
-      !(task.workbenchJob?.format==='html'&&task.workbenchJob.status==='pending_device'))fail('FORBIDDEN')
+      !(task.workbenchJob?.status==='pending_device'&&(task.workbenchJob.format==='html'||task.workbenchJob.delegation)))fail('FORBIDDEN')
   }
   if(team){teamAuthority(s,team);if(write&&team.owner_id!==s.c.actor.id)fail('FORBIDDEN')}
   return team

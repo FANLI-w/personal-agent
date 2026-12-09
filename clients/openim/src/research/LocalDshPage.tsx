@@ -61,7 +61,7 @@ async function readTaskBrief(target: TaskTarget, signal?: AbortSignal): Promise<
       title: task.title,
       goal: task.goal || "",
       canWork: task.allowedActions.some((action) => action === "run" || action === "submit"),
-      automaticEdit: task.workbenchJob?.format === "html",
+      automaticEdit: task.workbenchJob?.delegation === true || task.workbenchJob?.format === "html",
       canSubmit: task.allowedActions.includes("submit"),
       filesSupported: task.fileDeliverySupported,
       version: task.version,

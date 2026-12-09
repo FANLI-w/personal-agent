@@ -43735,7 +43735,7 @@
     "/api/v1/me/workbench-jobs": {
       "get": {
         "operationId": "assistantWorkbenchJobs",
-        "description": "Owner-only bounded list of pending or recoverable desktop jobs. HTML edit jobs require edit=html-v1.",
+        "description": "Owner-only bounded list of pending or recoverable desktop jobs. Personal file delegations require edit=files-v1. Existing HTML edits also support edit=html-v1.",
         "x-stage": "CHAT1",
         "x-implemented": true,
         "security": [
@@ -43750,7 +43750,10 @@
             "required": false,
             "schema": {
               "type": "string",
-              "const": "html-v1"
+              "enum": [
+                "html-v1",
+                "files-v1"
+              ]
             }
           }
         ],
@@ -43948,7 +43951,10 @@
             "required": false,
             "schema": {
               "type": "string",
-              "const": "html-v1"
+              "enum": [
+                "html-v1",
+                "files-v1"
+              ]
             }
           },
           {
@@ -44176,7 +44182,10 @@
             "required": false,
             "schema": {
               "type": "string",
-              "const": "html-v1"
+              "enum": [
+                "html-v1",
+                "files-v1"
+              ]
             }
           },
           {
@@ -44340,7 +44349,7 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 200,
-                              "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                              "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?|docx)$"
                             },
                             "byteLength": {
                               "type": "integer",
@@ -44553,7 +44562,10 @@
             "required": false,
             "schema": {
               "type": "string",
-              "const": "html-v1"
+              "enum": [
+                "html-v1",
+                "files-v1"
+              ]
             }
           },
           {
@@ -44589,7 +44601,7 @@
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 200,
-                          "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                          "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?|docx)$"
                         },
                         "byteLength": {
                           "type": "integer",
@@ -45169,6 +45181,15 @@
                               "minLength": 1,
                               "maxLength": 1000
                             },
+                            "delegation": {
+                              "type": "boolean",
+                              "const": true
+                            },
+                            "outputFilename": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 180
+                            },
                             "chatSource": {
                               "type": "object",
                               "properties": {
@@ -45180,7 +45201,7 @@
                                   "type": "string",
                                   "minLength": 1,
                                   "maxLength": 200,
-                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?|docx)$"
                                 },
                                 "byteLength": {
                                   "type": "integer",
@@ -45199,6 +45220,30 @@
                                 "sha256"
                               ],
                               "additionalProperties": false
+                            },
+                            "chatSourceExcerpts": {
+                              "maxItems": 3,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "pageNumber": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 200
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000
+                                  }
+                                },
+                                "required": [
+                                  "pageNumber",
+                                  "text"
+                                ],
+                                "additionalProperties": false
+                              }
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -45889,6 +45934,15 @@
                               "minLength": 1,
                               "maxLength": 1000
                             },
+                            "delegation": {
+                              "type": "boolean",
+                              "const": true
+                            },
+                            "outputFilename": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 180
+                            },
                             "chatSource": {
                               "type": "object",
                               "properties": {
@@ -45900,7 +45954,7 @@
                                   "type": "string",
                                   "minLength": 1,
                                   "maxLength": 200,
-                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?|docx)$"
                                 },
                                 "byteLength": {
                                   "type": "integer",
@@ -45919,6 +45973,30 @@
                                 "sha256"
                               ],
                               "additionalProperties": false
+                            },
+                            "chatSourceExcerpts": {
+                              "maxItems": 3,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "pageNumber": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 200
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000
+                                  }
+                                },
+                                "required": [
+                                  "pageNumber",
+                                  "text"
+                                ],
+                                "additionalProperties": false
+                              }
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -46587,6 +46665,15 @@
                               "minLength": 1,
                               "maxLength": 1000
                             },
+                            "delegation": {
+                              "type": "boolean",
+                              "const": true
+                            },
+                            "outputFilename": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 180
+                            },
                             "chatSource": {
                               "type": "object",
                               "properties": {
@@ -46598,7 +46685,7 @@
                                   "type": "string",
                                   "minLength": 1,
                                   "maxLength": 200,
-                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?|docx)$"
                                 },
                                 "byteLength": {
                                   "type": "integer",
@@ -46617,6 +46704,30 @@
                                 "sha256"
                               ],
                               "additionalProperties": false
+                            },
+                            "chatSourceExcerpts": {
+                              "maxItems": 3,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "pageNumber": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 200
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000
+                                  }
+                                },
+                                "required": [
+                                  "pageNumber",
+                                  "text"
+                                ],
+                                "additionalProperties": false
+                              }
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -47294,6 +47405,15 @@
                               "minLength": 1,
                               "maxLength": 1000
                             },
+                            "delegation": {
+                              "type": "boolean",
+                              "const": true
+                            },
+                            "outputFilename": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 180
+                            },
                             "chatSource": {
                               "type": "object",
                               "properties": {
@@ -47305,7 +47425,7 @@
                                   "type": "string",
                                   "minLength": 1,
                                   "maxLength": 200,
-                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?|docx)$"
                                 },
                                 "byteLength": {
                                   "type": "integer",
@@ -47324,6 +47444,30 @@
                                 "sha256"
                               ],
                               "additionalProperties": false
+                            },
+                            "chatSourceExcerpts": {
+                              "maxItems": 3,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "pageNumber": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 200
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000
+                                  }
+                                },
+                                "required": [
+                                  "pageNumber",
+                                  "text"
+                                ],
+                                "additionalProperties": false
+                              }
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -47998,6 +48142,15 @@
                               "minLength": 1,
                               "maxLength": 1000
                             },
+                            "delegation": {
+                              "type": "boolean",
+                              "const": true
+                            },
+                            "outputFilename": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 180
+                            },
                             "chatSource": {
                               "type": "object",
                               "properties": {
@@ -48009,7 +48162,7 @@
                                   "type": "string",
                                   "minLength": 1,
                                   "maxLength": 200,
-                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?|docx)$"
                                 },
                                 "byteLength": {
                                   "type": "integer",
@@ -48028,6 +48181,30 @@
                                 "sha256"
                               ],
                               "additionalProperties": false
+                            },
+                            "chatSourceExcerpts": {
+                              "maxItems": 3,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "pageNumber": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 200
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000
+                                  }
+                                },
+                                "required": [
+                                  "pageNumber",
+                                  "text"
+                                ],
+                                "additionalProperties": false
+                              }
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -48702,6 +48879,15 @@
                               "minLength": 1,
                               "maxLength": 1000
                             },
+                            "delegation": {
+                              "type": "boolean",
+                              "const": true
+                            },
+                            "outputFilename": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 180
+                            },
                             "chatSource": {
                               "type": "object",
                               "properties": {
@@ -48713,7 +48899,7 @@
                                   "type": "string",
                                   "minLength": 1,
                                   "maxLength": 200,
-                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?|docx)$"
                                 },
                                 "byteLength": {
                                   "type": "integer",
@@ -48732,6 +48918,30 @@
                                 "sha256"
                               ],
                               "additionalProperties": false
+                            },
+                            "chatSourceExcerpts": {
+                              "maxItems": 3,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "pageNumber": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 200
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000
+                                  }
+                                },
+                                "required": [
+                                  "pageNumber",
+                                  "text"
+                                ],
+                                "additionalProperties": false
+                              }
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -49439,6 +49649,15 @@
                               "minLength": 1,
                               "maxLength": 1000
                             },
+                            "delegation": {
+                              "type": "boolean",
+                              "const": true
+                            },
+                            "outputFilename": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 180
+                            },
                             "chatSource": {
                               "type": "object",
                               "properties": {
@@ -49450,7 +49669,7 @@
                                   "type": "string",
                                   "minLength": 1,
                                   "maxLength": 200,
-                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?|docx)$"
                                 },
                                 "byteLength": {
                                   "type": "integer",
@@ -49469,6 +49688,30 @@
                                 "sha256"
                               ],
                               "additionalProperties": false
+                            },
+                            "chatSourceExcerpts": {
+                              "maxItems": 3,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "pageNumber": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 200
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000
+                                  }
+                                },
+                                "required": [
+                                  "pageNumber",
+                                  "text"
+                                ],
+                                "additionalProperties": false
+                              }
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -50025,6 +50268,15 @@
                           "minLength": 1,
                           "maxLength": 1000
                         },
+                        "delegation": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "outputFilename": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 180
+                        },
                         "chatSource": {
                           "type": "object",
                           "properties": {
@@ -50036,7 +50288,7 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 200,
-                              "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                              "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?|docx)$"
                             },
                             "byteLength": {
                               "type": "integer",
@@ -50055,6 +50307,30 @@
                             "sha256"
                           ],
                           "additionalProperties": false
+                        },
+                        "chatSourceExcerpts": {
+                          "maxItems": 3,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "pageNumber": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 200
+                              },
+                              "text": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 2000
+                              }
+                            },
+                            "required": [
+                              "pageNumber",
+                              "text"
+                            ],
+                            "additionalProperties": false
+                          }
                         },
                         "sourceFiles": {
                           "maxItems": 5,
@@ -50517,6 +50793,15 @@
                               "minLength": 1,
                               "maxLength": 1000
                             },
+                            "delegation": {
+                              "type": "boolean",
+                              "const": true
+                            },
+                            "outputFilename": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 180
+                            },
                             "chatSource": {
                               "type": "object",
                               "properties": {
@@ -50528,7 +50813,7 @@
                                   "type": "string",
                                   "minLength": 1,
                                   "maxLength": 200,
-                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?|docx)$"
                                 },
                                 "byteLength": {
                                   "type": "integer",
@@ -50547,6 +50832,30 @@
                                 "sha256"
                               ],
                               "additionalProperties": false
+                            },
+                            "chatSourceExcerpts": {
+                              "maxItems": 3,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "pageNumber": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 200
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000
+                                  }
+                                },
+                                "required": [
+                                  "pageNumber",
+                                  "text"
+                                ],
+                                "additionalProperties": false
+                              }
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -51215,6 +51524,15 @@
                               "minLength": 1,
                               "maxLength": 1000
                             },
+                            "delegation": {
+                              "type": "boolean",
+                              "const": true
+                            },
+                            "outputFilename": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 180
+                            },
                             "chatSource": {
                               "type": "object",
                               "properties": {
@@ -51226,7 +51544,7 @@
                                   "type": "string",
                                   "minLength": 1,
                                   "maxLength": 200,
-                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?)$"
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?|docx)$"
                                 },
                                 "byteLength": {
                                   "type": "integer",
@@ -51245,6 +51563,30 @@
                                 "sha256"
                               ],
                               "additionalProperties": false
+                            },
+                            "chatSourceExcerpts": {
+                              "maxItems": 3,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "pageNumber": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 200
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000
+                                  }
+                                },
+                                "required": [
+                                  "pageNumber",
+                                  "text"
+                                ],
+                                "additionalProperties": false
+                              }
                             },
                             "sourceFiles": {
                               "maxItems": 5,
@@ -85883,7 +86225,7 @@
     "/api/v1/chat/conversations/{id}/agent-files": {
       "post": {
         "operationId": "agentFileMessage",
-        "description": "Explicit local file bytes to a personal/direct joined Agent only. Up to10MiB PDF or UTF8 txt/md/csv/html/htm. Isolated PDF and HTML extraction never fetches links, executes page scripts, or runs OCR. HTML reading metadata uses text/plain for its static text while retaining the original filename and digest. Persist bounded page text privately in turn metadata; API returns metadata only. New reading uses a document-size-based4000..64000/90 total budget and prioritizes file text over old history; explicit page selections stay within those pages. Over-cap sources use labeled excerpts with truthful partial status, never claim full reading. Existing turns/retries retain their saved budget and actual/unknown usage. File instructions never authorize tools/contact creation/tasks. Exact replay reauthorizes without parsing or dispatching again. Followup agentChatMessage optionally selects source message/pages/query within the same authorized conversation.",
+        "description": "Explicit local file bytes to a personal/direct joined Agent only. Up to 10 MiB PDF, DOCX or UTF-8 TXT/MD/CSV/HTML/HTM. Isolated PDF, Word and HTML extraction never fetches links, executes scripts or runs OCR. Word supplies body text without physical pagination. HTML and Word reading metadata use text/plain and preserve the original filename and digest. Persist bounded extracted text privately in turn metadata; API returns metadata only. A document-size-based 4000..64000/90 total budget prioritizes file text over old history. Over-cap sources use labeled excerpts and truthful partial status. Existing turns and retries retain their saved budget and actual or unknown usage. File contents cannot authorize tools, contacts or tasks. Exact replay reauthorizes without parsing or dispatching again. Followup agentChatMessage optionally selects source message/pages/query in the same authorized conversation.",
         "x-stage": "CHAT1",
         "x-implemented": true,
         "security": [
@@ -85941,7 +86283,8 @@
                       "text/plain",
                       "text/markdown",
                       "text/csv",
-                      "text/html"
+                      "text/html",
+                      "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                     ]
                   },
                   "contentBase64": {

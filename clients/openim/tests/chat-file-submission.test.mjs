@@ -115,6 +115,21 @@ test("HTML and HTM send the original bytes and message through the agent file ro
   }
 });
 
+test("Word DOCX bytes and their edit instruction use the canonical attachment request", async () => {
+  const f = fixture();
+  const bytes = Uint8Array.of(0x50, 0x4b, 0x03, 0x04, 0xff, 0x00);
+  const file = new File([bytes], "会议纪要.DOCX");
+  Object.assign(f.item.files[0], { file, name: file.name, size: file.size });
+  f.item.text = "把标题改成周五讨论，改好发我。";
+  const request = await sendSubmissionFile(f.item, f.io);
+  assert.equal(request.route, "agentFileMessage");
+  assert.equal(request.body.filename, file.name);
+  assert.equal(request.body.mediaType, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+  assert.equal(request.body.text, f.item.text);
+  assert.deepEqual(Buffer.from(request.body.contentBase64, "base64"), Buffer.from(bytes));
+  assert.deepEqual(f.events, ["make", "upload"]);
+});
+
 test("retrying an already-sent HTML uses the same SDK receipt or points to the original message", async () => {
   const f = fixture();
   const file = new File(["<h1>团队聊天</h1>"], "team-chat-v3.html");
@@ -167,7 +182,7 @@ test("switching away after upload preserves the SDK receipt and prevents file/mo
 
 test("unsupported, oversized and missing document targets never generate a companion model request", async () => {
   for (const file of [
-    new File(["test"], "test.docx"),
+    new File(["test"], "test.doc"),
     new File([new Uint8Array(10 * 1024 * 1024 + 1)], "large.txt"),
   ]) {
     const f = fixture();

@@ -196,7 +196,7 @@ export function workspaceHandle(s:ChatService,name:string,req:ChatRequest):unkno
  const id=req.params.id!,body=req.body as Record<string,unknown>
  if(name==='assistantWorkbenchJobs'){
   const jobs=assistantWorkbenchJobs(s)
-  return {data:req.query.edit==='html-v1'?[...automaticEditJobs(s,20),...jobs].slice(0,50):jobs}
+  return {data:req.query.edit?[...automaticEditJobs(s,20,req.query.edit==='files-v1'),...jobs].slice(0,50):jobs}
  }
  if(name==='assistantWorkbenchSetups'){
   const {deviceId,originals}=req.query as RequestFor<'assistantWorkbenchSetups'>['query']

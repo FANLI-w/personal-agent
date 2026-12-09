@@ -203,3 +203,108 @@ export function workbenchRequestedMaterials(text: string): { selectedFiles?: 'on
 }
 
 export const assistantWorkbenchProjectSystem = 'When currentRequest explicitly asks you to produce a native file, use kind:"project" and project.workbench:{format:"pptx"|"docx"|"xlsx"|"pdf"|"tex",instructions:string,acceptanceCriteria:string}, with commitments:[] if there are no separate text assignments. Use the confirmed output format in workbenchRequest. Never use an ordinary text work task as a substitute. If materials are missing, say so or specify which attachments or approved workspace selections are needed. Do not invent inputs, transfer, execution or a file. Only currentRequest authorizes this operation.'
+
+type DelegationFormat = WorkbenchArtifactFormat | 'html'
+const fileType = /(?<![\w.])(?:word|docx|pptx?|powerpoint|xlsx|excel|pdf|latex|tex|html?)(?!\w)|网页|幻灯片|演示文稿|工作簿/iu
+const outputAction = /保存|另存|下载|转(?:成|为)|导出|合成|排成|放进|写进|整理(?:到|进)|发(?:我|给我)|(?:给我|交(?:回|给我))\s*(?:一个|一份|一版)?|\b(?:save|download|write|send|turn|export|convert|generate|produce|create|make|deliver)\b/iu
+const sourceReference = /(?:这|那|该|刚(?:才)?(?:发|给|上传)?的|上(?:面|一轮)的?)\s*(?:[这那]?[份个篇张]|两份|两个|几份)?\s*(?:原件|附件|文件|文档|稿子|文章|稿件|网页|表格|论文|材料|资料)|\b(?:this|that|the attached|these)\s+(?:document|draft|file|files|attachment|paper)\b/iu
+const priorReference = /上一版|(?:你)?刚才[^，。！？!\n]{0,18}(?:一版|那版|版本|结果|文件)|(?:接着|继续|再|仍用)(?:在)?\s*(?:刚才|上一(?:次|轮)|之前|上次|上面|原来)|(?:上一(?:次|轮)|刚才|上次|前面|之前|上面|以上)(?:那|这|的|发的|写的|生成的|你写的|你刚写的){0,3}\s*(?:一版|份|个|一份|的)?\s*(?:内容|文本|文字|回答|回复|成果|结果|方案|稿件|正文|提纲|总结|报告|文档|文件|版本)|(?:把|将)\s*(?:上面|以上|刚才(?:那份|的)?|前面的|它)(?=\s|存|导|转|排|整理|改|做|写|制作)|\b(?:previous|last|your)\s+(?:answer|reply|version|output|draft|result)\b/iu
+const jointWork = /(?:邀请|指派|分派|交给|分别让|安排).{0,24}(?:同事|学生|老师|组员|成员|团队|课题组)|让[^，。！？!\n]{1,24}(?:一起|共同|分别)(?:修改|编辑|审阅|写|整理|准备|完成)|(?:建|拉|创建|发到|发给|同步到|发布到|共享到).{0,12}(?:群聊|工作群|课题组群|团队群|给组里|同事|学生|老师|组员|成员)|\b(?:assign|share|send|publish)\b.{0,24}\b(?:to|with)\b.{0,15}\b(?:team|group|colleagues|students)\b/iu
+const onlyAdvice = /^(?:(?:请|先|麻烦(?:你)?|帮我|想请你)\s*)*(?:解释|讨论|说说|讲讲|告诉我|研究|看看|看一下|分析一下|检查一下|建议).{0,22}(?:如何|怎么|是否|能否|能不能)|(?:暂时|先)?\s*(?:只|仅)\s*(?:看看|讨论|给我?(?:建议|意见|思路|提纲))|(?:什么|哪个|哪种|哪一(?:种|版)|是否)\s*(?:格式|合适|比较好)|(?:建议|推荐).{0,24}(?:格式|怎么写|怎么改)/iu
+const keepOriginalFormat = /(?:原地|直接在原件上|不要另存|覆盖原件|(?:完整|原样|一模一样)保留.{0,16}(?:原有|原来的|原始|原)?(?:格式|版式|布局|公式|宏|动画)|(?:保留|沿用)(?:原有|原来的?|原始|此前的?)?(?:版式|排版|公式|宏|动画)|(?:版式|排版|公式|宏|动画)(?:照旧|不变|保留|别动)|(?:原有|原始|原来的|所有).{0,10}(?:公式|宏|动画).{0,10}(?:不变|保留)|\b(?:overwrite|in place|preserve (?:all|the original) (?:formatting|macros|animations|formulas))\b)/iu
+const overwriteOriginal = /原地|在原件上改|不要另存|覆盖原件|\b(?:overwrite|in place)\b/iu
+const editSourceTypes = /\.([\p{L}\d]{1,12})(?=$|[\s，,。；;！!？?」》”’"'])/gu
+const unsupportedEditFile = /\.(?:doc|xls|ppt|odt|ods|odp|zip|png|svg|jpe?g|pages|numbers|key|mp4|exe)(?![\w.])/iu
+const nameDirective = /(?:文件名(?:称)?(?:用|是|为|叫|[:：])?|命名(?:为|成|叫)?|另存(?:为|成)|保存(?:为|成)|叫做|\b(?:name it|named|save as|filename)\b)\s*/iu
+const declinedFile = /(?:^|[，,。；;\n])\s*(?:先|暂时|请)?\s*(?:不需要|不用|不要|不必|无需|别|暂不)\s*(?:做成|交(?:回)?|发|生成|制作|导出|保存)(?:一[个份版])?\s*(?:文件|附件|成品|文档)|\b(?:no (?:file|attachment)|don't (?:send|create|make) (?:a|the) file)\b/iu
+const rewrite = /润(?:色|一下)|顺(?:一下|一顺).{0,18}(?:语气|措辞|文风|文字)|把(?:改|修订|编辑)(?:好|过|后的?)的?(?:一?版|文件|文稿).{0,12}(?:发|交|传)|改(?:短|长|顺|一下|成|为)|重(?:排|写)|精简|四舍五入|优化.{0,12}(?:措辞|段落|结构|用词)|补(?:一|两|上|充)|删(?:去|掉|除)|\b(?:revise|polish|rewrite|shorten|reformat|remove|correct)\b|\bmake\b.{0,40}\bshorter\b/iu
+const editingInput = /(?:附件|原件|文档|文件|稿件|会议纪要|幻灯片|表格|[一二三四五六七八九十\d]页|网页|页面|改完(?:发|传|交)|(?:还|需)得改)/iu
+const conversationalQuestion = /(?:怎么|如何|有没有|是否|哪种|能不能|可以不可以).{0,14}(?:比较好|更好|适合|推荐|实现|操作)|(?:你觉得|你怎么看|我就问问|我先问一下)|\b(?:how|would .* work|what if|do you support|just asking)\b/iu
+const discussionOnly = /^(?:(?:请|先|帮我|麻烦(?:你)?|请你)\s*)*(?:读(?:一下|读)?|阅读|看看|看一下|解释|说说|告诉我|讨论|核对|概括|比较|总结).{0,30}(?:附件|文档|文件|这段话|要点|含义|做法)/iu
+
+export function usesFileCollaborationPath(text: string) {
+  return jointWork.test(unquotedOwnerText(text, true))
+}
+
+export function permitsFileDelegationProposal(text: string, evidence: string, hasSelectedOriginal = false) {
+  const owner = unquotedOwnerText(text, true).trim()
+  const current = text.replace(/^\s*>[^\n]*$/gmu, '').trim()
+  if (!owner || (evidence.trim() !== owner && evidence.trim() !== current) || withdrawn.test(owner) || editWithdrawn.test(owner) ||
+      declinedFile.test(owner) || jointWork.test(owner) || onlyAdvice.test(owner) || conversationalQuestion.test(owner)) return false
+  if (discussionOnly.test(owner) && !outputAction.test(owner) && !creation.test(owner)) return false
+  if (assistantWorkspaceRequest(text) || assistantWorkspaceDiscussion(text)) return false
+  if (nonRequest.test(owner) && !politeRequest.test(owner)) return false
+  // The model may recognize intent beyond the deterministic fast path. It
+  // cannot turn a discussion, a bare filename or a quotation into authority.
+  const fileEvidence = hasSelectedOriginal || fileType.test(owner) || fileNoun.test(owner) || priorReference.test(owner) ||
+    /下载|另存|出一版|交回|成品|\b(?:download|export|saved copy|edited copy|deliverable|printable)\b/iu.test(owner)
+  return fileEvidence && !/^\s*(?:[^\s，。？！!?]+\.[a-z]{1,8}|好(?:的)?|可以|行|是|嗯|继续|同意)[。！!]*$/iu.test(owner) &&
+    !/[？?]\s*$/u.test(owner) && /(?:请|麻烦|帮我|给我|发我|把|将|希望|需要|想要|想拿|交回|成品|做|改|写|整理|制作|处理|送|导出|下载)|\b(?:please|help|need|want|send|could|must|should|would be|provide|prepare|return|finish|complete|run sheet|work on|put together|deliver|produce|draft|build|generate|edit|revise)\b/iu.test(owner)
+}
+
+export function delegationFormatName(text: string): DelegationFormat | undefined {
+  const unquoted = text.trim().replace(/^[\s“「《"'`]+|[\s”」》"'`。！!]+$/gu, '')
+  const name = unquoted.replace(/^\./u, '')
+  if (/^(?:html?|网页|网页文件)$/iu.test(name)) return 'html'
+  return (Object.entries(outputNames) as Array<[WorkbenchArtifactFormat, RegExp]>)
+    .find(([, pattern]) => new RegExp(`^(?:${pattern.source})(?:文件|文档|格式)?$`, 'iu').test(name))?.[0]
+}
+
+export function delegationOutputFilename(text: string, format: DelegationFormat) {
+  const extension = format === 'html' ? 'html?' : format
+  const aName = new RegExp(`^(?:[“「《"\x60]([^“”「」《》"\x60<>:/\\\\|?*\x00-\x1f]{1,174}\\.${extension})[”」》"\x60]|([^\\s，。！？；、<>:"/\\\\|?*]{1,174}\\.${extension}))(?![\\w.])`, 'iu')
+  const at = nameDirective.exec(text)
+  const tail = at ? text.slice(at.index + at[0].length).trimStart() : ''
+  const value = tail ? aName.exec(tail) : undefined
+  const filename = value?.[1] ?? value?.[2]
+  if (!filename) return /(?:文件名|命名|叫做|\bname(?: it|d)|filename\b)/iu.test(at?.[0] ?? '') && /\.[a-z\d]{1,12}/iu.test(tail) ? null : undefined
+  if (/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])\.|^[. ]|[. ]$/iu.test(filename)) return null
+  return filename
+}
+
+/** Detect what the current owner is asking for; references only resolve its inputs. */
+export function personalFileDelegationRequest(text: string) {
+  const owner = unquotedOwnerText(text, true)
+  if (!owner || withdrawn.test(owner) || editWithdrawn.test(owner) || declinedFile.test(owner) || jointWork.test(owner) || onlyAdvice.test(owner) || conversationalQuestion.test(owner) ||
+    nonRequest.test(owner) && !politeRequest.test(owner) && !/^(?:(?:能否|能不能|可以)\s*(?:把|将)|(?:can|could)\s+you\s+(?:save|write|generate|create|edit|revise|export|turn|convert|send)\b)/iu.test(owner)) return undefined
+  const prior = priorReference.test(owner)
+  const edit = assistantPrivateHtmlEditRequest(text) ?? (rewrite.test(owner) && (prior || sourceReference.test(owner) || editingInput.test(owner) || fileType.test(owner))
+    ? { target: (htmlSourceReference.test(owner) ? 'html' : 'file') as 'html' | 'file', named: false, sourceText: owner.split(nameDirective,1)[0]!,
+      implicitSource: !sourceReference.test(owner) } : undefined)
+  const material = workbenchRequestedMaterials(text)
+  let format: DelegationFormat | null | undefined = workbenchArtifactRequest(text)?.format
+  const name = nameDirective.exec(owner)
+  const beforeName = name ? owner.slice(0, name.index) : owner
+  const outputPart = /(?:转(?:成|为)|导出(?:为|成)?|convert\s+.+?\s+(?:to|as)\s+)/iu.exec(beforeName) ?? outputAction.exec(beforeName)
+  const namedFormats = name ? [...owner.slice(name.index).matchAll(editSourceTypes)].map(match => delegationFormatName(match[1]!)) : []
+  // An output filename can disambiguate "做成文件". A named original appears
+  // before the output command and does not select a different output format.
+  if (!format && namedFormats.length === 1 && namedFormats[0] && (outputPart || edit || creation.test(beforeName))) format = namedFormats[0]
+  if (!format && outputPart) {
+    const tail = beforeName.slice(outputPart.index + outputPart[0].length)
+    const hit = fileType.exec(tail)
+    const outputs = new Set([...tail.matchAll(new RegExp(fileType.source, 'giu'))].map(match => delegationFormatName(match[0]!)))
+    if (hit && outputs.size === 1 && !unsupported.test(tail) && !nonFileResult.test(tail.slice(hit.index + hit[0].length))) format = delegationFormatName(hit[0]!)
+    else if (outputs.size > 1) format = null
+    else if (fileNoun.test(tail) && !/文件(?:怎么|如何)|(?:发给我|给我)的话/u.test(owner)) format = null
+  }
+  if (format === undefined && edit && !prior) {
+    const editFormat = fileType.exec(beforeName)
+    if (editFormat) format = delegationFormatName(editFormat[0]!)
+  }
+  const fileReference = sourceReference.test(owner) || /(?:发|上传|附)(?:来|上)?的|(?:按|用|根据|以|参考)(?:聊天里的|我发的)?附件/u.test(owner)
+  const conversion = !!outputPart && /转(?:成|为)|convert/iu.test(outputPart[0]) && fileType.test(beforeName.slice(0, outputPart.index))
+  const needsInput = !!edit || fileReference || prior || conversion || material.groupTemplate || !!material.selectedFiles
+  if (!format && format !== null && !edit) return undefined
+  const editSource = edit?.sourceText ?? ''
+  const matchingName = /\.([\p{L}\d]{1,12})(?:[”」》"']|\s|[的里中]|$)/u.exec(editSource)
+  const priorText = prior && /(?:内容|回答|回复|正文|文字|文本|提纲|总结|\banswer\b|\breply\b)/iu.test(owner)
+  const shortOutput = /^(?:(?:请|帮我|然后|再|那就)\s*)*(?:做成|弄成|转成|另存(?:为)?|就用|用|发我|给我|做)\s*/u
+  const followonFormat = !!format && owner.length <= 32 && shortOutput.test(owner) &&
+    !!delegationFormatName(owner.replace(shortOutput, '').replace(/(?:吧|就好)[。！!]*$/u, ''))
+  const competingFormats = format === null && new Set([...beforeName.matchAll(new RegExp(fileType.source, 'giu'))].map(match => delegationFormatName(match[0]!))).size > 1
+  return { format, edit, prior, priorText, followonFormat, competingFormats, needsInput, material, unsupportedInput: !!edit && unsupportedEditFile.test(editSource),
+    unsupportedOutput: format === null && (unsupported.test(owner) || /(?:输出|导出|做成|生成).{0,15}(?:视频|音频|图片|压缩包|可执行文件)/u.test(owner)),
+    preserveOriginal: !!edit && keepOriginalFormat.test(owner), overwriteOriginal: !!edit && overwriteOriginal.test(owner),
+    namedSource: matchingName ? editSource : undefined }
+}

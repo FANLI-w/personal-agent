@@ -35,6 +35,9 @@ importers:
       '@rgrove/parse-xml':
         specifier: 5.0.0
         version: 5.0.0
+      adm-zip:
+        specifier: 0.5.16
+        version: 0.5.16
       fastify:
         specifier: 5.12.5
         version: 5.12.5
@@ -489,6 +492,10 @@ packages:
 
   abstract-logging@2.0.1:
     resolution: {integrity: sha512-2BjRTZxTPvheOvGbBslFSYOUkr+SjPtOnrLP33f+VIWLzezQpZcqVg7ja3L4dBXmzzgwT+a029jRx5PCi3JuiA==}
+
+  adm-zip@0.5.16:
+    resolution: {integrity: sha512-TGw5yVi4saajsSEgz25grObGHEUaDrniwvA2qwSC060KfqGPdglhvPMA2lPIoxs3PQIItj2iag35fONcQqgUaQ==}
+    engines: {node: '>=12.0'}
 
   ajv-formats@3.0.1:
     resolution: {integrity: sha512-8iUql50EUR+uUcdRQ3HDqa6EVyo3docL8g5WJ3FNcWmu62IbkGUue/pEyLBW8VGKKucTPgqeks4fIU1DA4yowQ==}
@@ -1264,6 +1271,8 @@ snapshots:
       tinyrainbow: 3.1.1
 
   abstract-logging@2.0.1: {}
+
+  adm-zip@0.5.16: {}
 
   ajv-formats@3.0.1(ajv@8.20.0):
     optionalDependencies:

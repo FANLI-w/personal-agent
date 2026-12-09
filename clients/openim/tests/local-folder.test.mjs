@@ -110,11 +110,26 @@ await fs.writeFile(
 );
 const AdmZip = require("adm-zip"),
   zip = new AdmZip();
+
+check("the isolated parser reads previous workbench slides and inline spreadsheet data", async () => {
+  const pptx = new AdmZip();
+  pptx.addFile("docProps/app.xml", Buffer.from("<Properties><Application>DSH Research Workbench</Application><Slides>2</Slides></Properties>"));
+  pptx.addFile("ppt/slides/slide2.xml", Buffer.from('<p:sp><p:cNvPr id="4" name="标题"/><a:t>第二页</a:t></p:sp>'));
+  pptx.addFile("ppt/slides/slide1.xml", Buffer.from('<p:sp><p:cNvPr id="4" name="主标题"/><a:t>第一张 &amp; 样本</a:t></p:sp><p:sp><p:cNvPr id="6" name="底部标识"/><a:t>DSH Research Workbench</a:t></p:sp>'));
+  assert.equal((await parseLocalDocument(pptx.toBuffer(), "pptx")).text, "第 1 张\n第一张 & 样本\n\n第 2 张\n第二页");
+  const xlsx = new AdmZip();
+  xlsx.addFile("xl/workbook.xml", Buffer.from('<workbook><sheets><sheet name="成果" sheetId="1" r:id="rId1"/></sheets></workbook>'));
+  const cell = (reference, text) => `<c r="${reference}" t="inlineStr"><is><t xml:space="preserve">${text}</t></is></c>`;
+  xlsx.addFile("xl/worksheets/sheet1.xml", Buffer.from(`<worksheet><sheetData><row r="1">${cell("A1","合成 &lt;x&gt;")}${cell("B1","")}</row><row r="2">${cell("A2","=未求值文本")}</row></sheetData></worksheet>`));
+  assert.deepEqual(JSON.parse((await parseLocalDocument(xlsx.toBuffer(), "xlsx")).text), [["合成 <x>",""],["=未求值文本"]]);
+  xlsx.addFile("xl/worksheets/sheet1.xml", Buffer.from('<worksheet><sheetData><row r="1"><c r="A1"><f>SUM(1,2)</f><v>3</v></c></row></sheetData></worksheet>'));
+  await assert.rejects(parseLocalDocument(xlsx.toBuffer(), "xlsx"), /LOCAL_FOLDER_PARSE_FAILED/);
+});
 zip.addFile("[Content_Types].xml", Buffer.from("<Types/>"));
 zip.addFile(
   "word/document.xml",
   Buffer.from(
-    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>真实合成DOCX &amp; bounded text</w:t></w:r></w:p></w:body></w:document>',
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>真实合成DOCX &amp; bounded text</w:t></w:r><w:del w:id="1"><w:r><w:t>已删除合成文字</w:t></w:r></w:del><w:moveFrom w:id="2"><w:r><w:t>已移走合成文字</w:t></w:r></w:moveFrom><w:r><w:drawing><w:t>图形里的合成文字</w:t></w:drawing></w:r></w:p></w:body></w:document>',
   ),
 );
 await fs.writeFile(path.join(fixtureRoot, "synthetic.docx"), zip.toBuffer());
@@ -280,6 +295,7 @@ check(
     assert.match(selection.markdown, /PAGE ONE/);
     assert.match(selection.markdown, /PAGE TWO/);
     assert.match(selection.markdown, /真实合成DOCX & bounded text/);
+    assert.doesNotMatch(selection.markdown, /已删除合成文字|已移走合成文字|图形里的合成文字/);
     assert.equal(selection.files.find((file) => file.kind === "pdf").pageCount, 2);
     assert.equal(selection.utf8Bytes, Buffer.byteLength(selection.markdown));
     await assert.rejects(parseLocalDocument(pdf([""]), "pdf"), /LOCAL_FOLDER_NO_TEXT/);

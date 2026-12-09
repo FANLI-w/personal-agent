@@ -43,7 +43,9 @@ import { isDatabaseBusy, waitForWorkerDatabase } from './worker-database.js'
 import { arxivRecommendationRequest, arxivSearchTerms, searchArxiv, type ArxivSearch } from './arxiv-recommendations.js'
 import { arxivDirections, arxivTranslation, needsArxivTranslation } from './arxiv-search-translation.js'
 import { recordLiteratureRecommendations, resolveLiteratureDirections } from './assistant-literature.js'
-import { assistantWorkbenchProjectSystem, workbenchArtifactRequest } from './assistant-workbench-intent.js'
+import { assistantWorkbenchProjectSystem, permitsFileDelegationProposal, usesFileCollaborationPath, workbenchArtifactRequest } from './assistant-workbench-intent.js'
+import { assistantFileDelegationChat, FileDelegationProposal, fileDelegationSystem } from './assistant-file-delegation.js'
+import { isMessageRetracted } from './chat-message-actions.js'
 import { fitScopedChatMemory, scopedMemoryMessageRefs, scopedMemoryReferencesCurrent } from './scoped-memory-context.js'
 
 // Local model protocol: validated JSON, no model-side tools or business authority.
@@ -168,7 +170,9 @@ export class ChatWorker {
       if (!row) return null
       const s = service(this.db, String(row.owner_id), this.config,String(row.id)), { turn, input, group } = s.checkTurnInput(String(row.id))
       const consultation = input.consultationVersion !== undefined
-      const workbenchRequest = input.assistantProjectEntry ? workbenchArtifactRequest(currentTurnText(s, turn.id)) : undefined
+      const workbenchText = input.assistantProjectEntry ? currentTurnText(s, turn.id) : ''
+      const workbenchRequest = workbenchText && (!input.personalFileDelegation || usesFileCollaborationPath(workbenchText))
+        ? workbenchArtifactRequest(workbenchText) : undefined
       if (group.kind === 'personal' && group.ownerMemberId === s.c.actor.id && input.assistantProjectEntry && input.dailyChat &&
           !input.workTaskId && !input.scheduledFollowupId && !input.fileSource && !input.context.length && !input.skill && !input.purpose &&
           !input.externalAgent && !input.assistantMode && !input.pageContext && !input.projectExecution && !input.intakeOutputLimitRecovery && !input.continuous?.structuredSuppressed && !workbenchRequest) {
@@ -311,6 +315,7 @@ export class ChatWorker {
       }
       if(input.scheduledFollowupId)system+='\nThe latest service message is an explicitly owner-authorized scheduled instruction. Execute that instruction within the provided conversation text only, and return the result conversationally. It does not grant web browsing, tools, filesystem access, business mutations, contact creation, or further scheduling. State any missing inputs/access plainly; never claim to have performed actions outside this scope.'
       if(input.assistantProjectEntry)system+='\n'+(input.fileSource?assistantProjectCompactSystem:assistantProjectSystem)
+      if(input.personalFileDelegation&&!input.continuous?.structuredSuppressed&&!workbenchRequest)system+='\n'+fileDelegationSystem
       if(workbenchRequest)system+='\n'+assistantWorkbenchProjectSystem
       const selectedSkill=input.skill?skillContext(s,input.skill,turn.agentContactId):undefined
       if(selectedSkill)system+=skillSystem
@@ -582,13 +587,36 @@ export class ChatWorker {
           const stickerText = stickerReply && (stickerReply.answer ?? (stickerId
             ? assistantStickerFallback(stickerId) : '这张大肥鱼表情暂时发不了。'))
           let projectOutput: {kind?: string} | null = null
-          if (!stickerReply && job.input.assistantProjectEntry && /^\s*\{/.test(result.text)) {
+          const acceptsFileProposal = !!(job.input.personalFileDelegation && !job.workbenchRequest && !job.input.continuous?.structuredSuppressed &&
+            group.kind === 'personal' && group.ownerMemberId === s.c.actor.id)
+          if (!stickerReply && (job.input.assistantProjectEntry || acceptsFileProposal) && /^\s*\{/.test(result.text)) {
             try { projectOutput = JSON.parse(result.text) } catch { /* Ordinary replies can contain literal braces. */ }
           }
-          const coordinated=['project','project_decision','reply'].includes(projectOutput?.kind??'')?PersonalAssistantOutput.parse(projectOutput):job.input.assistantMode==='coordinate'?PersonalAssistantOutput.parse(JSON.parse(result.text)):null
+          const fileProposal = acceptsFileProposal && projectOutput?.kind === 'file_delegation'
+          const coordinated=!fileProposal&&(['project','project_decision','reply'].includes(projectOutput?.kind??'')||job.input.assistantMode==='coordinate')?PersonalAssistantOutput.parse(JSON.parse(result.text)):null
           const artifact = coordinated?.kind === 'project' ? coordinated.project.workbench : undefined
           if (artifact && job.workbenchRequest?.format !== artifact.format) throw new Error('INVALID_MODEL_OUTPUT')
-          if (job.workbenchRequest && !artifact) {
+          if (fileProposal) {
+            const proposal = FileDelegationProposal.safeParse(projectOutput)
+            const original = s.projectedMessage(turn.inputMessageId), ownerText = original.text ?? ''
+            const agent = s.joinedAgent(group, turn.agentContactId)
+            const selected = job.input.delegationSelection
+            const replyTo = this.db.prepare('SELECT reply_to_id FROM chat_message_relations WHERE message_id=?').get(original.id)?.reply_to_id
+            const attached = job.input.fileDocument?.metadata
+            const answer = proposal.success && original.origin === 'human' && original.senderContactId === s.human().id &&
+              agent.identity.kind === 'personal_agent' && agent.identity.ownerMemberId === s.c.actor.id && agent.profile.role === 'coordinator' &&
+              !agent.agentRuntime && !isMessageRetracted(s, original.id) && permitsFileDelegationProposal(ownerText, proposal.data.evidence,
+                proposal.data.source !== 'none' && !!(selected || attached || typeof replyTo === 'string' && s.fileDocumentForMessage(replyTo, group.id)))
+              ? assistantFileDelegationChat(s, original, turn.agentContactId, { proposal: proposal.data,
+                selectedFile: selected?.messageId, selectedPages: selected?.pageNumbers,
+                ...(typeof replyTo === 'string' ? { replyTo } : {}),
+                ...(attached && attached.messageId === original.id ? { attached: { filename: attached.filename, withoutText: false } } : {}),
+              }, () => turn) : undefined
+            if (answer?.taskId) turn.assistantReceipt = { kind: 'work_task', taskId: answer.taskId, conversationId: group.id, status: 'ready' }
+            const response = answer?.response ?? '你希望我交回一份文件，还是在这里讨论做法？'
+            const message = s.message(group.id, { senderContactId: turn.agentContactId, origin: 'service', text: response, mentions: [], resources: [], actionIds: [], turnId: turn.id })
+            turn.status = 'succeeded'; turn.outputMessageId = message.id; turn.failure = null
+          } else if (job.workbenchRequest && !artifact) {
             const text = job.workbenchRequest.format
               ? `这次还没有建立 ${job.workbenchRequest.format.toUpperCase()} 文件任务。你可以补充要交付的内容，以及必须使用的资料或模板。`
               : '工作台可生成 PPTX、DOCX、XLSX、PDF 和 TeX 文件。你要哪种格式？'

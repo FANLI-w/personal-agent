@@ -9,13 +9,13 @@ import {
 import path from "node:path";
 import { getWebContents, getResearchServiceStatus } from "./windowManage";
 import { LocalFolderStore, localFolderFail } from "../utils/localFolder";
+import type { IsolatedDocumentKind } from "../utils/localFolderParser";
 import type {
   LocalFolderErrorCode,
-  LocalFolderFileKind,
   LocalFolderReadRequest,
 } from "../../src/types/localFolder";
 
-export function parseIsolatedLocalDocument(bytes: Uint8Array, kind: LocalFolderFileKind, signal: AbortSignal) {
+export function parseIsolatedLocalDocument(bytes: Uint8Array, kind: IsolatedDocumentKind, signal: AbortSignal) {
   return new Promise<{ text: string; pageCount?: number }>((resolve, reject) => {
       if (signal.aborted) {
         reject(new Error("LOCAL_FOLDER_REVOKED: 文件夹授权已失效，请重新选择。"));

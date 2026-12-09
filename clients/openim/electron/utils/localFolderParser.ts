@@ -3,85 +3,115 @@ import { createRequire } from "node:module";
 import type { LocalFolderFileKind } from "../../src/types/localFolder";
 import { localFolderFail } from "./localFolder";
 
+export type IsolatedDocumentKind = LocalFolderFileKind | "pptx" | "xlsx";
+const officeEntities = new Map([["amp", "&"], ["lt", "<"], ["gt", ">"], ["quot", '"'], ["apos", "'"]]);
+
+function officeZip(bytes: Uint8Array) {
+  const AdmZip = require("adm-zip");
+  try {
+    const zip = new AdmZip({ input: Buffer.from(bytes), readEntries: true });
+    if (zip.getEntries().length > 500) localFolderFail("LOCAL_FOLDER_TOO_LARGE");
+    return zip;
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("LOCAL_FOLDER_")) throw error;
+    localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
+  }
+}
+
+function readOfficeXml(zip: ReturnType<typeof officeZip>, name: string) {
+  try {
+    const entry = zip.getEntry(name);
+    if (!entry || entry.header.size > 2097152 || entry.header.compressedSize > 10485760)
+      localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
+    const compressed = entry.getCompressedData();
+    const data = entry.header.method === 0 ? compressed
+      : entry.header.method === 8 ? inflateRawSync(compressed, { maxOutputLength: 2097152 }) : null;
+    if (!data || data.length !== entry.header.size) localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
+    const xml = new TextDecoder("utf-8", { fatal: true }).decode(data);
+    if (/<!DOCTYPE|<!ENTITY/i.test(xml)) localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
+    return xml;
+  } catch { localFolderFail("LOCAL_FOLDER_PARSE_FAILED"); }
+}
+
+function decodeOfficeText(value: string) {
+  return value.replace(/&([^;]+);/g, (_all, entity: string) => {
+    const named = officeEntities.get(entity);
+    if (named !== undefined) return named;
+    const match = /^#(x[\da-f]+|\d+)$/i.exec(entity);
+    if (!match) localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
+    const code = match[1].toLowerCase().startsWith("x") ? parseInt(match[1].slice(1), 16) : Number(match[1]);
+    if (!Number.isInteger(code) || code < 1 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff))
+      localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
+    return String.fromCodePoint(code);
+  });
+}
+
+// These two formats use the fixed layouts of the automatic workbench exporters.
+// Read their data without evaluating formulas, loading relationships or rendering.
+function readWorkbenchOffice(bytes: Uint8Array, kind: "pptx" | "xlsx") {
+  const zip = officeZip(bytes);
+  if (kind === "pptx") {
+    const properties = readOfficeXml(zip, "docProps/app.xml");
+    const total = Number(/<Slides>([1-9]\d?)<\/Slides>/.exec(properties)?.[1]);
+    if (!properties.includes("<Application>DSH Research Workbench</Application>") || !Number.isInteger(total) || total > 30)
+      localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
+    const slides = [];
+    for (let slide = 1; slide <= total; slide++) {
+      const xml = readOfficeXml(zip, `ppt/slides/slide${slide}.xml`);
+      const content = Array.from(xml.matchAll(/<p:sp>([\s\S]*?)<\/p:sp>/g), match => match[1])
+        .filter(shape => /<p:cNvPr id="\d+" name="(?:标题|主标题|副标题|正文)"\/>/.test(shape));
+      const lines = content.flatMap(shape => Array.from(shape.matchAll(/<a:t>([^<]*)<\/a:t>/g), match => decodeOfficeText(match[1])));
+      if (!lines.some(line => line.trim())) localFolderFail("LOCAL_FOLDER_NO_TEXT");
+      slides.push(`第 ${slide} 张\n${lines.join("\n")}`);
+      if (slides.join("\n\n").length > 6000) localFolderFail("LOCAL_FOLDER_TOO_LARGE");
+    }
+    return { text: slides.join("\n\n") };
+  }
+  const workbook = readOfficeXml(zip, "xl/workbook.xml");
+  if (!workbook.includes('<sheets><sheet name="成果" sheetId="1" r:id="rId1"/></sheets>'))
+    localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
+  const sheet = /<sheetData>([\s\S]+)<\/sheetData>/.exec(readOfficeXml(zip, "xl/worksheets/sheet1.xml"))?.[1];
+  if (!sheet) localFolderFail("LOCAL_FOLDER_NO_TEXT");
+  const rows = [];
+  let remainder = sheet;
+  while (remainder) {
+    const row = /^<row r="(\d+)">([\s\S]+?)<\/row>/.exec(remainder);
+    if (!row || Number(row[1]) !== rows.length + 1 || rows.length >= 100) localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
+    const cells = [];
+    let contents = row[2];
+    while (contents) {
+      const cell = /^<c r="([A-Z]\d+)" t="inlineStr"><is><t xml:space="preserve">([^<]*)<\/t><\/is><\/c>/.exec(contents);
+      if (!cell || cell[1] !== String.fromCharCode(65 + cells.length) + row[1] || cells.length >= 26)
+        localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
+      cells.push(decodeOfficeText(cell[2]));
+      contents = contents.slice(cell[0].length);
+    }
+    rows.push(cells);
+    remainder = remainder.slice(row[0].length);
+    if (JSON.stringify(rows).length > 6000) localFolderFail("LOCAL_FOLDER_TOO_LARGE");
+  }
+  if (!rows.some(row => row.some(cell => cell.trim()))) localFolderFail("LOCAL_FOLDER_NO_TEXT");
+  return { text: JSON.stringify(rows) };
+}
+
 export async function parseLocalDocument(
   bytes: Uint8Array,
-  kind: LocalFolderFileKind,
+  kind: IsolatedDocumentKind,
 ): Promise<{ text: string; pageCount?: number }> {
   if (bytes.byteLength > 10485760) localFolderFail("LOCAL_FOLDER_TOO_LARGE");
+  if (kind === "pptx" || kind === "xlsx") return readWorkbenchOffice(bytes, kind);
   if (kind === "docx") {
-    // Existing ZIP library is used only to locate this bounded entry. Inflate
-    // with Node's hard output cap; never resolve external OOXML relationships.
-    const AdmZip = require("adm-zip");
-    let zip, entry;
-    try {
-      zip = new AdmZip(Buffer.from(bytes));
-      const entries = zip.getEntries();
-      if (entries.length > 500) localFolderFail("LOCAL_FOLDER_TOO_LARGE");
-      entry = zip.getEntry("word/document.xml");
-      if (
-        !entry ||
-        entry.header.size > 2097152 ||
-        entry.header.compressedSize > 10485760
-      )
-        localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith("LOCAL_FOLDER_"))
-        throw error;
+    const xml = readOfficeXml(officeZip(bytes), "word/document.xml");
+    if (!/<w:document\b/.test(xml) || !/<\/w:document>/.test(xml))
       localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
-    }
-    let xml: string;
-    try {
-      const compressed = entry.getCompressedData(),
-        data =
-          entry.header.method === 0
-            ? compressed
-            : entry.header.method === 8
-            ? inflateRawSync(compressed, { maxOutputLength: 2097152 })
-            : null;
-      if (!data || data.length !== entry.header.size)
-        localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
-      xml = new TextDecoder("utf-8", { fatal: true }).decode(data);
-    } catch {
-      localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
-    }
-    if (
-      /<!DOCTYPE|<!ENTITY/i.test(xml) ||
-      !/<w:document\b/.test(xml) ||
-      !/<\/w:document>/.test(xml)
-    )
-      localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
-    const decode = (value: string) =>
-      value.replace(/&([^;]+);/g, (_all, entity: string) => {
-        const names: Record<string, string> = {
-          amp: "&",
-          lt: "<",
-          gt: ">",
-          quot: '"',
-          apos: "'",
-        };
-        if (names[entity]) return names[entity];
-        const match = /^#(x[\da-f]+|\d+)$/i.exec(entity);
-        if (!match) localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
-        const code =
-          match[1]![0]!.toLowerCase() === "x"
-            ? parseInt(match[1]!.slice(1), 16)
-            : Number(match[1]);
-        if (
-          !Number.isInteger(code) ||
-          code < 1 ||
-          code > 0x10ffff ||
-          (code >= 0xd800 && code <= 0xdfff)
-        )
-          localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
-        return String.fromCodePoint(code);
-      });
+    const body = xml.replace(/<w:(del|moveFrom|drawing|pict|object)(?:\s[^>]*?)?>[\s\S]*?<\/w:\1\s*>/g, "");
     let text = "";
-    for (const match of xml.matchAll(
+    for (const match of body.matchAll(
       /<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/>|<\/w:p>/g,
     )) {
       text +=
         match[1] !== undefined
-          ? decode(match[1])
+          ? decodeOfficeText(match[1])
           : match[0].startsWith("<w:tab")
           ? "\t"
           : "\n";
@@ -176,7 +206,7 @@ if (port)
       if (
         !data ||
         !(data.bytes instanceof Uint8Array) ||
-        !["pdf", "docx"].includes(data.kind)
+        !["pdf", "docx", "pptx", "xlsx"].includes(data.kind)
       )
         localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
       port.postMessage({

@@ -169,7 +169,14 @@ export async function renderAssistantWorkbenchOutput(format: Exclude<AssistantWo
   if (format === 'pdf') return printPdf(document.title, sections);
   if (format === 'tex') return typeset(document.title, sections);
   const exporters = await officeExporters(home);
-  if (format === 'docx') return exporters.makeDocx({ title: document.title, sections: sections.map(({ title, body }) => ({ heading: title, body })) });
+  if (format === 'docx') {
+    const normalized = (heading: string) => heading.normalize('NFKC').trim().replace(/\s+/g, ' ');
+    const title = normalized(document.title);
+    return exporters.makeDocx({ title: document.title, sections: sections.map(section => ({
+      heading: normalized(section.title) === title ? (title === '正文' ? '内容' : '正文') : section.title,
+      body: section.body,
+    })) });
+  }
   return exporters.makePptx({ title: document.title,
     slides: sections.map((section, index) => ({ ...section, layout: index === 0 && section.body.length < 160 ? 'cover' : 'bullets' })) });
 }

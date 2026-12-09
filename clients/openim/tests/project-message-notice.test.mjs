@@ -380,10 +380,10 @@ test('delivery card uses its historical text and only offers review for the curr
  assert.equal(desktop.some(node=>node.type==='NativeWorkbenchTaskButton'),false);
  delete window.electronAPI;
  const failed=nodes(ChatProjectDelivery({...props,kind:'workbench_failure',messageId:'failed',text:'这次修改中断了，还没有交付文件。可以打开任务查看原因。'}));
- assert.equal(failed[0].props['aria-label'],'修改未完成');
+ assert.equal(failed[0].props['aria-label'],'文件委托未完成');
  assert.equal(failed.find(node=>node.props.className==='chat-project-delivery-summary').props.children,'这次修改中断了，还没有交付文件。');
  assert.equal(failed.some(node=>node.type==='TaskDeliveryDownload'),false);
- assert.equal(hasTaskActions(failed),false);
+ assert.equal(failed.find(node=>node.type==='Button').props.children,'查看任务');
 
  const update=nodes(ChatProjectDelivery({...props,kind:'update',text:'项目已到约定时间。仍有一项待交付。'}));
  assert.equal(shouldPoll(),false);
@@ -434,6 +434,26 @@ test('delivery card uses its historical text and only offers review for the curr
  const waiting=nodes(ChatProjectDelivery({...props,kind:'receipt',messageId:'dispatch'}));
  assert.equal(waiting.find(node=>node.props.role==='status').props.children,'桌面端在线后会开始处理。');
  assert.equal(hasTaskActions(waiting),false);
+ for (const format of ['docx','pptx','xlsx','pdf','tex']) {
+  task.workbenchJob={format,delegation:true,status:'running'};
+  const dispatch=nodes(ChatProjectDelivery(dispatchProps));
+  assert.equal(dispatch.find(node=>node.props.className==='chat-project-delivery-summary').props.children,dispatchProps.text);
+  assert.equal(hasTaskActions(dispatch),false);
+  const delivered={...receiptProps,receipt:{sources:[{...originalSource,label:`合成成果.${format}`}],filesUnavailable:false,summary:'已交回这份文件。'}};
+  window.electronAPI={localDsh:{taskOpenDeliverySession:()=>{}}};
+  const items=nodes(ChatProjectDelivery(delivered));
+  assert.equal(items.find(node=>node.type==='TaskDeliveryDownload').props.label,`合成成果.${format}`);
+  assert.equal(items.some(node=>node.type==='NativeWorkbenchTaskButton'),false);
+  items.find(node=>node.type==='Button'&&node.props.children==='去工作台查看').props.onClick();
+  assert.equal(navigations.at(-1),'/dsh?task=work&taskKind=personal&deliveryMessage=delivery');
+  assert.deepEqual(items.filter(node=>node.type==='Button').map(node=>node.props.children),['去工作台查看']);
+  task.workbenchJob.status='blocked';
+  task.workbenchJob.failure='unsupported_input';
+  const blocked=nodes(ChatProjectDelivery(dispatchProps));
+  assert.equal(blocked.find(node=>node.props.role==='status').props.children,'工作台无法读取这次要用的原件');
+  assert.equal(blocked.find(node=>node.type==='Button').props.children,'查看任务');
+ }
+ delete window.electronAPI;
  loaded=false;
  const loading=nodes(ChatProjectDelivery(dispatchProps));
  assert.equal(loading.find(node=>node.props.className==='chat-project-delivery-summary').props.children,dispatchProps.text);

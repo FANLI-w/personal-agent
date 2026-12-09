@@ -1763,3 +1763,140 @@ describe('explicit native workbench file requests',()=>{
   expect(workbenchRequestedMaterials('请做一版组会 PPT')).toEqual({groupTemplate:false})
  })
 })
+
+describe('personal file delegation from private chat', () => {
+ const headers = {'x-acceptcat-file-delegation':'files-v1','x-acceptcat-workbench-edit':'html-v1',
+  'x-acceptcat-task-files':'files-v1','x-acceptcat-workbench-jobs':'jobs-v1'}
+ const docRequest='帮我做一份 Word 文档，标题写“冬日星图交流会”，正文写“周五下午三点，一起交流冬季星图。”请把做好的 .docx 文件发回这里。文件名用“冬日星图交流会.docx”。'
+ const send=(s:Awaited<ReturnType<typeof setup>>,id:string,text:string,options:Record<string,unknown>={},key=randomUUID())=>
+  s.call('agentChatMessage',{text,...options},{id},0,'',key,headers)
+ const getTask=(s:Awaited<ReturnType<typeof setup>>,id:string)=>s.call('personalWorkTask',null,{id},0,'',randomUUID(),headers)
+ const answer=async(s:Awaited<ReturnType<typeof setup>>,id:string,messageId:string)=>(await s.call('chatMessageDetails',null,{id,messageId})).value.data.message.text
+
+ it('queues the full Word request once with its exact name without asking a model to create the task',async()=>{
+  const s=await setup(),{conversation:{id}}=await s.own(),key=randomUUID()
+  const first=await send(s,id,docRequest,{continuous:true},key)
+  expect(first.status,first.text).toBe(201)
+  const {turn,message}=first.value.data,taskId=turn.assistantReceipt.taskId
+  expect(turn.status).toBe('succeeded')
+  expect((await getTask(s,taskId)).value.data).toMatchObject({goal:docRequest,title:'冬日星图交流会.docx',sourceMessageId:message.id,
+   workbenchJob:{delegation:true,status:'pending_device',format:'docx',instructions:docRequest,outputFilename:'冬日星图交流会.docx'},result:null})
+  expect((await send(s,id,docRequest,{continuous:true},key)).value.data.turn.assistantReceipt.taskId).toBe(taskId)
+  expect(await s.tick(async()=>{throw Error('Known file intent must not run intake again')})).toBe(false)
+  expect(s.count('personal_work_tasks')).toBe(1)
+  expect(s.count('chat_attempts')).toBe(0)
+  expect((await s.call('assistantWorkbenchJobs',null,{},0,'?edit=files-v1')).value.data).toEqual([{taskId,requestId:(await getTask(s,taskId)).value.data.workbenchJob.requestId}])
+  expect((await s.call('assistantWorkbenchJobs',null,{},0,'?edit=html-v1')).value.data).toEqual([])
+  expect((await s.call('personalWorkTask',null,{id:taskId},0,'',randomUUID(),{'x-acceptcat-workbench-jobs':'jobs-v1','x-acceptcat-workbench-edit':'html-v1'})).value.data).not.toHaveProperty('workbenchJob')
+ })
+
+ it('uses semantic intent for an alternate phrasing while only the current owner can authorize a job',async()=>{
+  const s=await setup(),{conversation:{id}}=await s.own()
+  const request='A one-page run sheet in a format I can open and edit in Microsoft Word would be perfect.'
+  const initial=await send(s,id,request)
+  expect(initial.value.data.turn).not.toHaveProperty('assistantReceipt')
+  expect(await s.tick(async input=>{
+   expect(input.system).toContain('file_delegation')
+   return modelResult(JSON.stringify({kind:'file_delegation',format:'docx',source:'none',evidence:request}))
+  })).toBe(true)
+  expect((await getTask(s,(await s.turn(initial.value.data.turn.id)).assistantReceipt.taskId)).value.data.goal).toBe(request)
+  for(const question of ['你能做 Word 吗？','不用交文件，口头告诉我如何做成 PPT。','请让小王和小李一起编辑这份 Word，导出一份 PDF。']){
+   const sent=await send(s,id,question)
+   expect(sent.value.data.turn).not.toHaveProperty('assistantReceipt')
+   expect(await s.tick(async()=>modelResult(JSON.stringify({kind:'file_delegation',format:'docx',source:'none',evidence:question})))).toBe(true)
+   expect(await s.turn(sent.value.data.turn.id)).not.toHaveProperty('assistantReceipt')
+  }
+  expect(s.count('personal_work_tasks')).toBe(1)
+ })
+
+ it('asks for a format and uses the original request plus the referenced chat answer after clarification',async()=>{
+  const s=await setup(),{conversation:{id}}=await s.own()
+  const base=await s.send(id,'梳理这次组会准备讨论的一个重点。')
+  const content='先确认本周是否需要补做一次空白对照。'
+  expect(await s.tick(async()=>modelResult(content))).toBe(true)
+  const originalAnswer=(await s.turn(base.turn.id)).outputMessageId
+  const text='把上面的内容整理成一份可以下载的文件发我。'
+  const first=(await send(s,id,text,{replyToMessageId:originalAnswer})).value.data
+  expect(first.turn).not.toHaveProperty('assistantReceipt')
+  expect(await answer(s,id,first.turn.outputMessageId)).toContain('Word、PPT、Excel、PDF 还是 TeX')
+  const next=(await send(s,id,'就用 PDF',{replyToMessageId:first.turn.outputMessageId})).value.data
+  const task=(await getTask(s,next.turn.assistantReceipt.taskId)).value.data
+  expect(task).toMatchObject({sourceMessageId:first.message.id,workbenchJob:{format:'pdf',delegation:true},result:null})
+  expect(task.goal).toContain(text)
+  expect(task.goal).toContain(content)
+  expect(s.count('personal_work_tasks')).toBe(1)
+ })
+
+ it('retains collaborative project intake when the request also names a file',async()=>{
+  const s=await setup(),{conversation:{id}}=await s.own()
+  const text='帮我安排同事审阅组会稿，并生成一份 PDF 文件。'
+  const first=(await send(s,id,text)).value.data
+  expect(first.turn).not.toHaveProperty('assistantReceipt')
+  expect(await s.tick(async input=>{
+   expect(JSON.parse(input.prompt).workbenchRequest).toEqual({format:'pdf'})
+   return modelResult(JSON.stringify(project(text,first.message.id,{
+    workbench:{format:'pdf',instructions:text,acceptanceCriteria:'可打开的组会稿 PDF'},
+   })))
+  })).toBe(true)
+  const completed=await s.turn(first.turn.id)
+  expect(completed.status).toBe('succeeded')
+  const task=(await getTask(s,completed.assistantReceipt.taskId)).value.data
+  expect(task.workbenchJob).toMatchObject({format:'pdf',instructions:text})
+  expect(task.workbenchJob).not.toHaveProperty('delegation')
+  expect(s.count('assistant_projects')).toBe(1)
+ })
+
+ it('pins the selected original, blocks incompatible work and never reports a completed file',async()=>{
+  const s=await setup(),{conversation:{id}}=await s.own()
+  const bytes=Buffer.from('合成实验第 2 次，空白组结果待确认。')
+  const upload=(await s.call('agentFileMessage',{filename:'原稿.txt',mediaType:'text/plain',contentBase64:bytes.toString('base64')},{id},0,'',randomUUID(),headers)).value.data
+  const ask=await send(s,id,'把附件内容做成 Word 文件。',{replyToMessageId:upload.message.id})
+  expect(ask.status,ask.text).toBe(201)
+  const taskId=ask.value.data.turn.assistantReceipt.taskId,task={id:taskId},deviceId=randomUUID()
+  const {workbenchJob}= (await getTask(s,taskId)).value.data
+  const requestId=workbenchJob.requestId
+  expect(workbenchJob).toMatchObject({chatSource:{messageId:upload.message.id,sha256:createHash('sha256').update(bytes).digest('hex')},chatSourceExcerpts:[{pageNumber:1,text:bytes.toString()}]})
+  expect((await s.call('claimWorkExecution',{deviceId,requestId},{kind:'personal',id:taskId})).status).toBe(403)
+  expect((await s.call('updateAssistantWorkbenchSetup',{action:'claim',deviceId,requestId},task,0,'?originals=chat-v2&edit=html-v1')).status).toBe(403)
+  const claim=await s.call('updateAssistantWorkbenchSetup',{action:'claim',deviceId,requestId},task,0,'?originals=chat-v2&edit=files-v1')
+  expect(claim.status,claim.text).toBe(200)
+  const blocked=await s.call('blockAssistantWorkbenchJob',{workbenchRequestId:requestId,reason:'unsupported_input'},task,0,'',randomUUID(),headers)
+  expect(blocked.status,blocked.text).toBe(200)
+  expect((await getTask(s,taskId)).value.data).toMatchObject({status:'blocked',result:null,workbenchJob:{failure:'unsupported_input'}})
+  const failedId=s.db.prepare("SELECT json_extract(document,'$.workspaceSetup.automaticEdit.failureMessageId') id FROM personal_work_tasks WHERE id=?").get(taskId)!.id
+  expect((await s.call('chatProjectNotice',null,{id,messageId:String(failedId)},0,'?workbench=result-v2')).value.data).toEqual({taskId,kind:'workbench_failure'})
+  const refused=(await send(s,id,'把 old-template.zip 的标题改成周五组会。')).value.data
+  expect(refused.turn).not.toHaveProperty('assistantReceipt')
+  expect(await answer(s,id,refused.turn.outputMessageId)).toContain('我现在读不了这种原件')
+  expect(s.count('personal_work_tasks')).toBe(1)
+ })
+
+ it('returns a verified native file and only then uses that exact receipt as the source for a new revision',async()=>{
+  const s=await setup(),{conversation:{id}}=await s.own()
+  const sent=(await send(s,id,'请写一份会议纪要，交回 TeX 文件。')).value.data
+  const taskId=sent.turn.assistantReceipt.taskId,task={id:taskId},deviceId=randomUUID(),executionTarget={kind:'personal',id:taskId}
+  const item=(await getTask(s,taskId)).value.data,requestId=item.workbenchJob.requestId
+  const query='?originals=chat-v2&edit=files-v1'
+  const claim=(await s.call('updateAssistantWorkbenchSetup',{action:'claim',deviceId,requestId},task,0,query)).value.data
+  expect((await s.call('updateAssistantWorkbenchSetup',{action:'ready',deviceId,requestId,claimToken:claim.claimToken},task,0,query)).status).toBe(200)
+  const execution=await s.call('claimWorkExecution',{deviceId,requestId},executionTarget)
+  expect(execution.status,execution.text).toBe(200)
+  expect((await s.call('reportWorkExecution',{deviceId,requestId,executionId:execution.value.data.id,phase:'finished'},executionTarget)).status).toBe(200)
+  const collection=(await s.call('createResearchCollection',{name:'交付版本',scope:'task_scoped',taskIds:[taskId]})).value.data
+  const upload=await s.call('importResearchFile',{filename:'纪要.tex',mediaType:'text/plain',expectedCollectionVersion:collection.version,
+   contentBase64:Buffer.from('\\documentclass{article}\n\\begin{document}Tuesday.\\end{document}').toString('base64')},{id:collection.id})
+  expect(upload.status,upload.text).toBe(201)
+  const file=upload.value.data,source={kind:'note',locator:`research-library:${file.id}:v1:${file.sha256}`,label:'纪要.tex'}
+  const submitted=await s.call('submitPersonalWorkResult',{expectedVersion:item.version,text:'工作台已生成。',workbenchRequestId:requestId,sources:[source]},task,0,'',randomUUID(),headers)
+  expect(submitted.status,submitted.text).toBe(200)
+  const receiptId=submitted.value.data.result.messageId
+  expect((await s.call('chatProjectNotice',null,{id,messageId:receiptId},0,'?workbench=result-v2')).value.data)
+   .toMatchObject({taskId,kind:'workbench_result',receipt:{sources:[source],summary:'「纪要.tex」已交回，可以下载查看。',filesUnavailable:false}})
+  const next=(await send(s,id,'就按上一版来，再补一句“确认时间”。',{replyToMessageId:receiptId})).value.data
+  const revisionId=next.turn.assistantReceipt.taskId
+  expect(revisionId).not.toBe(taskId)
+  expect((await getTask(s,revisionId)).value.data).toMatchObject({workbenchJob:{format:'tex',sourceFiles:[{id:file.id,version:1,sha256:file.sha256}]}})
+  expect((await s.call('withdrawResearchFile',{expectedVersion:1},{id:file.id})).status).toBe(200)
+  expect((await getTask(s,revisionId)).value.data).toMatchObject({status:'blocked',workbenchJob:{failure:'authority_changed'}})
+ })
+})

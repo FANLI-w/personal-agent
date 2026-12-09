@@ -45,20 +45,22 @@ export function ChatProjectDelivery({
   const result = task?.result?.messageId === messageId ? task.result : undefined;
   const isWorkbenchResult = kind === "workbench_result";
   const isWorkbenchFailure = kind === "workbench_failure";
-  const automaticEdit = job?.format === "html";
-  // A result summary is supplied only for the automatic edit's recorded submission.
-  const simpleDelivery = isWorkbenchFailure ||
-    ((kind === "receipt" || isWorkbenchResult) && automaticEdit) ||
-    (isWorkbenchResult && Boolean(receipt?.summary));
+  const delegatedFile = job?.delegation === true || job?.format === "html";
+  const legacyFileResult = kind === "result" && !!job && !!result?.sources?.length;
+  const automaticDispatch = kind === "receipt" && delegatedFile;
+  // The server supplies a summary for the exact automatic submission. Older
+  // workbench receipts also use the corresponding task's file grant.
+  const simpleResult = legacyFileResult || (isWorkbenchResult && (delegatedFile || !!receipt?.summary));
+  const simpleDelivery = isWorkbenchFailure || automaticDispatch || simpleResult;
   // Until the task loads, a dispatch or old workbench receipt can belong to an
   // automatic edit. Delay its task controls so they never flash in that chat.
   const unresolvedDelivery = !task && (kind === "receipt" || isWorkbenchResult);
   const showTaskActions = !simpleDelivery && !unresolvedDelivery;
-  const automaticDispatch = kind === "receipt" && automaticEdit;
   const showJobStatus = kind === "receipt" && job && (!automaticDispatch ||
-    job.status === "pending_device" || job.status === "cancelled" || job.failure === "authority_changed");
-  const sources = isWorkbenchResult && !task?.summaryOnly ? receipt?.sources ?? result?.sources ?? [] : [];
-  const openDeliverySession = isWorkbenchResult && simpleDelivery && !task?.summaryOnly &&
+    ["pending_device", "blocked", "cancelled"].includes(job.status));
+  const sources = (isWorkbenchResult || legacyFileResult) && !task?.summaryOnly
+    ? receipt?.sources ?? result?.sources ?? [] : [];
+  const openDeliverySession = simpleResult && !task?.summaryOnly &&
     Boolean(window.electronAPI?.localDsh?.taskOpenDeliverySession);
   const canReview =
     (kind === "result" || kind === "receipt" || kind === "workbench_result") &&
@@ -68,20 +70,24 @@ export function ChatProjectDelivery({
     !result.accepted &&
     !result.changesRequested &&
     task.allowedActions.includes("review");
+  const showTaskLink = showTaskActions ||
+    (task && !task.summaryOnly && (isWorkbenchFailure || (automaticDispatch && job?.status === "blocked")));
   const sourceText =
     source && !source.withdrawn ? source.text.trim().replace(/\s+/g, " ") : "";
   // The project worker prefixes its canonical result with this fixed introduction.
   const body = kind === "result"
     ? text.replace(/^整理好了，你看一下。\r?\n\r?\n/, "")
     : text;
-  const plainSummary = isWorkbenchResult
-    ? receipt?.summary || (sources.length ? "这份修订稿已经交回来了。" : showTaskActions
-      ? "这次交付已记录，可以打开任务查看。" : "这次交付已记录。")
+  const workbenchSummary = sources.length ? (job?.format === "html" || !simpleResult
+    ? "这份修订稿已经交回来了。" : "文件已交回。")
+    : (showTaskActions ? "这次交付已记录，可以打开任务查看。" : "这次交付已记录。");
+  const plainSummary = legacyFileResult ? result?.summary || workbenchSummary
+    : isWorkbenchResult ? receipt?.summary || workbenchSummary
     : isWorkbenchFailure ? body.replace(/可以打开任务(?:继续处理|查看原因)。$/u, "")
     : kind === "receipt" && !showTaskActions ? body : null;
   const label = kind === "update" ? "任务进展"
-    : kind === "workbench_result" ? "工作台交付"
-    : isWorkbenchFailure ? "修改未完成"
+    : isWorkbenchResult || legacyFileResult ? "工作台交付"
+    : isWorkbenchFailure ? "文件委托未完成"
     : kind === "receipt" && !showTaskActions ? "助理回复"
     : kind === "result" || (kind === "receipt" && result) ? "任务交付"
     : "任务安排";
@@ -125,14 +131,14 @@ export function ChatProjectDelivery({
         <p className="chat-project-delivery-error" role="status">
           {showTaskActions ? "任务状态暂时无法读取" : "暂时无法确认处理进度。"}
         </p>}
-      {showTaskActions && <div className="chat-project-delivery-actions">
+      {showTaskLink && <div className="chat-project-delivery-actions">
         <Button
           type={canReview && !sources.length ? "primary" : "default"}
           onClick={() => navigate(workbenchTaskPath(taskId))}
         >
           {canReview ? "查看并验收" : "查看任务"}
         </Button>
-        {task && !task.summaryOnly && (
+        {showTaskActions && task && !task.summaryOnly && (
           <NativeWorkbenchTaskButton target={{ taskId, kind: "personal" }}
             label={isWorkbenchResult ? "查看执行过程" : undefined} />
         )}
