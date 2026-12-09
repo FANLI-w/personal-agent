@@ -226,15 +226,14 @@ function write(s: ChatService, value: Row, patch: { title?: string; summary?: st
     title,
     title_status: patch.title !== undefined || patch.body !== undefined ? nextTitleStatus(value, patch.title, body) : value.title_status,
     summary,
-    body_json: JSON.stringify(body),
     state: patch.state ?? value.state,
     origin: patch.origin,
     version: value.version + 1,
     updated_at: at,
     last_active_at: patch.active === false ? value.last_active_at : at,
   }
-  s.db.prepare('UPDATE assistant_topics SET title=?,title_status=?,summary=?,body_json=?,context=?,state=?,origin=?,version=?,updated_at=?,last_active_at=? WHERE id=? AND owner_id=? AND version=?')
-    .run(next.title, next.title_status, next.summary, next.body_json, body.context, next.state, next.origin, next.version, next.updated_at, next.last_active_at, value.id, s.c.actor.id, value.version)
+  s.db.prepare('UPDATE assistant_topics SET title=?,title_status=?,summary=?,context=?,state=?,origin=?,version=?,updated_at=?,last_active_at=? WHERE id=? AND owner_id=? AND version=?')
+    .run(next.title, next.title_status, next.summary, body.context, next.state, next.origin, next.version, next.updated_at, next.last_active_at, value.id, s.c.actor.id, value.version)
   syncTopicEntries(s.db, value.id, body, next.version, at)
   const updated = row(s, value.id)
   revision(s, view(s, updated))
@@ -254,7 +253,7 @@ export function createTopic(s: ChatService, input: AssistantTopicInput, origin: 
   if (existing) fail('INVALID_STATE')
   const id = randomUUID(), at = now()
   s.db.prepare('INSERT INTO assistant_topics(id,owner_id,assistant_id,title,title_status,summary,body_json,context,state,origin,version,created_at,updated_at,last_active_at) VALUES(?,?,?,?,?,?,?,?,\'active\',?,1,?,?,?)')
-    .run(id, s.c.actor.id, input.assistantId, input.title, titleStatus, input.summary, JSON.stringify(body), String(body.context), origin, at, at, at)
+    .run(id, s.c.actor.id, input.assistantId, input.title, titleStatus, input.summary, '{}', String(body.context), origin, at, at, at)
   if (planned) saveTopicEntries(s.db, id, planned.entries, 1, at)
   else syncTopicEntries(s.db, id, body, 1, at)
   const created = row(s, id)
@@ -296,12 +295,12 @@ function applyVerbTopicPatch(s: ChatService, current: Row, patch: AssistantTopic
   const accept = changedSections(before, body) >= 1
   const title = patch.title && !sameTitle(patch.title, current.title) ? patch.title : undefined
   saveTopicEntries(s.db, current.id, planned.entries, version, at)
-  const changed = s.db.prepare('UPDATE assistant_topics SET title=?,title_status=?,summary=?,body_json=?,context=?,origin=?,version=?,updated_at=?,last_active_at=? WHERE id=? AND owner_id=? AND version=?')
+  const changed = s.db.prepare('UPDATE assistant_topics SET title=?,title_status=?,summary=?,context=?,origin=?,version=?,updated_at=?,last_active_at=? WHERE id=? AND owner_id=? AND version=?')
     .run(
       accept && title ? title : current.title,
       nextTitleStatus(current, accept ? title : undefined, body),
       accept && patch.summary ? patch.summary : current.summary,
-      JSON.stringify(body), context, origin, version, at, at, current.id, s.c.actor.id, current.version,
+      context, origin, version, at, at, current.id, s.c.actor.id, current.version,
     )
   if (changed.changes !== 1) fail('VERSION_CONFLICT')
   const updated = row(s, current.id)
