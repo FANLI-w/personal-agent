@@ -56,7 +56,7 @@ export function activeTopicEntries(db: DatabaseSync, topicId: string): TopicEntr
  */
 export function topicSlices(entries: readonly TopicEntryRow[]): TopicSlices {
   const active = (section: Section) => entries
-    .filter(entry => entry.section === section)
+    .filter(entry => entry.section === section && entry.status === 'active')
     .sort((left, right) => Number(left.position) - Number(right.position))
   return {
     decisions: active('decision').slice(-3).map(entry => String(entry.text)),
