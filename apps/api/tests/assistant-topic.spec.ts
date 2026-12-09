@@ -55,6 +55,7 @@ it('creates one active topic, versions edits and keeps closed topics readable', 
   expect(created.status, created.text).toBe(201)
   const topic = created.value.data
   expect(topic).toMatchObject({ state: 'active', titleStatus: 'final', origin: 'owner', version: 1, allowedActions: ['edit', 'close'] })
+  expect(topic).toMatchObject({ context: '', entries: [] })
 
   const duplicate = await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '第二个话题', summary: '不应创建', body: empty })
   expect(duplicate.status, duplicate.text).toBe(409)
@@ -303,6 +304,14 @@ it('applies a verb patch by short id and keeps the body projection', { timeout: 
     next: ['补跑并核对'],
     constraints: [],
   })
+  expect(saved.context).toBe('第四轮')
+  expect(saved.entries.map((entry: { section: string; text: string; status: string; resolution: string | null }) => ({
+    section: entry.section, text: entry.text, status: entry.status, resolution: entry.resolution,
+  }))).toEqual(expect.arrayContaining([
+    { section: 'decision', text: '固定随机种子', status: 'active', resolution: null },
+    { section: 'constraint', text: '不出组', status: 'resolved', resolution: 'obsolete' },
+    { section: 'next', text: '补跑并核对', status: 'active', resolution: null },
+  ]))
   const rows = s.db.prepare('SELECT section,text,status,resolution,source_id FROM assistant_topic_entries WHERE topic_id=? ORDER BY section,position')
     .all(topic.id).map(row => ({ ...row }))
   expect(rows).toContainEqual({ section: 'constraint', text: '不出组', status: 'resolved', resolution: 'obsolete', source_id: null })

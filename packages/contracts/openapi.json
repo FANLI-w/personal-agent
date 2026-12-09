@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Research Agent Platform B0 contract",
-    "version": "0.65.0"
+    "version": "0.66.0"
   },
   "paths": {
     "/api/v1/library/repository": {
@@ -38333,6 +38333,76 @@
                           "minLength": 1,
                           "maxLength": 300
                         },
+                        "context": {
+                          "default": "",
+                          "type": "string",
+                          "maxLength": 400
+                        },
+                        "entries": {
+                          "default": [],
+                          "maxItems": 100,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                              },
+                              "section": {
+                                "type": "string",
+                                "enum": [
+                                  "decision",
+                                  "open_question",
+                                  "next",
+                                  "constraint"
+                                ]
+                              },
+                              "text": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "active",
+                                  "resolved",
+                                  "revoked"
+                                ]
+                              },
+                              "resolution": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "superseded",
+                                      "done",
+                                      "obsolete"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "position": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "section",
+                              "text",
+                              "status",
+                              "resolution",
+                              "position"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
                         "body": {
                           "type": "object",
                           "properties": {
@@ -38525,6 +38595,8 @@
                         "title",
                         "titleStatus",
                         "summary",
+                        "context",
+                        "entries",
                         "body",
                         "state",
                         "origin",
@@ -38549,6 +38621,8 @@
                     "title": "synthetic",
                     "titleStatus": "provisional",
                     "summary": "synthetic",
+                    "context": "",
+                    "entries": [],
                     "body": {
                       "context": "",
                       "decisions": [],
@@ -38761,6 +38835,76 @@
                           "minLength": 1,
                           "maxLength": 300
                         },
+                        "context": {
+                          "default": "",
+                          "type": "string",
+                          "maxLength": 400
+                        },
+                        "entries": {
+                          "default": [],
+                          "maxItems": 100,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                              },
+                              "section": {
+                                "type": "string",
+                                "enum": [
+                                  "decision",
+                                  "open_question",
+                                  "next",
+                                  "constraint"
+                                ]
+                              },
+                              "text": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "active",
+                                  "resolved",
+                                  "revoked"
+                                ]
+                              },
+                              "resolution": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "superseded",
+                                      "done",
+                                      "obsolete"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "position": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "section",
+                              "text",
+                              "status",
+                              "resolution",
+                              "position"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
                         "body": {
                           "type": "object",
                           "properties": {
@@ -38953,6 +39097,8 @@
                         "title",
                         "titleStatus",
                         "summary",
+                        "context",
+                        "entries",
                         "body",
                         "state",
                         "origin",
@@ -38977,6 +39123,8 @@
                     "title": "synthetic",
                     "titleStatus": "provisional",
                     "summary": "synthetic",
+                    "context": "",
+                    "entries": [],
                     "body": {
                       "context": "",
                       "decisions": [],
@@ -39378,6 +39526,76 @@
                           "minLength": 1,
                           "maxLength": 300
                         },
+                        "context": {
+                          "default": "",
+                          "type": "string",
+                          "maxLength": 400
+                        },
+                        "entries": {
+                          "default": [],
+                          "maxItems": 100,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                              },
+                              "section": {
+                                "type": "string",
+                                "enum": [
+                                  "decision",
+                                  "open_question",
+                                  "next",
+                                  "constraint"
+                                ]
+                              },
+                              "text": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "active",
+                                  "resolved",
+                                  "revoked"
+                                ]
+                              },
+                              "resolution": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "superseded",
+                                      "done",
+                                      "obsolete"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "position": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "section",
+                              "text",
+                              "status",
+                              "resolution",
+                              "position"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
                         "body": {
                           "type": "object",
                           "properties": {
@@ -39570,6 +39788,8 @@
                         "title",
                         "titleStatus",
                         "summary",
+                        "context",
+                        "entries",
                         "body",
                         "state",
                         "origin",
@@ -39594,6 +39814,8 @@
                     "title": "synthetic",
                     "titleStatus": "provisional",
                     "summary": "synthetic",
+                    "context": "",
+                    "entries": [],
                     "body": {
                       "context": "",
                       "decisions": [],
@@ -39849,6 +40071,76 @@
                           "minLength": 1,
                           "maxLength": 300
                         },
+                        "context": {
+                          "default": "",
+                          "type": "string",
+                          "maxLength": 400
+                        },
+                        "entries": {
+                          "default": [],
+                          "maxItems": 100,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                              },
+                              "section": {
+                                "type": "string",
+                                "enum": [
+                                  "decision",
+                                  "open_question",
+                                  "next",
+                                  "constraint"
+                                ]
+                              },
+                              "text": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "active",
+                                  "resolved",
+                                  "revoked"
+                                ]
+                              },
+                              "resolution": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "superseded",
+                                      "done",
+                                      "obsolete"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "position": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "section",
+                              "text",
+                              "status",
+                              "resolution",
+                              "position"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
                         "body": {
                           "type": "object",
                           "properties": {
@@ -40041,6 +40333,8 @@
                         "title",
                         "titleStatus",
                         "summary",
+                        "context",
+                        "entries",
                         "body",
                         "state",
                         "origin",
@@ -40065,6 +40359,8 @@
                     "title": "synthetic",
                     "titleStatus": "provisional",
                     "summary": "synthetic",
+                    "context": "",
+                    "entries": [],
                     "body": {
                       "context": "",
                       "decisions": [],
@@ -40320,6 +40616,76 @@
                           "minLength": 1,
                           "maxLength": 300
                         },
+                        "context": {
+                          "default": "",
+                          "type": "string",
+                          "maxLength": 400
+                        },
+                        "entries": {
+                          "default": [],
+                          "maxItems": 100,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                              },
+                              "section": {
+                                "type": "string",
+                                "enum": [
+                                  "decision",
+                                  "open_question",
+                                  "next",
+                                  "constraint"
+                                ]
+                              },
+                              "text": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "active",
+                                  "resolved",
+                                  "revoked"
+                                ]
+                              },
+                              "resolution": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "superseded",
+                                      "done",
+                                      "obsolete"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "position": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "section",
+                              "text",
+                              "status",
+                              "resolution",
+                              "position"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
                         "body": {
                           "type": "object",
                           "properties": {
@@ -40512,6 +40878,8 @@
                         "title",
                         "titleStatus",
                         "summary",
+                        "context",
+                        "entries",
                         "body",
                         "state",
                         "origin",
@@ -40536,6 +40904,8 @@
                     "title": "synthetic",
                     "titleStatus": "provisional",
                     "summary": "synthetic",
+                    "context": "",
+                    "entries": [],
                     "body": {
                       "context": "",
                       "decisions": [],
@@ -40751,6 +41121,76 @@
                               "minLength": 1,
                               "maxLength": 300
                             },
+                            "context": {
+                              "default": "",
+                              "type": "string",
+                              "maxLength": 400
+                            },
+                            "entries": {
+                              "default": [],
+                              "maxItems": 100,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                  },
+                                  "section": {
+                                    "type": "string",
+                                    "enum": [
+                                      "decision",
+                                      "open_question",
+                                      "next",
+                                      "constraint"
+                                    ]
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 300
+                                  },
+                                  "status": {
+                                    "type": "string",
+                                    "enum": [
+                                      "active",
+                                      "resolved",
+                                      "revoked"
+                                    ]
+                                  },
+                                  "resolution": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "superseded",
+                                          "done",
+                                          "obsolete"
+                                        ]
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "position": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "section",
+                                  "text",
+                                  "status",
+                                  "resolution",
+                                  "position"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
                             "body": {
                               "type": "object",
                               "properties": {
@@ -40943,6 +41383,8 @@
                             "title",
                             "titleStatus",
                             "summary",
+                            "context",
+                            "entries",
                             "body",
                             "state",
                             "origin",
@@ -40984,6 +41426,76 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "maxLength": 300
+                              },
+                              "context": {
+                                "default": "",
+                                "type": "string",
+                                "maxLength": 400
+                              },
+                              "entries": {
+                                "default": [],
+                                "maxItems": 100,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                    },
+                                    "section": {
+                                      "type": "string",
+                                      "enum": [
+                                        "decision",
+                                        "open_question",
+                                        "next",
+                                        "constraint"
+                                      ]
+                                    },
+                                    "text": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    },
+                                    "status": {
+                                      "type": "string",
+                                      "enum": [
+                                        "active",
+                                        "resolved",
+                                        "revoked"
+                                      ]
+                                    },
+                                    "resolution": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "enum": [
+                                            "superseded",
+                                            "done",
+                                            "obsolete"
+                                          ]
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "position": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "section",
+                                    "text",
+                                    "status",
+                                    "resolution",
+                                    "position"
+                                  ],
+                                  "additionalProperties": false
+                                }
                               },
                               "body": {
                                 "type": "object",
@@ -41177,6 +41689,8 @@
                               "title",
                               "titleStatus",
                               "summary",
+                              "context",
+                              "entries",
                               "body",
                               "state",
                               "origin",
@@ -41210,6 +41724,8 @@
                       "title": "synthetic",
                       "titleStatus": "provisional",
                       "summary": "synthetic",
+                      "context": "",
+                      "entries": [],
                       "body": {
                         "context": "",
                         "decisions": [],
@@ -93463,7 +93979,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.65.0"
+                          "const": "0.66.0"
                         },
                         "checks": {
                           "type": "object",
@@ -93522,7 +94038,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.65.0",
+                    "contractVersion": "0.66.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",
@@ -93696,7 +94212,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.65.0"
+                          "const": "0.66.0"
                         },
                         "checks": {
                           "type": "object",
@@ -93755,7 +94271,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.65.0",
+                    "contractVersion": "0.66.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",
@@ -93907,7 +94423,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.65.0"
+                          "const": "0.66.0"
                         },
                         "checks": {
                           "type": "object",
@@ -93966,7 +94482,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.65.0",
+                    "contractVersion": "0.66.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",

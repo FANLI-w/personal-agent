@@ -35,12 +35,25 @@ export const AssistantTopicBody = z.strictObject({
 })
 export const emptyAssistantTopicBody = AssistantTopicBody.parse({})
 
+/** One topic assertion. Entries are the read source; body stays as a legacy projection. */
+export const AssistantTopicEntry = z.strictObject({
+  id: Id,
+  section: z.enum(['decision', 'open_question', 'next', 'constraint']),
+  text: z.string().trim().min(1).max(300),
+  status: z.enum(['active', 'resolved', 'revoked']),
+  resolution: z.enum(['superseded', 'done', 'obsolete']).nullable(),
+  position: z.number().int().nonnegative(),
+})
+
 export const AssistantTopic = z.strictObject({
   id: Id,
   assistantId: Id,
   title: z.string().trim().min(1).max(60),
   titleStatus: AssistantTopicTitleStatus,
   summary: z.string().trim().min(1).max(300),
+  /** Defaults keep revisions written before the entry migration readable. */
+  context: z.string().trim().max(400).default(''),
+  entries: z.array(AssistantTopicEntry).max(100).default([]),
   body: AssistantTopicBody,
   state: AssistantTopicState,
   origin: AssistantTopicOrigin,
