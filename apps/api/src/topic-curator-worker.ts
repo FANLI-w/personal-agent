@@ -10,6 +10,7 @@ import { ApiError } from './errors.js'
 import { applyTopicPatch, createTopic, pauseActiveTopic } from './assistant-topics.js'
 import { personalModelKey, personalModelRuntime } from './personal-models.js'
 import { curatorSystem } from './topic-curator-prompt.js'
+import { renderTopicBody, topicEntries } from './topic-store.js'
 import { applyRelationshipCuration, expireRelationshipMemories, privateRelationshipMessage, relationshipCuratorInput, relationshipCuratorSystem, topicRelationshipSourcesCurrent, trackTopicRelationshipSources } from './assistant-relationship-memory.js'
 import { applyOutreachCuration, expireOutreachDrafts, outreachCuratorInput, outreachCuratorSystem } from './assistant-outreach.js'
 import { waitForWorkerDatabase } from './worker-database.js'
@@ -181,9 +182,11 @@ export class TopicCuratorWorker {
       return { currentTopic: null, messages, relationship, outreach: undefined, relationshipOnly: true as const }
     }
 
-    const topic = service.db.prepare("SELECT id,version,title,summary,body_json FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state='active'").get(job.owner_id, job.assistant_id) as
-      { id: string; version: number; title: string; summary: string; body_json: string } | undefined
-    const currentTopic = topic && topicRelationshipSourcesCurrent(service, topic.id) ? { id: topic.id, version: topic.version, title: topic.title, summary: topic.summary, body: JSON.parse(topic.body_json) as unknown } : null
+    const topic = service.db.prepare("SELECT id,version,title,summary,context FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state='active'").get(job.owner_id, job.assistant_id) as
+      { id: string; version: number; title: string; summary: string; context: string } | undefined
+    const currentTopic = topic && topicRelationshipSourcesCurrent(service, topic.id)
+      ? { id: topic.id, version: topic.version, title: topic.title, summary: topic.summary, body: renderTopicBody(String(topic.context), topicEntries(service.db, topic.id)) as unknown }
+      : null
     const currentIds = (request.continuous?.messageIds ?? [input.id]).slice(-9)
     const ids = service.db.prepare('SELECT id FROM chat_messages WHERE conversation_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?')
       .all(job.conversation_id, input.sequence, Math.max(0, 9 - currentIds.length)).map(value => String(value.id)).reverse()

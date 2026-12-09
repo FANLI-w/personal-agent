@@ -271,6 +271,45 @@ it('reads the active topic slices from entries and keeps the old caps', { timeou
   expect(reference()?.decisions).toEqual(['结论 1', '结论 2', '结论 3'])
 })
 
+it('applies a verb patch by short id and keeps the body projection', { timeout: 30000 }, async () => {
+  const s = await fixture(), owner = await s.member('owner')
+  const created = await s.call('createAssistantTopic', owner, {
+    assistantId: owner.agentId, title: 'A17', summary: '校对',
+    body: {
+      context: '第三轮',
+      decisions: [{ text: '用多重插补', status: 'confirmed' }, { text: '旧方案', status: 'superseded' }],
+      openQuestions: ['种子'], next: ['补跑'], constraints: ['不出组'],
+    },
+  })
+  expect(created.status, created.text).toBe(201)
+  const topic = created.value.data
+  const service = new ChatService(serviceFor(s.db, owner.id, s.config).c, s.config)
+  const updated = applyTopicPatch(service, {
+    topicId: topic.id, baseVersion: 1, title: 'A17 校对', summary: '校对缺失值',
+    body: {
+      context: '第四轮',
+      add: [{ section: 'decision', text: '固定随机种子', sourceMessageId: 'msg_synthetic' }],
+      replace: [{ id: 'n1', text: '补跑并核对' }],
+      retire: [{ id: 'c1', resolution: 'obsolete' }],
+    },
+  } as never, { agent: 'assistant' })
+  expect(updated.version).toBe(2)
+  const saved = (await s.call('assistantTopic', owner, null, { id: topic.id })).value.data
+  expect(saved).toMatchObject({ title: 'A17 校对', titleStatus: 'provisional' })
+  expect(saved.body).toMatchObject({
+    context: '第四轮',
+    decisions: [{ text: '用多重插补', status: 'confirmed' }, { text: '旧方案', status: 'superseded' }, { text: '固定随机种子', status: 'confirmed' }],
+    openQuestions: ['种子'],
+    next: ['补跑并核对'],
+    constraints: [],
+  })
+  const rows = s.db.prepare('SELECT section,text,status,resolution,source_id FROM assistant_topic_entries WHERE topic_id=? ORDER BY section,position')
+    .all(topic.id).map(row => ({ ...row }))
+  expect(rows).toContainEqual({ section: 'constraint', text: '不出组', status: 'resolved', resolution: 'obsolete', source_id: null })
+  expect(rows).toContainEqual({ section: 'decision', text: '固定随机种子', status: 'active', resolution: null, source_id: 'msg_synthetic' })
+  expect(rows).toContainEqual({ section: 'next', text: '补跑并核对', status: 'active', resolution: null, source_id: null })
+})
+
 it('fits the topic index under its own budget and the reply reserve', { timeout: 30000 }, async () => {
   const prompt = JSON.stringify({ currentRequest: { messageIds: ['m1'] } })
   const entries = Array.from({ length: 20 }, (_, index) => ({ id: `topic_${index}`, title: `话题${index}`, summary: '摘'.repeat(40), state: 'active' as const }))

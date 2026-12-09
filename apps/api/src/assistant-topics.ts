@@ -13,7 +13,8 @@ import type { ActorFacts } from '@research-agent-platform/constitution'
 import { fail } from './errors.js'
 import { assertAllowed } from './subjects.js'
 import type { ChatService, ChatRequest } from './chat.js'
-import { syncTopicEntries } from './topic-store.js'
+import { isVerbPatch, planTopicPatch, TopicVerbPatch } from './topic-patch.js'
+import { renderTopicBody, saveTopicEntries, syncTopicEntries, topicEntries } from './topic-store.js'
 
 export const assistantTopicCommands = Object.keys(assistantTopicRoutes)
 
@@ -39,7 +40,7 @@ export type AssistantTopicPatch = {
   baseVersion?: number
   title?: string
   summary?: string
-  body?: Partial<AssistantTopicBody>
+  body?: Partial<AssistantTopicBody> | TopicVerbPatch
 }
 
 const now = () => new Date().toISOString()
@@ -233,12 +234,45 @@ export function applyTopicPatch(s: ChatService, patch: AssistantTopicPatch, subj
   const current = row(s, patch.topicId)
   if (current.state === 'closed') fail('INVALID_STATE')
   if (patch.baseVersion !== undefined && current.version !== patch.baseVersion) fail('VERSION_CONFLICT')
+  if (isVerbPatch(patch.body)) {
+    const parsed = TopicVerbPatch.safeParse(patch.body)
+    if (!parsed.success) fail('VALIDATION_ERROR')
+    return applyVerbTopicPatch(s, current, patch, parsed.data)
+  }
   const before = bodyOf(current), body = curatorBody(before, patch.body ?? {})
   // Any substantive body change may retitle or resummarize: convergence is the
   // model's judgment, while the server only drops a title that did not change.
   const accept = changedSections(before, body) >= 1
   const title = patch.title && !sameTitle(patch.title, current.title) ? patch.title : undefined
   return write(s, current, { title: accept ? title : undefined, summary: accept ? patch.summary : undefined, body, origin: 'curator' })
+}
+
+/**
+ * Verb path: rows change by id, then body_json is rendered for old readers.
+ * The caller's transaction is the atomic boundary; a version race rolls back
+ * the entry writes together with the topic row.
+ */
+function applyVerbTopicPatch(s: ChatService, current: Row, patch: AssistantTopicPatch, verbs: TopicVerbPatch) {
+  const at = now(), version = current.version + 1
+  const before = bodyOf(current)
+  const planned = planTopicPatch(topicEntries(s.db, current.id), verbs)
+  const context = planned.context ?? before.context
+  const body = renderTopicBody(context, planned.entries)
+  assertBody(body)
+  const accept = changedSections(before, body) >= 1
+  const title = patch.title && !sameTitle(patch.title, current.title) ? patch.title : undefined
+  saveTopicEntries(s.db, current.id, planned.entries, version, at)
+  const changed = s.db.prepare('UPDATE assistant_topics SET title=?,title_status=?,summary=?,body_json=?,context=?,origin=?,version=?,updated_at=?,last_active_at=? WHERE id=? AND owner_id=? AND version=?')
+    .run(
+      accept && title ? title : current.title,
+      nextTitleStatus(current, accept ? title : undefined, body),
+      accept && patch.summary ? patch.summary : current.summary,
+      JSON.stringify(body), context, 'curator', version, at, at, current.id, s.c.actor.id, current.version,
+    )
+  if (changed.changes !== 1) fail('VERSION_CONFLICT')
+  const updated = row(s, current.id)
+  revision(s, view(updated))
+  return updated
 }
 
 /** Curator switching topics pauses the old active one; closed topics are never injected. */
