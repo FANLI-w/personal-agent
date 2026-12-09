@@ -13,7 +13,7 @@ import type { ActorFacts } from '@research-agent-platform/constitution'
 import { fail } from './errors.js'
 import { assertAllowed } from './subjects.js'
 import type { ChatService, ChatRequest } from './chat.js'
-import { syncTopicEntries } from './topic-entries.js'
+import { syncTopicEntries } from './topic-store.js'
 
 export const assistantTopicCommands = Object.keys(assistantTopicRoutes)
 

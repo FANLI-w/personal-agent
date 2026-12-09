@@ -6,6 +6,23 @@ type Section = 'decision' | 'open_question' | 'next' | 'constraint'
 type EntryStatus = 'active' | 'resolved' | 'revoked'
 type Resolution = 'superseded' | 'done' | 'obsolete' | null
 
+/** One active row as injection reads it. */
+export type TopicEntryRow = {
+  section: Section
+  text: string
+  status: EntryStatus
+  resolution: Resolution
+  position: number
+}
+
+/** The four prompt slices; caps mirror the previous body-based rendering. */
+export type TopicSlices = {
+  decisions: string[]
+  constraints: string[]
+  next: string[]
+  openQuestions: string[]
+}
+
 export type DesiredEntry = {
   section: Section
   text: string
@@ -25,6 +42,29 @@ type StoredEntry = {
 
 const normalize = (text: string) => text.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
 const keyOf = (section: Section, text: string) => `${section}\u0000${normalize(text)}`
+
+/** Active rows only: resolved and revoked entries never enter the prompt. */
+export function activeTopicEntries(db: DatabaseSync, topicId: string): TopicEntryRow[] {
+  return db.prepare("SELECT section,text,status,resolution,position FROM assistant_topic_entries WHERE topic_id=? AND status='active'")
+    .all(topicId) as TopicEntryRow[]
+}
+
+/**
+ * Ordering and caps live here so injection has one implementation: decisions and
+ * constraints take the newest three, next the first five and open questions the
+ * first three. Changing a cap is a prompt change, not a storage change.
+ */
+export function topicSlices(entries: readonly TopicEntryRow[]): TopicSlices {
+  const active = (section: Section) => entries
+    .filter(entry => entry.section === section)
+    .sort((left, right) => Number(left.position) - Number(right.position))
+  return {
+    decisions: active('decision').slice(-3).map(entry => String(entry.text)),
+    constraints: active('constraint').slice(-3).map(entry => String(entry.text)),
+    next: active('next').slice(0, 5).map(entry => String(entry.text)),
+    openQuestions: active('open_question').slice(0, 3).map(entry => String(entry.text)),
+  }
+}
 
 /**
  * The body stays authoritative during the transition. Each section becomes rows:

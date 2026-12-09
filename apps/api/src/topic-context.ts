@@ -2,6 +2,7 @@ import type { AssistantTopicState } from '@research-agent-platform/contracts'
 import type { ChatService } from './chat.js'
 import { chatInputTokenBound, chatReplyTokenReserve } from './chat-model-input.js'
 import { topicRelationshipSourcesCurrent } from './assistant-relationship-memory.js'
+import { activeTopicEntries, topicSlices, type TopicSlices } from './topic-store.js'
 
 /**
  * The active topic is selected by lifecycle, not by similarity: one personal
@@ -41,27 +42,14 @@ const personalAgent = (s: ChatService, assistantId: string) => {
 }
 
 type ActiveRow = { id: string; version: number; title: string; summary: string; last_active_at: string }
-type EntryRow = { section: string; text: string; position: number }
 
-/**
- * These caps mirror the previous body-based slices, so switching the read source
- * does not change the prompt: active rows are ordered by body position;
- * decisions and constraints take the newest three, next the first five and open
- * questions the first three.
- */
-const contextOf = (row: ActiveRow, entries: EntryRow[]): TopicContext => {
-  const active = (section: string) => entries.filter(entry => entry.section === section).sort((left, right) => Number(left.position) - Number(right.position))
-  return {
-    id: String(row.id),
-    version: Number(row.version),
-    title: String(row.title),
-    summary: String(row.summary),
-    decisions: active('decision').slice(-3).map(entry => String(entry.text)),
-    constraints: active('constraint').slice(-3).map(entry => String(entry.text)),
-    next: active('next').slice(0, 5).map(entry => String(entry.text)),
-    openQuestions: active('open_question').slice(0, 3).map(entry => String(entry.text)),
-  }
-}
+const contextOf = (row: ActiveRow, slices: TopicSlices): TopicContext => ({
+  id: String(row.id),
+  version: Number(row.version),
+  title: String(row.title),
+  summary: String(row.summary),
+  ...slices,
+})
 
 const clipSummary = (summary: string) => {
   const chars = Array.from(summary)
@@ -70,8 +58,8 @@ const clipSummary = (summary: string) => {
 
 /**
  * Reference shape for one chat turn. A recently written active topic supplies its
- * body. When requested, the index supplies titles and summaries of active and
- * paused topics for the chat model to judge relevance.
+ * four slices from the entry table. When requested, the index supplies titles and
+ * summaries of active and paused topics for the chat model to judge relevance.
  */
 export function topicReference(s: ChatService, assistantId: string, conversationKind: string,
   options: { now?: number; includeIndex?: boolean } = {}): TopicReference | undefined {
@@ -80,8 +68,7 @@ export function topicReference(s: ChatService, assistantId: string, conversation
     .get(s.c.actor.id, assistantId) as ActiveRow | undefined
   const reference: TopicReference = {}
   if (active && topicRelationshipSourcesCurrent(s, active.id) && Date.parse(active.last_active_at) >= (options.now ?? Date.now()) - freshMs) {
-    const entries = s.db.prepare("SELECT section,text,position FROM assistant_topic_entries WHERE topic_id=? AND status='active'").all(active.id) as EntryRow[]
-    reference.topic = contextOf(active, entries)
+    reference.topic = contextOf(active, topicSlices(activeTopicEntries(s.db, active.id)))
   }
   if (options.includeIndex) {
     const rows = s.db.prepare("SELECT id,title,summary,state,count(*) OVER () AS total FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state IN ('active','paused') ORDER BY last_active_at DESC,id DESC LIMIT ?")
