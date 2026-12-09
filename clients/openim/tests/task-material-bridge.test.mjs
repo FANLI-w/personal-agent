@@ -15,8 +15,14 @@ const require = createRequire(import.meta.url), client = fileURLToPath(new URL('
 const accountIdentity = 'a'.repeat(64);
 const esbuild = createRequire(require.resolve('vite'))('esbuild');
 const bundled = await esbuild.build({ entryPoints: [path.join(client, 'electron/main/taskDshManage.ts')], bundle: true, platform: 'node', format: 'cjs', write: false,
-  external: ['electron', './localDshRuntime', '@research-agent-platform/research-skills/import'],
-  plugins: [{ name: 'isolated-window-authority', setup(build) { build.onLoad({filter:/teamLibraryManage\.ts$/},()=>({contents:'export const teamLibraryContext=e=>globalThis.teamLibraryFixture(e);',loader:'js'}));build.onLoad({ filter: /localFolderManage\.ts$/ }, () => ({ contents: 'export const authority=e=>({contents:e.sender});', loader: 'js' })); } }],
+  external: ['electron', './localDshRuntime', '@research-agent-platform/research-skills/import', 'adm-zip', 'pdfjs-dist/*', 'web-streams-polyfill/dist/ponyfill.js'],
+  plugins: [{ name: 'isolated-window-authority', setup(build) {
+    build.onLoad({filter:/teamLibraryManage\.ts$/},()=>({contents:'export const teamLibraryContext=e=>globalThis.teamLibraryFixture(e);',loader:'js'}));
+    build.onLoad({ filter: /localFolderManage\.ts$/ }, () => ({
+      contents: "export const authority=e=>({contents:e.sender}); export { parseLocalDocument as parseIsolatedLocalDocument } from '../utils/localFolderParser';",
+      resolveDir: path.join(client, 'electron', 'main'), loader: 'js',
+    }));
+  } }],
 });
 const runtimeCode = buildLocalDshRuntime(client).outputFiles[0].text;
 async function fixture(t, library, kind = "research", {
@@ -71,7 +77,7 @@ async function fixture(t, library, kind = "research", {
     setInterval:(fn,ms)=>{const id=setInterval(fn,ms);timers.push(id);ticks.push(fn);return id;},clearInterval});
   t.after(()=>timers.forEach(clearInterval));
   const mod={exports:{}};
-  vm.runInNewContext(bundled.outputFiles[0].text,{module:mod,exports:mod.exports,teamLibraryFixture:()=>library,require:id=>id==='electron'?electron:id==='./localDshRuntime'?runtime.exports:require(id),process,Buffer,TextEncoder,TextDecoder,URL,URLSearchParams,setTimeout,clearTimeout},
+  vm.runInNewContext(bundled.outputFiles[0].text,{module:mod,exports:mod.exports,teamLibraryFixture:()=>library,require:id=>id==='electron'?electron:id==='./localDshRuntime'?runtime.exports:require(id),process,Buffer,TextEncoder,TextDecoder,URL,URLSearchParams,AbortSignal,setTimeout,clearTimeout},
     {importModuleDynamically:vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER});
   const account={metadata:{memberId:'member_A'},identity:accountIdentity,lease:'one',csrf:'synthetic',valid:async()=>{if(!valid)throw Error('expired');},request:url=>respond(raw=>{
     requests.push(url);
@@ -80,9 +86,9 @@ async function fixture(t, library, kind = "research", {
     if(url.endsWith('/deliverables') || url.endsWith('/result')){submissions.push(body);if(loseSubmit){loseSubmit=false;throw Error('response lost');}if(body.workbenchRequestId)job.status='awaiting_review';return{data:{id:'delivery'}};}
     if(url==='/api/v1/health/ready')return{data:{status:'ok',contractVersion:'0.38.0'}};
     if(url==='/api/v1/tasks/synthetic-task')return{data:{task:{title:'Synthetic task',goal:'Local work',version:1,allowedActions:canSubmit?['submit']:[]},deliverables:submissions.map(item=>({sources:item.sources}))}};
-    if(url==='/api/v1/me/workbench-jobs')return{data:job&&!['awaiting_review','blocked'].includes(job.status)?[{taskId:target.taskId,requestId:job.requestId}]:[]};
+    if(url.startsWith('/api/v1/me/workbench-jobs'))return{data:job&&!['awaiting_review','blocked'].includes(job.status)?[{taskId:target.taskId,requestId:job.requestId}]:[]};
     if(rejectsSetupProtocol(url))return {error:{code:'VALIDATION_ERROR'}};
-    if(url.startsWith('/api/v1/me/workbench-setups?'))return {data:setup&&(!setup.workspaceReady||setup.source||setup.chatSource)?[{taskId:target.taskId,requestId:setup.requestId}]:[]};
+    if(url.startsWith('/api/v1/me/workbench-setups?'))return {data:setup&&!job&&(!setup.workspaceReady||setup.source||setup.chatSource)?[{taskId:target.taskId,requestId:setup.requestId}]:[]};
     if(url.split('?')[0].endsWith('/workbench-setup')){
       setupRequests.push(body);
       assert.equal(body.requestId,setup.requestId);
@@ -113,7 +119,7 @@ async function fixture(t, library, kind = "research", {
         ? {withdrawn:receipt.withdrawn??false,message:{id,conversationId:'assistant-chat'}}
         : {kind:receipt.result?'result':'workbench_result',taskId:target.taskId,receipt:{sources:[receipt.source]}}};
     }
-    const deliveredFile=/^\/api\/v1\/research-library\/files\/(fixture-(?:v[12]|word-(?:source|result)))(?:\/content\?)?/.exec(url);
+    const deliveredFile=/^\/api\/v1\/research-library\/files\/(fixture-(?:v[12]|word-(?:source|result)|output))(?:\/content\?)?/.exec(url);
     if(deliveredFile){
       const value=fileResults.get(deliveredFile[1]);
       if(url.includes('/content?'))return value.bytes;
@@ -147,7 +153,7 @@ async function fixture(t, library, kind = "research", {
     grant:value=>job={...value}, permission:value=>permission=value, workDirectory:()=>workDirectory,
     setup:value=>{setup={...value};if(value.chatSource)knownChatSource=value.chatSource;}, setupRequests, createdSessions,
     pass:(id='member_A')=>invoke('local-dsh-run-pending-assistant-workbench-jobs',id),
-    save:doc=>hooks.taskOutput(sessionId,doc),
+    save:doc=>hooks.taskOutput(sessionId,doc), sources:()=>hooks.taskSources(sessionId),
     tick:async()=>{ticks.forEach(fn=>fn());const end=Date.now()+3000;while(execution?.phase!=='finished'&&Date.now()<end)await new Promise(resolve=>setTimeout(resolve,10));},
     prompts, blocked, uploaded,
     finish:(requestId)=>{events.push({type:'turn/start',seq:1,data:{turn:1}},{type:'user/message',seq:2,data:{source:{kind:'user',rpcId:requestId}}},
@@ -311,6 +317,9 @@ test('native Word file actions use the authorized original and exact submitted v
     {type:'user/message',seq:2,data:{source:{kind:'user',rpcId:requestId}}},
     {type:'turn/end',seq:3,data:{reason:{kind:'completed'}}},
   ]);
+  f.set({hash:`#/dsh?task=${binding.taskId}&taskKind=personal&deliveryMessage=${messageId}`});
+  await f.call('task-dsh-open-delivery-session',messageId);
+  assert.equal(f.selectedSessions.at(-1).sessionId,sessionId);
   const file = (kind,action,seq=kind==='source'?2:3,confirm) => f.conversationFile(kind,sessionId,seq,action,confirm);
   for (const [kind,filename] of [['source',originalName],['delivery',deliveryName]]) {
     const entry = await file(kind,'describe');
@@ -339,6 +348,51 @@ test('native Word file actions use the authorized original and exact submitted v
   f.fileResults.get(messageId).withdrawn = true;
   await assert.rejects(file('delivery','open'),/已不可用/);
   assert.deepEqual(f.opened,[...paths,paths[0]]);
+});
+
+test('presentation, spreadsheet, PDF, and TeX receipts select their exact completed native turn and file', async t => {
+  const office = part => {
+    const zip = new (require('adm-zip'))();
+    zip.addFile('[Content_Types].xml',Buffer.from('<Types/>'));
+    zip.addFile(part,Buffer.from('<fixture/>'));
+    return zip.toBuffer();
+  };
+  for (const [format, bytes] of Object.entries({pptx:office('ppt/presentation.xml'),xlsx:office('xl/workbook.xml'),
+    pdf:Buffer.from('%PDF-1.7\n%%EOF\n'), tex:Buffer.from('\\documentclass{article}\n\\begin{document}fixture\\end{document}')})) {
+    await t.test(format,async t=>{
+      const f = await fixture(t,undefined,'personal',{instruction:'打开本轮合成交付'});
+      const root = path.join(f.root,'task-workspaces',accountIdentity);
+      const directory = path.join(root,'assistant-jobs','synthetic-task');
+      await fs.mkdir(directory,{recursive:true});
+      const taskId='synthetic-task',messageId='fixture-output',sessionId=`acceptcat-job-${format}`,requestId=`request-${format}`;
+      const filename=`合成交付.${format}`, file=path.join(directory,filename);
+      const sha256=createHash('sha256').update(bytes).digest('hex');
+      const source={label:filename,locator:`research-library:${messageId}:v1:${sha256}`};
+      const receiptId='00000000-0000-0000-0000-000000000032';
+      f.worker.grant({format,requestId,status:'awaiting_review',delegation:true});
+      f.fileResults.set(messageId,{source,metadata:{version:1,filename,byteLength:bytes.length,sha256}});
+      await fs.writeFile(file,bytes);
+      await fs.writeFile(path.join(root,`personal-${taskId}.json`),JSON.stringify({kind:'personal',taskId,assistantManaged:true,sessionId,directory,sources:[]}));
+      await fs.writeFile(path.join(root,`personal-${taskId}.delivery.${receiptId}.json`),JSON.stringify({id:receiptId,done:true,
+        workbenchRequestId:requestId,sessionId,names:[filename],result:{result:{messageId,sources:[source]}}}));
+      const events=[{type:'turn/start',seq:1,data:{}},{type:'user/message',seq:2,data:{source:{kind:'user',rpcId:requestId}}},
+        {type:'turn/end',seq:3,data:{reason:{kind:'completed'}}}];
+      f.set({hash:`#/dsh?task=${taskId}&taskKind=personal&deliveryMessage=${messageId}`});
+      f.nativeHistory.set(sessionId,events);
+      await f.call('task-dsh-open-delivery-session',messageId);
+      assert.equal(f.selectedSessions.at(-1).sessionId,sessionId);
+      const action=format==='tex'?'reveal':'open';
+      const delivery=(action,seq=3)=>f.conversationFile('delivery',sessionId,seq,action);
+      assert.equal((await delivery('describe')).primary,action);
+      assert.equal(await delivery('describe',2),undefined);
+      assert.equal((await delivery(action)).done,true);
+      assert.deepEqual(action==='reveal'?f.revealed:f.opened,[await fs.realpath(file)]);
+      f.nativeHistory.delete(sessionId);
+      await assert.rejects(f.call('task-dsh-open-delivery-session',messageId),/还没有这次执行的会话/);
+      assert.equal(f.selectedSessions.length,1);
+      assert.equal(f.worker.createdSessions.length,0);
+    });
+  }
 });
 
 test('webpage handoff opens one editable session with the original HTML and full owner instructions', async t => {
@@ -795,7 +849,9 @@ test(`canonical personal job queues once on the correct account and delivers onl
   f.set({hash:'#/chat'});
   await worker.pass();
   assert.equal(worker.prompts.length,0);
-  worker.grant({...assistantGrant,format,acceptanceCriteria:`One readable ${format.toUpperCase()}.`});
+  const filename=`用户指定名称.${format}`;
+  worker.grant({...assistantGrant,format,delegation:true,outputFilename:filename,acceptanceCriteria:`One readable ${format.toUpperCase()}.`});
+  worker.setup({requestId:assistantGrant.requestId,claimToken:'setup-token',workspaceReady:false});
   f.set({hash:'#/workbench?task=synthetic-task&taskKind=personal'});
   await assert.rejects(f.call('task-dsh-prompt','Renderer provided alternate text',assistantGrant.requestId),/由工作台领取/);
   f.set({hash:'#/chat'});
@@ -806,14 +862,16 @@ test(`canonical personal job queues once on the correct account and delivers onl
   assert.equal(worker.prompts[0].requestId,assistantGrant.requestId);
   assert.ok(f.requests.includes('/api/v1/work-context/personal/synthetic-task'));
   assert.equal(f.requests.some(url=>url.endsWith('/scoped-memory')),false);
-  const filename=`workbench-${assistantGrant.requestId}.${format}`;
+  assert.ok(f.requests.includes('/api/v1/me/workbench-jobs?edit=files-v1'));
+  assert.ok(f.requests.includes('/api/v1/work/tasks/synthetic-task/workbench-setup?originals=chat-v2&edit=files-v1'));
   assert.equal(path.basename(worker.workDirectory()),'task-synthetic-task');
   assert.equal(path.basename(path.dirname(worker.workDirectory())),'20261208');
-  const saved = await worker.save({title:'Scoped workbench test',sections:[{title:'Summary',body:'Verified fixture output.'}]});
+  const saved = await worker.save({title:'Scoped workbench test',sections:[{title:'Scoped workbench test',body:'Verified fixture output.'}]});
   assert.equal(saved.filename,filename);
   const bytes = await fs.readFile(path.join(worker.workDirectory(),filename));
   const text = bundledOfficeExporter ? new (require('adm-zip'))(bytes).readAsText('word/document.xml') : bytes.toString('utf8');
   assert.match(text,/Verified fixture output/);
+  if (bundledOfficeExporter) assert.equal([...text.matchAll(/Scoped workbench test/g)].length,1);
   await fs.writeFile(path.join(worker.workDirectory(),'unrelated.docx'),fixtureDocx());
   await worker.pass();
   assert.equal(f.submissions.length,0);
@@ -838,6 +896,29 @@ test(`canonical personal job queues once on the correct account and delivers onl
   f.set({hash:'#/workbench?task=synthetic-task&taskKind=personal',original:bytes});
   assert.equal(await f.call('task-dsh-download-delivery',f.submissions[0].sources[0].locator),true);
   assert.deepEqual(await fs.readFile(path.join(f.root,'saved.pptx')),bytes);
+});
+
+test('a delegated chat original must have authorized readable content before dispatch',async t=>{
+  const original=Buffer.from('合成委托原文');
+  const chatSource={messageId:'chat-input',filename:'源材料.txt',byteLength:original.length,sha256:createHash('sha256').update(original).digest('hex')};
+  for (const readable of [true,false]) await t.test(readable?'readable text':'missing selected PDF pages',async t=>{
+    const f=await fixture(t,undefined,'personal',{instruction:'根据原文生成合成材料'}), worker=f.worker;
+    f.set({hash:'#/chat',original});
+    const material=readable ? chatSource : {...chatSource,filename:'没有可读页面.pdf'};
+    worker.grant({...assistantGrant,format:'tex',delegation:true,chatSource:material});
+    worker.setup({requestId:assistantGrant.requestId,claimToken:'setup-token',workspaceReady:false,chatSource:material});
+    await worker.pass();
+    if (readable) {
+      assert.equal(worker.prompts.length,1);
+      assert.deepEqual(JSON.parse(JSON.stringify((await worker.sources()).files)),[{filename:chatSource.filename,text:original.toString(),
+        note:'根据原件正文另存一份新文件。'}]);
+      assert.deepEqual(worker.blocked,[]);
+    } else {
+      assert.equal(worker.prompts.length,0);
+      assert.equal(worker.blocked[0].reason,'unsupported_input');
+      assert.equal(f.submissions.length,0);
+    }
+  });
 });
 
 test('assistant job skips unconfined permissions and a completed turn without the exact file leaves no delivery',async t=>{
@@ -876,6 +957,33 @@ test('workbench PPTX delivery preserves both generated slides after an authorize
   const opened=new (require('adm-zip'))(await fs.readFile(path.join(f.root,'saved.pptx')));
   assert.match(opened.readAsText('ppt/slides/slide1.xml'),/Evidence overview/);
   assert.match(opened.readAsText('ppt/slides/slide2.xml'),/Next experiments/);
+});
+
+test('new delegations read the real bytes of previously generated PPTX and XLSX outputs without carrying over their formatting',
+  {skip: !bundledOfficeExporter && 'Pinned Office exporter bundle has not been prepared'}, async t=>{
+  const content={pptx:{title:'实验汇报',sections:[{title:'现有结论',body:'样本 A & B'},{title:'下一步',body:'重新核对'}]},
+    xlsx:{title:'实验表',rows:[['实验组','观察'],['A','复核 & 列表'],['B','']]}};
+  for (const format of ['pptx','xlsx']) await t.test(format,async t=>{
+    const previous=await fixture(t,undefined,'personal',{instruction:'生成初版文件'});
+    await installOfficeExporter(previous.root);
+    previous.worker.grant({...assistantGrant,format});
+    await previous.worker.pass();
+    const {filename}=await previous.worker.save(content[format]);
+    const bytes=await fs.readFile(path.join(previous.worker.workDirectory(),filename));
+    const version=1, sha256=createHash('sha256').update(bytes).digest('hex');
+    const original={id:'fixture-output',version,sha256};
+    const f=await fixture(t,undefined,'personal',{instruction:'根据这份初版另交一份修订稿'});
+    f.fileResults.set(original.id,{bytes,metadata:{version,filename,sha256,byteLength:bytes.length}});
+    f.worker.grant({...assistantGrant,format,delegation:true,sourceFiles:[original]});
+    f.worker.setup({requestId:assistantGrant.requestId,claimToken:'setup-token',workspaceReady:false,source:original});
+    await f.worker.pass();
+    assert.equal(f.worker.prompts.length,1,JSON.stringify(f.worker.blocked));
+    const [file]=(await f.worker.sources()).files;
+    assert.equal(file.filename,filename);
+    if(format==='pptx') assert.equal(file.excerpts[0].text,'第 1 张\n现有结论\n样本 A & B\n\n第 2 张\n下一步\n重新核对');
+    else assert.deepEqual(JSON.parse(file.excerpts[0].text),content.xlsx.rows);
+    assert.deepEqual(f.worker.blocked,[]);
+  });
 });
 
 test('the expected manifest and byte length cannot authorize a modified Office exporter',async t=>{

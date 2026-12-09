@@ -68,7 +68,9 @@ export function TaskDeliveryDownload({
         (item) => item.version === Number(match[2]) && item.sha256 === match[3],
       );
       if (!version) throw Error("这份交付版本暂不可读取，请联系提交人。");
-      if (version.byteLength > 10 * 1048576) {
+      // Automatic workbench outputs are bounded to 32 MiB. Their exact
+      // versions can be saved directly from the receipt using chunked reads.
+      if (version.byteLength > (appearance === "receipt" ? 32 : 10) * 1048576) {
         if (appearance === "receipt" && native) {
           // The native task action can save only a file from the current result.
           const current = await researchApi("personalWorkTask", { params: { id: target.taskId } });

@@ -9,14 +9,14 @@ import { parseImportedSkill } from '@research-agent-platform/research-skills/imp
 import type { WorkInputs, HandoffInput } from '../../../../integrations/deepseek-harness/desktop/work-memory';
 import { app, BrowserWindow, dialog, ipcMain, net, shell } from "electron";
 import type { ArchiveSelection } from '../../../../integrations/deepseek-harness/desktop/material-archive';
-import type { PersonalWorkTask } from '@research-agent-platform/contracts';
+import type { PersonalWorkTask, WorkbenchJob, WorkbenchResultReceipt } from '@research-agent-platform/contracts';
 import type { AssistantDocumentComposer } from "../../../../integrations/deepseek-harness/desktop/assistant-document-composer";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { authority } from "./localFolderManage";
+import { authority, parseIsolatedLocalDocument } from "./localFolderManage";
 import { localLibraryPaths, personalLibraryPaths } from "../utils/localLibrary";
 import type { dshAccount } from "./localDshAccount";
-import { applyAssistantHtmlEdits, isAssistantWorkbenchFormat, readAssistantHtml, renderAssistantWorkbenchOutput, verifyAssistantWorkbenchOutput } from "./assistantWorkbenchOutput";
+import { applyAssistantHtmlEdits, isAssistantWorkbenchFormat, readAssistantHtml, renderAssistantWorkbenchOutput, verifyAssistantWorkbenchOutput, type AssistantWorkbenchFormat } from "./assistantWorkbenchOutput";
 import type {
   TaskContext,
   TaskTarget,
@@ -35,10 +35,14 @@ type Connection = {
   workbenchReady?: boolean;
 };
 type ChatOriginalsProtocol = "chat-v2" | "chat-v1";
+type FileDelegationProtocol = "files-v1" | "html-v1";
 const workId = /^[A-Za-z0-9_-]{1,128}$/;
 const executionInProgress = (phase?: string) => phase === 'claimed' || phase === 'running' || phase === 'uncertain';
 const htmlFile = /\.html?$/i;
 const wordFile = /\.docx$/i;
+const fileDelegationProtocol = (job?: WorkbenchJob): FileDelegationProtocol | undefined =>
+  job?.delegation === true ? "files-v1" : job?.format === "html" ? "html-v1" : undefined;
+const resultExtension = (format: AssistantWorkbenchFormat) => format === "html" ? htmlFile : new RegExp(`\\.${format}$`, "i");
 export type DshConversationFileKind = "source" | "delivery";
 export type DshConversationFileAction = "describe" | "preview" | "open" | "reveal";
 
@@ -77,6 +81,7 @@ export function registerTaskDshBridge(
       req.setHeader('X-AcceptCat-Task-Files','files-v1');
       req.setHeader('X-AcceptCat-Workbench-Jobs','jobs-v1');
       req.setHeader('X-AcceptCat-Workbench-Edit','html-v1');
+      req.setHeader('X-AcceptCat-File-Delegation','files-v1');
       if (body !== undefined) {
         req.setHeader("Content-Type", "application/json");
         req.setHeader("X-CSRF-Token", c.account.csrf);
@@ -188,8 +193,8 @@ export function registerTaskDshBridge(
     );
     const task = target.kind === "research" ? data.task : data;
     if (!task || task.summaryOnly) throw Object.assign(Error("接受任务后才能使用工作区。"), { status: 403 });
-    if (task.workbenchJob?.format === 'html' && task.workbenchJob.failure === 'authority_changed')
-      throw Object.assign(Error('网页原件或修改委托已撤回。'), { status: 403 });
+    if (task.workbenchJob?.failure === 'authority_changed')
+      throw Object.assign(Error('文件原件或委托授权已撤回。'), { status: 403 });
     const allowed: string[] = task.allowedActions || [];
     if (
       write &&
@@ -496,7 +501,7 @@ export function registerTaskDshBridge(
   }
   ipcMain.handle('task-dsh-attach-context',async(event,target:TaskTarget,chat?:TaskChatContext)=>{
     const a=await authorized(event,target);
-    if (a.task.workbenchJob?.format === 'html') return a.store.status(target);
+    if (fileDelegationProtocol(a.task.workbenchJob)) return a.store.status(target);
     await authorized(event,target,true);
     try{
       const before=await a.store.status(target);
@@ -566,7 +571,7 @@ export function registerTaskDshBridge(
   });
   ipcMain.handle("task-dsh-open", async (event, target: TaskTarget, pick = false) => {
     const a = await authorized(event, target);
-    if (a.task.workbenchJob?.format === 'html') {
+    if (fileDelegationProtocol(a.task.workbenchJob)) {
       const state = await a.store.status(target);
       if (!state) return;
       await a.c.account.valid();
@@ -593,10 +598,10 @@ export function registerTaskDshBridge(
     await selectSession(binding.sessionId);
     return a.store.status(target);
   });
-  async function readDeliveryNotice(a: Authorized, messageId: string, format: "html" | "docx") {
-    const conversationId = a.task.sourceConversationId;
+  async function readDeliveryNotice(a: Authorized, messageId: string, format: AssistantWorkbenchFormat): Promise<Pick<WorkbenchResultReceipt, "sources"> | undefined> {
+    const conversationId = a.task.conversationId;
     if (a.context.kind !== "personal" || a.task.workbenchJob?.format !== format ||
-        typeof conversationId !== "string" || !workId.test(conversationId) || a.task.conversationId !== conversationId ||
+        typeof conversationId !== "string" || !workId.test(conversationId) ||
         typeof messageId !== "string" || !workId.test(messageId))
       throw Error("这条消息没有关联的文件交付。");
     const url = `/api/v1/chat/conversations/${conversationId}/messages/${messageId}`;
@@ -604,37 +609,42 @@ export function registerTaskDshBridge(
       business(a.c, url + "/project-notice?workbench=result-v2"),
       business(a.c, url + "/details"),
     ]);
-    if (notice?.kind !== (format === "html" ? "workbench_result" : "result") || notice.taskId !== a.context.taskId ||
+    if (notice?.taskId !== a.context.taskId ||
         details?.withdrawn !== false || details.message?.id !== messageId ||
         details.message.conversationId !== conversationId)
       throw Error("这条文件交付已不可用。");
-    if (format === "html") return notice.receipt;
-    const result = a.task.result;
-    // The project notice identifies the task. Its current task result authorizes the exact Word version.
-    if (result?.messageId === messageId) return result;
+    if (notice.kind === "workbench_result" && a.task.sourceConversationId === conversationId)
+      return notice.receipt;
+    // Older artifact jobs emitted a project notice. Its current task result
+    // authorizes only that message's exact file version.
+    if (notice.kind === "result" && format !== "html" && a.task.result?.messageId === messageId)
+      return a.task.result;
+    throw Error("这条文件交付已不可用。");
   }
   ipcMain.handle("task-dsh-open-delivery-session", async (event, target: TaskTarget, messageId: string) => {
     const matches = () => taskPageMatches(event, target, ["/dsh"]) &&
       new URLSearchParams(new URL(authority(event).contents.getURL()).hash.split("?")[1]).get("deliveryMessage") === messageId;
     if (!matches()) throw Error("请从私聊的对应交付记录打开会话。");
     const a = await authorized(event, target);
-    await readDeliveryNotice(a, messageId, "html");
+    const format = a.task.workbenchJob?.format;
+    if (!isAssistantWorkbenchFormat(format)) throw Error("这条消息没有关联的文件交付。");
+    const receipt = await readDeliveryNotice(a, messageId, format);
     const binding = await a.store.load(target);
     if (!binding?.assistantManaged) throw Error("这台电脑还没有这次执行的会话。");
-    const [delivery, ...duplicates] = await a.store.assistantDeliveries(binding, htmlFile, messageId);
+    const [delivery, ...duplicates] = await a.store.assistantDeliveries(binding, resultExtension(format), messageId);
     if (!delivery || duplicates.length) throw Error("这台电脑未找到这次交付的执行记录。");
+    if (receipt && !receipt.sources.some(({ locator }) => locator === delivery.locator))
+      throw Error("这份交付文件当前不可访问。");
     const sessions = [binding.sessionId, ...(binding.sessionHistory ?? []).map((item) => item.sessionId).reverse()];
+    // Older receipts recorded the request ID before recording the native session.
+    const candidates = [...new Set(sessions)].filter(candidate =>
+      candidate.startsWith("acceptcat-job-") && (format === "html") === candidate.startsWith("acceptcat-job-html-") &&
+      (!delivery.sessionId || delivery.sessionId === candidate));
     let sessionId: string | undefined;
-    if (delivery.sessionId) {
-      if (delivery.sessionId.startsWith("acceptcat-job-html-") && sessions.includes(delivery.sessionId))
-        sessionId = delivery.sessionId;
-    } else {
-      // Older submit receipts recorded the request ID before they recorded its session.
-      for (const candidate of sessions) {
-        if ((await a.store.assistantCompletedTurns(candidate)).has(delivery.requestId)) {
-          if (sessionId) throw Error("找到多条相同执行记录，请在工作台中核对。");
-          sessionId = candidate;
-        }
+    for (const candidate of candidates) {
+      if ((await a.store.assistantCompletedTurns(candidate)).has(delivery.requestId)) {
+        if (sessionId) throw Error("找到多条相同执行记录，请在工作台中核对。");
+        sessionId = candidate;
       }
     }
     await a.c.account.valid();
@@ -683,8 +693,9 @@ export function registerTaskDshBridge(
     if (!Array.isArray(sources) || sources.length > 5 || sources.some(item => !item || typeof item.id !== 'string' ||
       !workId.test(item.id) || !Number.isSafeInteger(item.version) || item.version < 1 || !/^[a-f0-9]{64}$/.test(item.sha256)))
       throw Error('助理任务的资料范围无效。');
-    const chatSource = job.format === 'html' ? WorkspaceSetupChatOriginal.parse(job.chatSource) : undefined;
-    if (chatSource && (!/\.html?$/i.test(chatSource.filename) || sources.length)) throw Error('网页原件授权无效。');
+    const chatSource = job.chatSource ? WorkspaceSetupChatOriginal.parse(job.chatSource) : undefined;
+    if ((chatSource && sources.length) || (job.format === 'html' && (chatSource ? !htmlFile.test(chatSource.filename) : sources.length !== 1)))
+      throw Error('文件原件授权无效。');
     return { ...a, job, sources, chatSource, format: job.format };
   }
   async function verifyAssistantDirectory(a: Authorized, binding: TaskBinding) {
@@ -709,38 +720,96 @@ export function registerTaskDshBridge(
   }
   async function readAuthorizedHtml(a: Awaited<ReturnType<typeof readAssistantGrant>>, binding: TaskBinding) {
     const original = a.chatSource;
-    if (!original || original.byteLength > workbenchHtmlEditMaxBytes) throw Error('网页原件不在本轮授权范围内。');
-    const local = binding.sources.find(item => item.kind === 'chat' && item.id === original.messageId &&
-      item.version === 1 && item.sha256 === original.sha256);
+    const library = a.sources[0];
+    const local = binding.sources.find(item => original
+      ? item.kind === 'chat' && item.id === original.messageId && item.version === 1 && item.sha256 === original.sha256
+      : item.kind === 'library' && item.id === library?.id && item.version === library.version && item.sha256 === library.sha256);
     if (!local) throw Error('网页原件尚未带入本机。');
-    await source(a.c, local, a.context);
-    return readCopiedHtml(a.store, binding, local, original.byteLength);
+    const { metadata } = await source(a.c, local, a.context);
+    if (!htmlFile.test(metadata.filename) || metadata.sha256 !== local.sha256 || metadata.byteLength > workbenchHtmlEditMaxBytes)
+      throw Error('网页原件不在本轮授权范围内。');
+    return { filename: String(metadata.filename), html: await readCopiedHtml(a.store, binding, local, metadata.byteLength) };
   }
   async function readCopiedHtml(store: Authorized['store'], binding: TaskBinding,
     local: Pick<TaskSource, "localName" | "sha256">, byteLength: number) {
+    return readAssistantHtml(await readAuthorizedCopy(store, binding, local, byteLength, workbenchHtmlEditMaxBytes));
+  }
+  async function readAuthorizedCopy(store: Authorized['store'], binding: TaskBinding,
+    local: Pick<TaskSource, "localName" | "sha256">, byteLength: number, limit: number) {
+    if (!Number.isSafeInteger(byteLength) || byteLength < 1 || byteLength > limit) throw Error('原件超过自动读取的大小限制。');
     const handle = await open(await store.filePath(binding, local.localName), 'r');
     try {
       const info = await handle.stat();
-      if (!info.isFile() || info.nlink !== 1 || info.size !== byteLength) throw Error('本机网页原件已变化。');
+      if (!info.isFile() || info.nlink !== 1 || info.size !== byteLength) throw Error('本机原件已变化。');
       const bytes = Buffer.alloc(byteLength);
       const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
       if (bytesRead !== bytes.length || createHash('sha256').update(bytes).digest('hex') !== local.sha256)
-        throw Error('本机网页原件未通过版本校验。');
-      return readAssistantHtml(bytes);
+        throw Error('本机原件未通过版本校验。');
+      return bytes;
     } finally { await handle.close(); }
   }
-  function outputName(requestId: string, format: string, originalName?: string) {
+  async function readAssistantSources(a: Awaited<ReturnType<typeof readAssistantGrant>>, binding: TaskBinding) {
+    if (a.format === 'html') return [await readAuthorizedHtml(a, binding)];
+    if (a.chatSource) {
+      const { messageId, sha256, filename, byteLength } = a.chatSource;
+      const local = binding.sources.find(item => item.kind === 'chat' && item.id === messageId && item.version === 1 && item.sha256 === sha256);
+      const isPdf = /\.pdf$/i.test(filename);
+      const excerpts = a.job.chatSourceExcerpts;
+      if (!local || isPdf && (!Array.isArray(excerpts) || !excerpts.length || excerpts.length > 3 || excerpts.some(item =>
+        !Number.isSafeInteger(item?.pageNumber) || item.pageNumber < 1 || typeof item.text !== 'string' || !item.text.trim() || item.text.length > 2000)))
+        throw Error('工作台未取得这次委托所需的聊天原件文字。');
+      await source(a.c, local, a.context);
+      const bytes = await readAuthorizedCopy(a.store, binding, local, byteLength, 10 * 1048576);
+      if (isPdf) return [{ filename, excerpts, note: '原件的所选页提取文字。' }];
+      const text = wordFile.test(filename)
+        ? (await parseIsolatedLocalDocument(bytes, 'docx', AbortSignal.timeout(20000))).text
+        : htmlFile.test(filename) ? readAssistantHtml(bytes)
+        : new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      if (!text.trim() || text.includes('\0') || text.length > 6000) throw Error('当前无法取得完整的原件文字。');
+      return [{ filename, text, note: '根据原件正文另存一份新文件。' }];
+    }
+    return Promise.all(a.sources.map(async item => {
+      const verified = await source(a.c, { kind: 'library', id: item.id, version: item.version }, a.context);
+      if (verified.metadata.sha256 !== item.sha256) throw Error('任务资料版本的校验值已变化。');
+      const { filename, byteLength } = verified.metadata;
+      const info = { id: item.id, version: item.version, filename };
+      const excerpts = ('preview' in verified && Array.isArray(verified.preview) ? verified.preview : []).flatMap(excerpt =>
+        excerpt.citation?.sourceId === item.id && excerpt.citation.version === item.version && excerpt.citation.sha256 === item.sha256 &&
+        typeof excerpt.text === 'string' && excerpt.text.trim() ? [{ pageNumber: excerpt.citation.pageNumber, text: excerpt.text.slice(0, 1000) }] : []).slice(0, 3);
+      if (!a.job.delegation) return excerpts.length ? { ...info, excerpts }
+        : { ...info, excerpts: [], note: '原件已保留，当前没有可读取的提取文本。' };
+      const local = binding.sources.find(source => source.kind === 'library' && source.id === item.id &&
+        source.version === item.version && source.sha256 === item.sha256);
+      if (!local) throw Error('原件尚未带入本机。');
+      const bytes = await readAuthorizedCopy(a.store, binding, local, byteLength, 10 * 1048576);
+      const extension = path.extname(filename).slice(1).toLowerCase();
+      const text = extension === 'docx' || extension === 'pdf' || extension === 'pptx' || extension === 'xlsx'
+        ? (await parseIsolatedLocalDocument(bytes, extension, AbortSignal.timeout(20000))).text
+        : htmlFile.test(filename) ? readAssistantHtml(bytes)
+        : /^(?:md|txt|csv|tex)$/.test(extension) ? new TextDecoder('utf-8', { fatal: true }).decode(bytes) : '';
+      if (!text.trim() || text.includes('\0') || text.length > 6000) throw Error('当前无法取得完整的原件文字。');
+      return { ...info, excerpts: [{ pageNumber: 1, text }], note: '这是原件中读取到的内容。只据此重新生成文件，勿宣称保留原件版式。' };
+    }));
+  }
+  function outputName(requestId: string, format: AssistantWorkbenchFormat, originalName?: string, requested?: unknown) {
+    if (requested !== undefined) {
+      if (typeof requested !== 'string' || requested.length > 200 || !resultExtension(format).test(requested) ||
+        !/^(?![. ])(?!CON\.|PRN\.|AUX\.|NUL\.|(?:COM|LPT)[1-9¹²³]\.)[^<>:"/\\|?*\x00-\x1f\x7f]+$/iu.test(requested))
+        throw Error('这次委托指定的成果文件名无效。');
+      return requested;
+    }
     if (format === 'html' && originalName) return `修订稿-${path.parse(originalName).name.slice(0, 70)}.html`;
     return `workbench-${requestId}.${format}`;
   }
   const jobFlights = new Set<string>();
-  async function runAssistantWorkspaceSetup(scope: RunnerScope, deviceId: string, chatOriginals?: ChatOriginalsProtocol, edit = false) {
+  async function runAssistantWorkspaceSetup(scope: RunnerScope, deviceId: string, chatOriginals?: ChatOriginalsProtocol, edit?: FileDelegationProtocol) {
     const a = await authorized(scope.event, scope.target, !edit, true);
     if (a.c.account.identity !== scope.identity || a.c.account.lease !== scope.lease ||
       a.task.id !== scope.target.taskId || !a.task.fileDeliverySupported ||
-      (edit ? a.task.workbenchJob?.format !== 'html' || a.task.workbenchJob.requestId !== scope.requestId : a.task.workbenchJob)) return false;
+      (edit ? fileDelegationProtocol(a.task.workbenchJob) !== edit || a.task.workbenchJob?.requestId !== scope.requestId : a.task.workbenchJob)) return false;
     const setupPath = `/api/v1/work/tasks/${scope.target.taskId}/workbench-setup`;
-    const url = setupPath + (chatOriginals ? `?originals=${chatOriginals}` : '') + (edit ? '&edit=html-v1' : '');
+    const query = new URLSearchParams({ ...(chatOriginals ? { originals: chatOriginals } : {}), ...(edit ? { edit } : {}) });
+    const url = setupPath + (query.toString() ? `?${query}` : '');
     const grant = async () => WorkbenchSetupGrant.parse(await business(a.c, url, { action: 'claim', requestId: scope.requestId, deviceId }));
     const first = await grant();
     if (first.requestId !== scope.requestId) return false;
@@ -751,7 +820,8 @@ export function registerTaskDshBridge(
         JSON.stringify(current.chatSource) !== JSON.stringify(first.chatSource)) throw Error('建立工作区的当前授权已变化。');
     };
     const context = assistantDelegation(a.context, a.task);
-    const binding = edit ? await a.store.open(context, assistantDirectory(a), 'html') : await a.store.open(context);
+    const binding = edit ? await a.store.open(context, assistantDirectory(a), a.task.workbenchJob?.format === 'html' ? 'html' : true)
+      : await a.store.open(context);
     if (edit) await verifyAssistantDirectory(a, binding);
     if (binding.deviceId !== deviceId) throw Error('任务工作区设备标识已变化。');
     const acknowledge = async (sourceSha256?: string) => WorkbenchSetupGrant.parse(await business(a.c, url, {
@@ -760,19 +830,24 @@ export function registerTaskDshBridge(
     if (!first.workspaceReady) await acknowledge();
     if (first.source) {
       await check();
-      await importTaskSource(a, { kind: 'library', id: first.source.id, version: first.source.version }, check, first.source.sha256);
+      if (!binding.sources.some(item => item.kind === 'library' && item.id === first.source?.id &&
+        item.version === first.source.version && item.sha256 === first.source.sha256))
+        await importTaskSource(a, { kind: 'library', id: first.source.id, version: first.source.version }, check, first.source.sha256);
       await acknowledge(first.source.sha256);
     }
     if (first.chatSource) {
       const { messageId, filename, byteLength, sha256 } = first.chatSource;
       await a.coordinator.idle(a.context);
       await check();
-      const bytes = await business(a.c, `${setupPath}/chat-original`, {
-        requestId: scope.requestId, claimToken: first.claimToken, deviceId,
-      }, undefined, true);
-      if (bytes.length !== byteLength) throw Error('原件未完整下载，请重试。');
-      await check();
-      await a.store.importSource(a.context, { kind: 'chat', id: messageId, version: 1, filename, sha256 }, bytes);
+      const existing = binding.sources.find(item => item.kind === 'chat' && item.id === messageId && item.version === 1 && item.sha256 === sha256);
+      if (!existing) {
+        const bytes = await business(a.c, `${setupPath}/chat-original`, {
+          requestId: scope.requestId, claimToken: first.claimToken, deviceId,
+        }, undefined, true);
+        if (bytes.length !== byteLength) throw Error('原件未完整下载，请重试。');
+        await check();
+        await a.store.importSource(a.context, { kind: 'chat', id: messageId, version: 1, filename, sha256 }, bytes);
+      }
       await acknowledge(sha256);
     }
     return true;
@@ -827,14 +902,15 @@ export function registerTaskDshBridge(
       }, `${scope.requestId}-blocked`);
       return true;
     };
-    const chatSource = a.chatSource;
-    if (chatSource && execution?.requestId !== scope.requestId) {
+    const protocol = fileDelegationProtocol(a.job);
+    const htmlEdit = a.format === 'html';
+    if (protocol && execution?.requestId !== scope.requestId) {
       const deviceId = await localDeviceId(a.store.root);
-      if (!await runAssistantWorkspaceSetup(scope, deviceId, 'chat-v2', true)) return false;
+      if (!await runAssistantWorkspaceSetup(scope, deviceId, 'chat-v2', protocol)) return false;
     }
-    if (chatSource && chatSource.byteLength > workbenchHtmlEditMaxBytes) return reportBlocked('unsupported_input');
-    const name = outputName(scope.requestId, a.format, chatSource?.filename);
-    const binding = await a.store.open(a.context, assistantDirectory(a), chatSource ? 'html' : true);
+    if (htmlEdit && a.chatSource && a.chatSource.byteLength > workbenchHtmlEditMaxBytes) return reportBlocked('unsupported_input');
+    const name = outputName(scope.requestId, a.format, a.chatSource?.filename, a.job.outputFilename);
+    const binding = await a.store.open(a.context, assistantDirectory(a), htmlEdit ? 'html' : true);
     await verifyAssistantDirectory(a, binding);
     if (execution?.requestId === scope.requestId && execution.phase === 'finished') {
       const state = await a.store.status(a.context);
@@ -843,7 +919,7 @@ export function registerTaskDshBridge(
       if (!input || !ended || ended.seq <= input.seq || ended.data.reason?.kind !== 'completed' || state?.phase !== 'finished' ||
         (binding.lastRequestId !== scope.requestId && binding.pending?.requestId !== scope.requestId) ||
         state.events.some(event => event.type === 'user/message' && event.seq > input.seq && event.data.source?.rpcId !== scope.requestId))
-        return chatSource ? reportBlocked('invalid_output') : false;
+        return protocol ? reportBlocked('invalid_output') : false;
       assistantBindings.delete(binding.sessionId);
       let digest: string | undefined;
       let failure = 'invalid_output';
@@ -855,12 +931,12 @@ export function registerTaskDshBridge(
       }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') failure = 'missing_output'; else throw error; }
       if (!digest) return reportBlocked(failure === 'missing_output' ? 'missing_output' : 'invalid_output');
-      const summary = chatSource ? '网页修订稿已交回，可以打开查看。' : `工作台已生成并交回 ${a.format.toUpperCase()} 成果，等待你核对。`;
+      const summary = htmlEdit ? '网页修订稿已交回，可以打开查看。' : `文件已交回，可以打开核对。`;
       const reply = [...state.events].reverse().find(event => event.type === 'assistant/message' && input.seq < event.seq && event.seq < ended.seq);
       const parts: unknown = reply?.data.message?.content;
       const sessionReply = Array.isArray(parts) ? parts.filter(part => part?.type === 'text' && typeof part.text === 'string')
         .map(part => part.text).join('\n').trim().slice(0, 2000) : undefined;
-      const editCalls = new Set(chatSource && reply ? state.events.filter(event => event.type === 'tool/call' &&
+      const editCalls = new Set(htmlEdit && reply ? state.events.filter(event => event.type === 'tool/call' &&
         input.seq < event.seq && event.seq < reply.seq && event.data.name === 'acceptcat_workbench_edit' &&
         typeof event.data.callId === 'string')
         .map(event => event.data.callId) : []);
@@ -869,7 +945,7 @@ export function registerTaskDshBridge(
         state.events.some(event => event.type === 'tool/result' && input.seq < event.seq && event.seq < reply.seq &&
           event.data.message?.isError === false && editCalls.has(event.data.message.toolCallId)) ? sessionReply : undefined;
       await submitSelected(scope.event, scope.target, summary, [name], digest, scope, sessionReply, htmlReply);
-      if (a.format === 'html' || a.format === 'docx') notifyFileDelivery(binding.sessionId);
+      notifyFileDelivery(binding.sessionId);
       return true;
     }
     if (!a.c.workbenchReady) throw Error('本机工作台的助理执行工具尚未就绪，请重新连接。');
@@ -890,15 +966,24 @@ export function registerTaskDshBridge(
           source.version === item.version && source.sha256 === item.sha256)) continue;
         await importTaskSource(a, { kind: 'library', id: item.id, version: item.version }, check, item.sha256);
       }
+      if (a.job.delegation && (a.chatSource || a.sources.length)) {
+        const prepared = await a.store.load(a.context);
+        if (!prepared) return false;
+        try { await readAssistantSources(a, prepared); }
+        catch (error) {
+          if ((error as { status?: number }).status !== undefined) throw error;
+          return reportBlocked('unsupported_input');
+        }
+      }
     }
     const inputs = await workInputs(a, a.job.instructions, false, false, true);
     inputs.inputs.fingerprint = digestContext({ base: inputs.inputs.fingerprint, requestId: scope.requestId, sources: a.sources });
     const latestGrant = await check();
     if (latestGrant.context.version !== a.context.version) return false;
-    const text = chatSource ? formatAssistantHtmlPrompt(a.job.instructions, a.job.acceptanceCriteria, name) : [
+    const text = htmlEdit ? formatAssistantHtmlPrompt(a.job.instructions, a.job.acceptanceCriteria, name) : [
       `请完成实际可打开的 ${a.format.toUpperCase()} 成果。先用 acceptcat_workbench_sources 读取已授权资料，再调用 acceptcat_workbench_write 保存 ${name}。生成 XLSX 时传 rows 表格，其余格式传 sections，其中 PPTX 每节为一张幻灯片。`,
       '只用已带入的任务资料和下方要求。请勿读取任务目录以外的用户文件、联网、联系其他人员、扩大权限或覆盖已有文件。',
-      '交回前检查文件能正常打开、内容满足验收要求。若受限或无法生成，请如实说明，不要用其他格式冒充。',
+      '交回前检查文件能正常打开、内容满足验收要求。请在标题字段写一次文档标题，章节标题使用各自主题。若受限或无法生成，请如实说明，不要用其他格式冒充。',
       `已授权的工作：\n${a.job.instructions}`,
       `验收要求：\n${a.job.acceptanceCriteria}`,
     ].join('\n\n');
@@ -923,11 +1008,14 @@ export function registerTaskDshBridge(
     try {
       await runPendingAssistantWorkspaceSetup(event, c).catch(() => c.account.valid());
       const jobsPath = '/api/v1/me/workbench-jobs';
-      let jobs = await business(c, `${jobsPath}?edit=html-v1`).catch(error => {
-        if ((error as { status?: number }).status !== 400) throw error;
-        return undefined;
-      });
-      if (!Array.isArray(jobs)) jobs = await business(c, jobsPath);
+      let jobs: unknown;
+      for (const protocol of ['files-v1', 'html-v1', undefined]) {
+        jobs = await business(c, protocol ? `${jobsPath}?edit=${protocol}` : jobsPath).catch(error => {
+          if (!protocol || (error as { status?: number }).status !== 400) throw error;
+          return undefined;
+        });
+        if (Array.isArray(jobs)) break;
+      }
       if (!Array.isArray(jobs)) return;
       for (const job of jobs.slice(0, 20)) {
         if (!job || typeof job.taskId !== 'string' || !workId.test(job.taskId) ||
@@ -1364,8 +1452,9 @@ export function registerTaskDshBridge(
     if (job?.format !== format || !await a.store.matchesAssistantInput(sessionId, seq, job.requestId)) return;
     const extension = format === "html" ? htmlFile : wordFile;
     const [local, ...others] = binding.sources.filter(item => extension.test(item.filename) &&
-      (format === "html" ? item.kind === "chat" && item.version === 1 : item.kind === "library" &&
-        job.sourceFiles?.some(grant => grant.id === item.id && grant.version === item.version && grant.sha256 === item.sha256)));
+      (item.kind === "chat" && item.version === 1 && (format === "html" && !job.chatSource || job.chatSource &&
+        item.id === job.chatSource.messageId && item.sha256 === job.chatSource.sha256) ||
+        item.kind === "library" && job.sourceFiles?.some(grant => grant.id === item.id && grant.version === item.version && grant.sha256 === item.sha256)));
     if (!local || others.length) return;
     const { metadata } = await source(a.c, local, target);
     const { filename, byteLength, sha256 } = metadata;
@@ -1373,8 +1462,8 @@ export function registerTaskDshBridge(
     return { filename, localName: local.localName, byteLength, sha256 };
   }
   async function conversationDelivery({ a, target, binding }: ConversationFileSession, sessionId: string, seq: number,
-    format: "html" | "docx"): Promise<ConversationFile | undefined> {
-    const extension = format === "html" ? htmlFile : wordFile;
+    format: AssistantWorkbenchFormat): Promise<ConversationFile | undefined> {
+    const extension = resultExtension(format);
     const [turns, deliveries] = await Promise.all([
       a.store.assistantCompletedTurns(sessionId, seq), a.store.assistantDeliveries(binding, extension),
     ]);
@@ -1414,14 +1503,14 @@ export function registerTaskDshBridge(
     },
     conversationFile: async (event: Electron.IpcMainInvokeEvent, c: Connection, kind: DshConversationFileKind,
       sessionId: string, seq: number, action: DshConversationFileAction, confirmConnection: () => Promise<void>) => {
-      const resolve = kind === "source" ? conversationSource : conversationDelivery;
       const find = async () => {
         const session = await conversationFileSession(event, c, sessionId, seq);
         const job = session?.a.task.workbenchJob;
-        if (!session || (job?.format !== "html" && job?.format !== "docx") ||
-            job.failure === "authority_changed" || (job.format === "html") !== sessionId.startsWith("acceptcat-job-html-")) return;
-        const format = job.format;
-        const entry = await resolve(session, sessionId, seq, format);
+        const format = job?.format;
+        if (!session || !isAssistantWorkbenchFormat(format) || job?.failure === "authority_changed" ||
+            (format === "html") !== sessionId.startsWith("acceptcat-job-html-")) return;
+        const entry = kind === "delivery" ? await conversationDelivery(session, sessionId, seq, format)
+          : format === "html" || format === "docx" ? await conversationSource(session, sessionId, seq, format) : undefined;
         if (entry && Number.isSafeInteger(entry.byteLength) && entry.byteLength > 0 &&
             entry.byteLength <= (format === "html" ? workbenchHtmlEditMaxBytes : originalLimit))
           return { ...session, entry, format };
@@ -1437,7 +1526,7 @@ export function registerTaskDshBridge(
             latest.entry.byteLength !== byteLength || latest.entry.localName !== entry.localName || latest.entry.url !== entry.url)
           throw Error("文件授权或版本已变化。");
       };
-      if (action === "describe") return { filename, primary: format === "html" ? "preview" : "open" };
+      if (action === "describe") return { filename, primary: format === "html" ? "preview" : format === "tex" ? "reveal" : "open" };
       if (action === "preview" && format === "html") {
         let html: string;
         if (entry.url) {
@@ -1452,10 +1541,10 @@ export function registerTaskDshBridge(
         await recheck();
         return { filename, html };
       }
-      if (action !== "reveal" && (action !== "open" || format !== "docx")) return;
-      const extension = format === "html" ? htmlFile : wordFile;
+      if (action !== "reveal" && (action !== "open" || format === "html" || format === "tex")) return;
+      const extension = resultExtension(format);
       const before = await localConversationFile(a, binding, entry, extension);
-      const digest = action === "open" ? await verifyAssistantWorkbenchOutput(before.file, "docx", sha256)
+      const digest = action === "open" ? await verifyAssistantWorkbenchOutput(before.file, format, sha256)
         : (await hashLocalFile(before.file)).sha256;
       if (digest !== sha256) throw Error("本机文件未通过版本校验。");
       await recheck();
@@ -1496,35 +1585,22 @@ export function registerTaskDshBridge(
       return {saved:true};
     },
     taskSources: async (sessionId: string) => {
-      const { a, binding, scope } = await currentAssistantSession(sessionId);
-      if (a.chatSource) {
-        const html = await readAuthorizedHtml(a, binding);
-        await currentAssistantSession(sessionId);
-        return { files: [{ filename: a.chatSource.filename, html }] };
-      }
-      const files = [];
-      for (const item of a.sources.slice(0, 5)) {
-        const verified = await source(a.c, { kind: 'library', id: item.id, version: item.version }, scope.target);
-        if (verified.metadata.sha256 !== item.sha256) throw Error('任务资料版本的校验值已变化。');
-        const info = { id: item.id, version: item.version, filename: verified.metadata.filename };
-        const excerpts = ('preview' in verified && Array.isArray(verified.preview) ? verified.preview : []).flatMap(excerpt =>
-          excerpt.citation?.sourceId === item.id && excerpt.citation.version === item.version && excerpt.citation.sha256 === item.sha256 &&
-          typeof excerpt.text === 'string' ? [{ pageNumber: excerpt.citation.pageNumber, text: excerpt.text.slice(0, 1000) }] : []).slice(0, 3);
-        files.push(excerpts.length ? { ...info, excerpts } : { ...info, excerpts: [], note: '原件已保留，当前没有可读取的提取文本。' });
-      }
+      const { a, binding } = await currentAssistantSession(sessionId);
+      const files = await readAssistantSources(a, binding);
       await currentAssistantSession(sessionId);
       return { files };
     },
     taskOutput: async (sessionId: string, document: unknown) => {
       const { a, binding, scope } = await currentAssistantSession(sessionId);
       const home = path.join(app.getPath('userData'), 'local-dsh', 'accounts', a.c.account.identity);
-      const bytes = a.format === 'html' ? applyAssistantHtmlEdits(await readAuthorizedHtml(a, binding), document)
+      const bytes = a.format === 'html' ? applyAssistantHtmlEdits((await readAuthorizedHtml(a, binding)).html, document)
         : await renderAssistantWorkbenchOutput(a.format, document, home);
       if (!bytes.length || bytes.length > 32 * 1024 * 1024) throw Error('成果文件超过本次任务的大小限制。');
-      const name = outputName(scope.requestId, a.format, a.chatSource?.filename);
+      const name = outputName(scope.requestId, a.format, a.chatSource?.filename, a.job.outputFilename);
       await a.store.recordAssistantOutput(scope.target, sessionId, scope.requestId, name, bytes, async current => {
         const authorized = await currentAssistantSession(sessionId);
-        if (authorized.a.format !== a.format) throw Error('成果格式已变化。');
+        if (authorized.a.format !== a.format || authorized.a.job.outputFilename !== a.job.outputFilename)
+          throw Error('成果格式或文件名已变化。');
         await verifyAssistantDirectory(a, current);
       });
       return { filename: name };
