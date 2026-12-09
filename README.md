@@ -11,37 +11,78 @@
   <a href="https://deepchat.acceptcat.com/">产品官网</a>
   · <a href="https://deepchat.acceptcat.com/download/DeepChat_1.0.26.exe">下载 Windows 版 · 1.0.26</a>
   · <a href="https://deepchat.acceptcat.com/download/DeepChat-0.4.0-preview-arm64.apk">下载 Android ARM64 预览版 · 0.4.0</a>
+  · <a href="#四个模块">四个模块</a>
   · <a href="#第一次使用">第一次使用</a>
   · <a href="https://github.com/luoyan96/personal-agent/releases/tag/v1.0.26">发布说明</a>
 </p>
 
-## 下周组会，汇报一下项目进展
+## 我们要解决的问题
 
-周一，老师在课题组群里给小林留了条消息：
+组会定下的分工、用到的材料、交上来的文件和老师的意见，往往散在群聊和不同设备上。下一次组会前，大家还要翻记录，找出谁负责、该用哪一版、上次为什么退回。DeepChat 把这些交接留在对应的讨论和任务里。
 
-> 小林，下周组会你讲一下项目进展，十分钟就好。上次换了实验条件，结果怎么样？还有哪一步卡住了，需要大家帮你拿个主意？周五先发我一版。
+## 四个模块
 
-**小林点开邀请，就知道这周要交什么。** 老师把这条讨论安排成任务，小林从群里的邀请直接进入。周五交初稿、汇报只有十分钟、要比较哪两轮实验，都能回到原来的讨论核对。
+以下动效为流程示意。
 
-**两篇论文可以从资料页带进组会任务。** 小林在团队资料库勾选两篇 PDF，问页面底部的个人助理：“两篇用的对照方法有什么不同？”切到任务页，再说“把刚才两篇加入组会准备任务”。核对并确认后，原文件和来源版本都保存在这台电脑的任务工作区。
+### 一 · 一件事从派发到验收
 
-**准备汇报时，助理接得上前面的话。** 小林从任务打开 DeepChat 工作台，问：“十分钟怎么安排？我最想讲清楚换条件前后的差别。”助理能接着这项任务的讨论，参考任务里选好的实验记录和组会模板。模板放在课题组的 GitHub 仓库里，组里换了新版，同步后就能选用。小林之前纠正过助理：“帮我列汇报提纲时，先讲结论，再讲过程。”这次允许使用的这条习惯也会跟过来。
-
-**周五，老师能对着具体的文件给意见。** 小林把《项目进展汇报.pptx》拖进任务，确认提交。老师看完初稿，留下反馈：“第 4 页把两轮实验放到同一张图里，标清各自的样本量。最后一页把要大家决定的问题写出来。”
-
-**到了组会，直接看修订版。** 小林按意见改好，把第二版交回同一任务。老师可以对照初稿和反馈验收。会上再问“这张图为什么这样改”，两版文件和当时的理由都找得到。
+老师在群里发邀请，学生接下任务后可以核对目标、分工和交付要求。提交初稿、老师退回并写下意见、学生再交一版，都有记录。组会汇报可以拆成各自有交付要求的小任务，先核对图和数据，再审阅整份汇报。
 
 <p align="center">
-  <img src="docs/assets/task-review.png" width="100%" alt="任务审阅示例，显示初稿、修改意见、修订版与验收记录" />
-  <br />
-  <sub>另一项示例任务的审阅页面。老师和学生可以沿着版本看到每次改了什么。</sub>
+  <a href="docs/assets/demo-task.mp4">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/task-review.png" />
+      <img src="docs/assets/demo-task.webp" width="100%" alt="组会汇报任务的派发、承接、提交与审阅" />
+    </picture>
+  </a>
+</p>
+
+[查看实际任务审阅示例](docs/assets/task-review.png)
+
+### 二 · 团队到个人，个人到团队
+
+在群里 @群助理，可以请它梳理本群讨论。自己的问题和文件委托可以在个人助理私聊继续。资料和任务按课题组成员身份及具体授权开放。
+
+下面演示的是设计中的交接方式。群助理按成员权限转交带出处的讨论摘录，成员确认后可把自己的进展发回团队。[设计与待验证事项](docs/development/framework-charter.md#群助理)
+
+<p align="center">
+  <a href="docs/assets/demo-team.mp4">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/demo-cover.png" />
+      <img src="docs/assets/demo-team.webp" width="100%" alt="设计示意，群助理按权限转交摘录，个人确认后回报进展" />
+    </picture>
+  </a>
+</p>
+
+### 三 · 记忆怎么被用起来
+
+记忆按个人、课题组和项目区分。个人助理可以用本人的工作习惯接续讨论。回看课题组或项目的决定时，系统按成员身份、任务和来源权限查找对应记录。例如，上次汇报约定先讲结论，下次准备提纲时可以沿用这个偏好。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/demo-memory-still.webp" />
+    <img src="docs/assets/demo-memory.webp" width="100%" alt="从对话提取信息、整理记忆并在下一轮接续的示意" />
+  </picture>
+</p>
+
+### 四 · 跟着你的那个助理
+
+在个人助理私聊里，可以明确委托生成 Word、PPT、Excel、PDF 或 TeX，也可以发来已有的 HTML 请它修订。工作台处理后，原私聊会收到本次交付的文件。点「去工作台查看」可以回到执行会话。个人助理也能参考已获准使用的偏好和相关记忆，接着聊先前的决定。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/demo-assistant-still.webp" />
+    <img src="docs/assets/demo-assistant.webp" width="100%" alt="个人助理参考个人偏好与话题记忆接续对话的示意" />
+  </picture>
 </p>
 
 ## 第一次使用
 
-下载 Windows x64 客户端，登录后在「我的 → 模型设置」配置自己的模型。第一次试用，可以拿一份可分享的组会材料走一遍：一人在群里发任务邀请，另一人接下任务、交一份文件，再把修改意见回到这份交付上。
+下载 Windows x64 客户端。登录后，在「我的 → 模型设置」配置自己的模型。试用团队协作时，可以拿一份可分享的组会材料，一人发邀请，另一人接下任务并提交文件，再由发起人留下修改意见。
 
-工作台随客户端安装，在本机处理文件；编辑 Office 文件需要本机安装 WPS 或 Microsoft Office。当前以 Windows 小范围试用为主。已有账号可在「我的 → 版本与帮助」检查更新。[当前版本](docs/current-state.md) · [下载历史版本](https://github.com/luoyan96/personal-agent/releases)
+工作台随 Windows 客户端安装，在本机处理文件。试用个人文件委托时，请保持桌面端在线，并确认工作台的模型可用。如需保留复杂版式、公式或宏，请在本机适用的 Office 应用中处理。Android ARM64 预览版可以用同一账号接续私聊。
+
+Windows 客户端可在「我的 → 版本与帮助」检查更新。[当前状态](docs/current-state.md) · [下载历史版本](https://github.com/luoyan96/personal-agent/releases)
 
 ## 开发与参与
 
@@ -85,5 +126,5 @@ pnpm run ci
 DeepChat（原 AcceptCat）沿用作者既有科研项目探索；即时通信建立在 OpenIM 集成之上，桌面交互参考并改编 OpenMuse 的部分主题与布局，社区方法保留各自来源。感谢这些项目的维护者。
 
 - [OpenIM](https://github.com/openimsdk) · [OpenMuse](https://github.com/CopilotKit/openmuse) · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
-- 项目与各依赖的适用许可、改编范围见 [NOTICE](NOTICE.md)，图标和预览来源见[展示素材说明](docs/assets/README.md)。
+- 各部分的来源、适用许可和改编范围见 [NOTICE](NOTICE.md)，图标和预览来源见[展示素材说明](docs/assets/README.md)。
 - 工程演进保留在[项目日志](docs/project-log.md)与[历史 README](docs/history/readme-before-product-intro-20261016.md)，首页专注介绍产品与试用方式。
