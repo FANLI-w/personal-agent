@@ -136,9 +136,10 @@ function apply(ctx){
   const {jsx: composerNode}=loadDshModule('react/jsx-runtime');
   const {useEffect,useRef,useState,useSyncExternalStore}=loadDshModule('react');
   const previewPolicy="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
-  const htmlBridge=window.__DSH_HTML_DELIVERY__;
-  if(htmlBridge?.describeSource){
-    const sourceNode='deepchat-html-source';
+  const fileBridge=window.__DSH_CONVERSATION_FILES__;
+  const managedFileSession=sessionId=>fileBridge&&sessionId?.startsWith('acceptcat-job-');
+  if(fileBridge){
+    const sourceNode='deepchat-conversation-source';
     // Project a sibling of the durable input so the native bubble and actions remain intact.
     // Main matches this native message to the task's request and rechecks its source grant.
     ctx.uiConversation.events.register({
@@ -160,55 +161,75 @@ function apply(ctx){
     ctx.slots.inject(chatNode,()=>ctx.slots.register({
       name:chatNode,key:sourceNode,inject:sessionId=>({sessionId}),
     },({node,sessionId})=>{
-      if(!sessionId?.startsWith('acceptcat-job-html-'))return null;
+      if(!managedFileSession(sessionId))return null;
       const seq=node.data.inputSeq;
-      return composerNode(HtmlPreview,{sessionId,seq,isSource:true},sessionId+':source:'+seq);
+      return composerNode(ConversationFile,{sessionId,seq,kind:'source'},sessionId+':source:'+seq);
     }));
   }
   const deliveryTail='conversation.chat.turnTail';
   ctx.slots.inject(deliveryTail,()=>ctx.slots.register({
-    name:deliveryTail,id:'deepchat-html-delivery',
+    name:deliveryTail,id:'deepchat-conversation-delivery',
     inject:sessionId=>({sessionId}),
   },({sessionId,turn})=>{
     const endSeq=turn?.end?.seq;
-    if(!sessionId?.startsWith('acceptcat-job-html-')||turn?.end?.data.reason?.kind!=='completed'||!endSeq)return null;
-    return composerNode(HtmlPreview,{sessionId,seq:endSeq},sessionId+':delivery:'+endSeq);
+    if(!managedFileSession(sessionId)||turn?.end?.data.reason?.kind!=='completed'||!endSeq)return null;
+    return composerNode(ConversationFile,{sessionId,seq:endSeq,kind:'delivery'},sessionId+':delivery:'+endSeq);
   }));
-  function HtmlPreview({sessionId,seq,isSource=false}){
-    const describe=isSource?htmlBridge?.describeSource:htmlBridge?.describe;
-    const read=isSource?htmlBridge?.previewSource:htmlBridge?.preview;
-    const [filename,setFilename]=useState('');
+  const fileButtonStyle={background:'transparent',border:'0',color:'inherit',cursor:'pointer',font:'inherit',
+    textDecoration:'underline',overflowWrap:'anywhere',minWidth:0,textAlign:'left'};
+  const menuButtonStyle={display:'block',width:'100%',padding:'6px 10px',border:'0',borderRadius:'4px',
+    background:'transparent',color:'inherit',cursor:'pointer',font:'inherit',textAlign:'left'};
+  function ConversationFile({sessionId,seq,kind}){
+    const isSource=kind==='source';
+    const [file,setFile]=useState();
     const [preview,setPreview]=useState();
     const [busy,setBusy]=useState(false);
     const [failure,setFailure]=useState('');
     const dialog=useRef(null);
+    const menu=useRef(null);
     useEffect(()=>{
-      if(!describe)return;
       let current=true,request=0;
       const refresh=()=>{
         const reading=++request;
-        void describe(sessionId,seq).then(value=>{
-          if(current&&request===reading)setFilename(value?.filename||'');
-        }).catch(()=>{if(current&&request===reading)setFilename('');});
+        void fileBridge.describe(kind,sessionId,seq).then(value=>{
+          if(current&&request===reading)setFile(value);
+        }).catch(()=>{if(current&&request===reading)setFile(undefined);});
       };
       const ready=({detail})=>{if(detail===sessionId)refresh();};
       refresh();
-      if(!isSource)window.addEventListener('dsh-html-delivery-ready',ready);
-      return ()=>{current=false;if(!isSource)window.removeEventListener('dsh-html-delivery-ready',ready);};
-    },[describe,sessionId,seq,isSource]);
+      if(!isSource)window.addEventListener('dsh-file-delivery-ready',ready);
+      return ()=>{current=false;if(!isSource)window.removeEventListener('dsh-file-delivery-ready',ready);};
+    },[kind,sessionId,seq,isSource]);
     useEffect(()=>{
       if(preview&&dialog.current&&!dialog.current.open)dialog.current.showModal();
     },[preview]);
-    if(!filename)return null;
-    const open=async()=>{
+    if(!file)return null;
+    const {filename,primary}=file;
+    const fileLabel=isSource?'源文件 · '+filename:filename;
+    const primaryLabel=primary==='preview'?'预览':'用默认应用打开';
+    const showContextMenu=event=>{
+      if(busy||!menu.current)return;
+      event.preventDefault();
+      event.stopPropagation();
+      const node=menu.current;
+      if(!node.matches(':popover-open'))node.showPopover();
+      node.style.left=Math.max(0,Math.min(event.clientX,window.innerWidth-node.offsetWidth))+'px';
+      node.style.top=Math.max(0,Math.min(event.clientY,window.innerHeight-node.offsetHeight))+'px';
+      node.querySelector('button')?.focus();
+    };
+    const perform=async action=>{
+      if(busy)return;
+      if(menu.current?.matches(':popover-open'))menu.current.hidePopover();
       setBusy(true);
       setFailure('');
       try{
-        const value=await read(sessionId,seq);
-        if(typeof value?.html!=='string')throw Error();
-        setPreview(value);
+        const value=await fileBridge.perform(kind,sessionId,seq,action);
+        if(action==='preview'&&typeof value?.html==='string')setPreview(value);
+        else if(value?.openFailed)setFailure('打开失败，请检查本机是否已为 .docx 设置默认应用。');
+        else if(!value?.done)throw Error();
       }catch{
-        setFailure(isSource?'源文件暂不可预览，请核对原件权限后重试。':'这份交付暂不可预览，请重试。');
+        setFailure(action==='preview'?'暂时无法预览，请核对文件权限或版本后重试。':
+          '本机文件无法'+(action==='reveal'?'定位':'打开')+'，请核对权限与文件版本。');
       }finally{setBusy(false);}
     };
     return composerNode('div',{
@@ -217,10 +238,23 @@ function apply(ctx){
       children:[
         !isSource&&composerNode('span',{children:'交付物：'},'label'),
         composerNode('button',{
-          type:'button',disabled:busy,onClick:open,title:'预览 '+filename,
-          style:{background:'transparent',border:'0',color:'inherit',cursor:'pointer',font:'inherit',textDecoration:'underline',overflowWrap:'anywhere',minWidth:0,textAlign:'left'},
-          children:isSource?'源文件 · '+filename:filename,
+          type:'button',disabled:busy,onClick:()=>perform(primary),onContextMenu:showContextMenu,title:primaryLabel+' '+filename,
+          style:fileButtonStyle,children:fileLabel,
         },'file'),
+        composerNode('button',{
+          type:'button',disabled:busy,onClick:()=>perform('reveal'),'aria-label':'在文件夹中显示 '+filename,
+          style:fileButtonStyle,children:'在文件夹中显示',
+        },'reveal'),
+        composerNode('div',{
+          ref:menu,popover:'auto',role:'group','aria-label':fileLabel+'的操作',
+          style:{position:'fixed',inset:'auto',margin:0,padding:'4px',minWidth:'148px',fontSize:'13px',
+            border:'1px solid color-mix(in srgb, CanvasText 20%, transparent)',borderRadius:'6px',
+            background:'Canvas',color:'CanvasText',boxShadow:'0 4px 14px rgb(0 0 0 / 14%)'},
+          children:[
+            composerNode('button',{type:'button',style:menuButtonStyle,onClick:()=>perform(primary),children:primaryLabel},'primary'),
+            composerNode('button',{type:'button',style:menuButtonStyle,onClick:()=>perform('reveal'),children:'在文件夹中显示'},'reveal'),
+          ],
+        },'menu'),
         failure&&composerNode('span',{role:'alert',children:failure},'error'),
         preview&&composerNode('dialog',{
           ref:dialog,'aria-label':preview.filename,onClose:()=>setPreview(undefined),

@@ -321,19 +321,14 @@ export function registerLocalDshBridge() {
     await connection.valid();
     return result;
   });
-  ipcMain.handle("dsh-html-delivery", async (event, sessionId: string, endSeq: number, preview: boolean) => {
+  ipcMain.handle("dsh-conversation-file", async (event, kind: unknown, sessionId: string, seq: number, action: unknown) => {
+    if ((kind !== "source" && kind !== "delivery") ||
+        (action !== "describe" && action !== "preview" && action !== "open" && action !== "reveal"))
+      throw Error("文件操作无效。");
     const connection = await workbenchConnection(event, true);
-    const result = await taskHooks.htmlDelivery(connection.hostEvent, {
+    const result = await taskHooks.conversationFile(connection.hostEvent, {
       account: connection.account, session: connection.contents.session, origin: new URL(connection.contents.getURL()).origin,
-    }, sessionId, endSeq, preview === true);
-    await connection.valid();
-    return result;
-  });
-  ipcMain.handle("dsh-html-source", async (event, sessionId: string, inputSeq: number, preview: boolean) => {
-    const connection = await workbenchConnection(event, true);
-    const result = await taskHooks.htmlSource(connection.hostEvent, {
-      account: connection.account, session: connection.contents.session, origin: new URL(connection.contents.getURL()).origin,
-    }, sessionId, inputSeq, preview === true);
+    }, kind, sessionId, seq, action, connection.valid);
     await connection.valid();
     return result;
   });
@@ -424,7 +419,7 @@ export function registerLocalDshBridge() {
     current.files = files;
     view.webContents.send("dsh-assistant-composer-files", { sessionId, token: current.token, files });
   }, target => { void clearAssistantComposer(target); }, sessionId => {
-    if (view && !view.webContents.isDestroyed()) view.webContents.send("dsh-html-delivery-ready", sessionId);
+    if (view && !view.webContents.isDestroyed()) view.webContents.send("dsh-file-delivery-ready", sessionId);
   });
   ipcMain.handle('local-dsh-connect', async (event) => { authorize(event, false); await start(event); return snapshot(); });
   ipcMain.handle('local-dsh-disconnect', async (event) => { authorize(event, false); await stop(); });

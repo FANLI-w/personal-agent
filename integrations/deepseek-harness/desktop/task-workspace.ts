@@ -88,7 +88,7 @@ export type DshTaskEvent = {
   time: number;
   data: any;
 };
-type AssistantDelivery = { messageId: string; requestId: string; sessionId?: string; locator: string };
+type AssistantDelivery = { messageId: string; requestId: string; sessionId?: string; locator: string; localName: string };
 export type DshTaskState = {
   binding: TaskBinding;
   assistantDocumentComposer?: true;
@@ -326,8 +326,8 @@ export class DshTaskWorkspace {
       }
     }).catch(() => { /* The persisted task and delivery receipts remain available in the workbench. */ });
   }
-  async htmlDeliveryTarget(sessionId: string) {
-    if (!sessionId.startsWith("acceptcat-job-html-") || !safeId.test(sessionId)) return;
+  async assistantFileTarget(sessionId: string) {
+    if (!sessionId.startsWith("acceptcat-job-") || !safeId.test(sessionId)) return;
     const entries = await readdir(this.root).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return [];
       throw error;
@@ -342,7 +342,7 @@ export class DshTaskWorkspace {
         return target;
     }
   }
-  async htmlDeliveries(binding: TaskBinding, messageId?: string): Promise<AssistantDelivery[]> {
+  async assistantDeliveries(binding: TaskBinding, extension: RegExp, messageId?: string): Promise<AssistantDelivery[]> {
     const prefix = taskKey(binding) + ".delivery.";
     const deliveries: AssistantDelivery[] = [];
     for (const entry of await readdir(this.root)) {
@@ -359,19 +359,23 @@ export class DshTaskWorkspace {
       const sources = receipt.result.result.sources;
       if (!Array.isArray(sources) || sources.length !== 1) continue;
       const [source] = sources;
-      if (typeof source?.label !== "string" || !/^[^/\\:\u0000]+\.html?$/i.test(source.label) ||
+      if (typeof source?.label !== "string" || !/^[^/\\:\u0000]+$/.test(source.label) || !extension.test(source.label) ||
           typeof source.locator !== "string" || !/^research-library:[A-Za-z0-9_-]+:v[1-9][0-9]*:[a-f0-9]{64}$/.test(source.locator))
         continue;
+      // Older receipts can use the basename. Newer ones preserve the exact selected path.
+      const localName = receipt.names === undefined ? source.label : Array.isArray(receipt.names) && receipt.names.length === 1
+        ? receipt.names[0] : undefined;
+      if (typeof localName !== "string" || !extension.test(localName)) continue;
       deliveries.push({
         messageId: receipt.result.result.messageId, requestId: receipt.workbenchRequestId,
-        sessionId: receipt.sessionId, locator: source.locator,
+        sessionId: receipt.sessionId, locator: source.locator, localName,
       });
     }
     await this.valid();
     return deliveries;
   }
-  async htmlDeliveryTurns(sessionId: string, throughSeq?: number) {
-    if (!sessionId.startsWith("acceptcat-job-html-") || !safeId.test(sessionId)) return new Map<string, number>();
+  async assistantCompletedTurns(sessionId: string, throughSeq?: number) {
+    if (!sessionId.startsWith("acceptcat-job-") || !safeId.test(sessionId)) return new Map<string, number>();
     const projection = await this.rpc("session/projections", { sessionId });
     const turns = new Map<string, number>();
     if (projection?.kind !== "sequenced" || (throughSeq !== undefined && throughSeq > projection.asOfSeq)) return turns;
@@ -401,7 +405,7 @@ export class DshTaskWorkspace {
     await this.valid();
     return turns;
   }
-  async matchesHtmlInput(sessionId: string, inputSeq: number, requestId: string) {
+  async matchesAssistantInput(sessionId: string, inputSeq: number, requestId: string) {
     const page = await this.rpc("session/page", {
       address: { kind: "session", sessionId }, throughSeq: inputSeq, maxMessages: 1,
     });

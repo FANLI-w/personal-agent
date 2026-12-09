@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { WorkbenchMaterialBridge } from "../../src/types/dshWorkbenchMaterials";
 import type { WorkbenchLiteratureBridge } from "../../src/types/dshWorkbenchLiterature";
+import type { DshConversationFileAction, DshConversationFileKind } from "../main/taskDshManage";
 
 // Match DSH rc.3's desktop extension points. Keep this preload separate from
 // DeepChat's application preload: the DSH document receives no app IPC or Node API.
@@ -36,18 +37,18 @@ if (process.isMainFrame && location.protocol === "http:" && location.hostname ==
     saveDraft: (sessionId: string, token: string, revision: number, value: string, changedAt: number) =>
       ipcRenderer.invoke("dsh-assistant-composer-draft", sessionId, token, revision, value, changedAt),
   });
-  contextBridge.exposeInMainWorld("__DSH_HTML_DELIVERY__", {
-    describe: (sessionId: string, endSeq: number) => ipcRenderer.invoke("dsh-html-delivery", sessionId, endSeq, false),
-    preview: (sessionId: string, endSeq: number) => fromUser(() => ipcRenderer.invoke("dsh-html-delivery", sessionId, endSeq, true)),
-    describeSource: (sessionId: string, inputSeq: number) => ipcRenderer.invoke("dsh-html-source", sessionId, inputSeq, false),
-    previewSource: (sessionId: string, inputSeq: number) => fromUser(() => ipcRenderer.invoke("dsh-html-source", sessionId, inputSeq, true)),
+  contextBridge.exposeInMainWorld("__DSH_CONVERSATION_FILES__", {
+    describe: (kind: DshConversationFileKind, sessionId: string, seq: number) =>
+      ipcRenderer.invoke("dsh-conversation-file", kind, sessionId, seq, "describe"),
+    perform: (kind: DshConversationFileKind, sessionId: string, seq: number, action: Exclude<DshConversationFileAction, "describe">) =>
+      fromUser(() => ipcRenderer.invoke("dsh-conversation-file", kind, sessionId, seq, action)),
   });
   contextBridge.exposeInMainWorld("__DSH_ASSISTANT_DAYS__", {
     root: () => ipcRenderer.invoke("dsh-assistant-days-root"),
     record: (date: string) => fromUser(() => ipcRenderer.invoke("dsh-assistant-day-record", date)),
   });
-  ipcRenderer.on("dsh-html-delivery-ready", (_event, value) => {
-    window.dispatchEvent(new CustomEvent("dsh-html-delivery-ready", { detail: value }));
+  ipcRenderer.on("dsh-file-delivery-ready", (_event, value) => {
+    window.dispatchEvent(new CustomEvent("dsh-file-delivery-ready", { detail: value }));
   });
   for (const channel of ["dsh-assistant-composer-files", "dsh-assistant-composer-clear"])
     ipcRenderer.on(channel, (_event, value) => {
