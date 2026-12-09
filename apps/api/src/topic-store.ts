@@ -49,7 +49,7 @@ export function topicSlices(entries: readonly TopicEntryRow[]): TopicSlices {
   return {
     decisions: active('decision').slice(-3).map(entry => String(entry.text)),
     constraints: active('constraint').slice(-3).map(entry => String(entry.text)),
-    next: active('next').slice(0, 5).map(entry => String(entry.text)),
+    next: active('next').slice(0, 3).map(entry => String(entry.text)),
     openQuestions: active('open_question').slice(0, 3).map(entry => String(entry.text)),
   }
 }

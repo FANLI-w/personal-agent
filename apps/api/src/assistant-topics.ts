@@ -84,7 +84,8 @@ function view(s: ChatService, value: Row): AssistantTopicValue {
   const rows = topicEntries(s.db, value.id).filter(entry => entry.status !== 'revoked')
   const active = rows.filter(entry => entry.status === 'active')
   const resolved = rows.filter(entry => entry.status === 'resolved')
-  const visible = [...active, ...resolved.slice(Math.max(0, 100 - active.length))]
+  const room = Math.max(0, 100 - active.length)
+  const visible = [...active, ...(room > 0 ? resolved.slice(-room) : [])]
     .sort((left, right) => left.section.localeCompare(right.section) || Number(left.position) - Number(right.position))
   return AssistantTopic.parse({
     id: value.id,

@@ -176,7 +176,7 @@ it('replaces current sections, keeps decisions and ignores punctuation-only rena
   const service = new ChatService(serviceFor(s.db, owner.id, s.config).c, s.config)
   const curate = (body: Record<string, unknown>, extra: Record<string, unknown>) =>
     applyTopicPatch(service, { topicId: created.id, baseVersion: 1, body, ...extra } as never, { agent: 'assistant' })
-  curate({ add: [{ section: 'constraint', text: '控糖' }, { section: 'next', text: '先备菜' }], retire: [{ id: 'c1', resolution: 'obsolete' }, { id: 'n1', resolution: 'obsolete' }] }, { baseVersion: 1, title: '健康午餐', summary: '午餐流程' })
+  curate({ add: [{ section: 'constraint', text: '控糖' }, { section: 'next', text: '先备菜' }], retire: [{ id: 'c1', resolution: 'obsolete' }, { id: 'n1', resolution: 'done' }] }, { baseVersion: 1, title: '健康午餐', summary: '午餐流程' })
   let topic = (await s.call('assistantTopic', owner, null, { id: created.id })).value.data
   const entries = (section: string, status?: string) => topic.entries.filter((entry: { section: string; status: string }) => entry.section === section && (!status || entry.status === status))
   expect(entries('constraint', 'active').map((entry: { text: string }) => entry.text)).toEqual(['控糖'])
@@ -265,7 +265,7 @@ it('reads the active topic slices from entries and keeps the old caps', { timeou
   expect(reference()).toMatchObject({
     decisions: ['结论 2', '结论 3', '结论 4'],
     constraints: ['约束 2', '约束 3', '约束 4'],
-    next: ['步骤 0', '步骤 1', '步骤 2', '步骤 3', '步骤 4'],
+    next: ['步骤 0', '步骤 1', '步骤 2'],
     openQuestions: ['问题 0', '问题 1', '问题 2'],
   })
   applyTopicPatch(service, { topicId: topic.id, baseVersion: 1, body: { retire: [{ id: 'd5', resolution: 'superseded' }] } } as never, { agent: 'assistant' })

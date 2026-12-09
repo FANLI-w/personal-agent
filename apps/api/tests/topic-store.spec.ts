@@ -16,7 +16,7 @@ describe('topic slices', () => {
     expect(topicSlices(entries)).toEqual({
       decisions: ['结论 2', '结论 3', '结论 4'],
       constraints: ['约束 2', '约束 3', '约束 4'],
-      next: ['步骤 0', '步骤 1', '步骤 2', '步骤 3', '步骤 4'],
+      next: ['步骤 0', '步骤 1', '步骤 2'],
       openQuestions: ['问题 0', '问题 1', '问题 2'],
     })
     expect(topicSlices([row('next', 'b', 1), row('next', 'a', 0)]).next).toEqual(['a', 'b'])
