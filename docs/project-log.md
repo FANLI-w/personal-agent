@@ -3900,3 +3900,7 @@ HTTP 回归通过真实上传接口和正常附件回复，使用截图原话创
 - 基于主线 `6740b4b9`（包含 PR #352）。以合并提交保留 FANLI-w 的 [PR #343](https://github.com/luoyan96/personal-agent/pull/343) 原提交和演示，保留已发布的 Windows 1.0.26、Android 0.4.0 ARM64 预览及实际任务审阅截图入口。按 [12 月 7 日框架总纲](development/framework-charter.md) 区分已具备的群内助理和拟议的跨助理交接，个人文件委托入口按公开发布说明更新；许可和署名以 [NOTICE](../NOTICE.md) 与[素材说明](assets/README.md)为准。
 - 原素材 4 段 WebP、2 段 MP4 和 1 张 PNG 均完整解码；抽看浏览帧后未见明显凭证、可识别账号或学生材料。两段 MP4 的音轨全程静音。为记忆、个人助理补两张静态预览，四个模块均采用浏览器的减少动态效果设置。GitHub Markdown 渲染保留四组静态回退、动图与视频入口。抽帧及渲染文件存于 Git 外 `%TEMP%/deepchat-readme-showcase-dec9/`。
 - 官网、Windows 1.0.26 安装包和 Android 预览包响应 HTTP 200；Windows 官网安装包的 Content-Length 为 425,302,573，与 GitHub Release 附件大小一致。`pnpm run check:content` 核对 456 份 Markdown 与 19 个 Skill，`git diff --check` 通过。本批只涉及首页文档和素材，沿用 API 与 worker `d12ae647`、契约 0.65.0、迁移 053，无客户端构建、线上部署或真实模型验收。
+
+## 2026-12-09 · Windows 1.0.27 发布准备
+
+在已合入 [PR #352](https://github.com/luoyan96/personal-agent/pull/352) 和 [PR #353](https://github.com/luoyan96/personal-agent/pull/353) 的主线 `f95f5563` 上准备客户端和官网版本。README 的四模块、演示和署名保留，只更新 Windows 下载及发布说明。Word 修复已通过隔离私聊委托至 DOCX 下载的链路验证，实际标题命名和标题、正文两段见上文候选记录。正式安装包及更新清单待核对。线上沿用 `d12ae647`、契约 0.65.0、迁移 053。
