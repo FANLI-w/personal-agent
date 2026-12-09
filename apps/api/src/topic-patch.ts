@@ -30,7 +30,12 @@ export const TopicVerbPatch = z.strictObject({
 export type TopicVerbPatch = z.infer<typeof TopicVerbPatch>
 
 const prefix = { decision: 'd', open_question: 'q', next: 'n', constraint: 'c' } as const
-const resolutionOf = { decision: 'superseded', next: 'done', constraint: 'obsolete', open_question: 'obsolete' } as const
+const allowedResolution = {
+  decision: ['superseded'],
+  next: ['done'],
+  constraint: ['obsolete'],
+  open_question: ['done', 'obsolete'],
+} as const
 
 /** A body carrying any verb is a curator verb patch; sections alone stay legacy. */
 export function isVerbPatch(value: unknown): value is TopicVerbPatch {
@@ -67,7 +72,7 @@ export function planTopicPatch(entries: readonly StoredEntry[], patch: TopicVerb
   }
   for (const retire of patch.retire ?? []) {
     const entry = resolve(retire.id)
-    if (retire.resolution !== resolutionOf[entry.section]) fail('VALIDATION_ERROR')
+    if (!(allowedResolution[entry.section] as readonly string[]).includes(retire.resolution)) fail('VALIDATION_ERROR')
     entry.status = 'resolved'
     entry.resolution = retire.resolution
   }

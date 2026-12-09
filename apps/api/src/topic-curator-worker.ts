@@ -11,6 +11,7 @@ import { applyTopicPatch, createTopic, pauseActiveTopic } from './assistant-topi
 import { personalModelKey, personalModelRuntime } from './personal-models.js'
 import { curatorSystem } from './topic-curator-prompt.js'
 import { renderTopicBody, topicEntries } from './topic-store.js'
+import { isVerbPatch, planTopicPatch, TopicVerbPatch } from './topic-patch.js'
 import { applyRelationshipCuration, expireRelationshipMemories, privateRelationshipMessage, relationshipCuratorInput, relationshipCuratorSystem, topicRelationshipSourcesCurrent, trackTopicRelationshipSources } from './assistant-relationship-memory.js'
 import { applyOutreachCuration, expireOutreachDrafts, outreachCuratorInput, outreachCuratorSystem } from './assistant-outreach.js'
 import { waitForWorkerDatabase } from './worker-database.js'
@@ -31,12 +32,11 @@ const CuratorOutput = z.strictObject({
   baseVersion: z.number().int().nonnegative().optional(),
   title: z.string().trim().min(1).max(60).optional(),
   summary: z.string().trim().min(1).max(300).optional(),
-  body: BodyPatch.optional(),
+  body: z.union([BodyPatch, TopicVerbPatch]).optional(),
   reason: z.enum(['smalltalk', 'duplicate', 'no_increment']).optional(),
-  hint: z.literal('preference').optional(),
 })
 type CuratorOutput = z.infer<typeof CuratorOutput>
-type Result = { action: string; topicId?: string; version?: number; reason?: string; hint?: string; shaped?: ShapeCounts; bytes?: number }
+type Result = { action: string; topicId?: string; version?: number; reason?: string; shaped?: ShapeCounts; bytes?: number }
 type ShapeCounts = { trimmed: number; dropped: number }
 
 const leaseMs = 60_000
@@ -111,6 +111,51 @@ function shapeDecisions(value: unknown, existing: Set<string> | null, counts: Sh
   return out
 }
 
+const verbSections = new Set(['decision', 'constraint', 'next', 'open_question'])
+const verbResolutions = new Set(['superseded', 'done', 'obsolete'])
+
+/** Verb patches are shaped before the strict union parse: clip text and drop overflow. */
+function shapeVerbBody(patch: Record<string, unknown>, counts: ShapeCounts) {
+  const body: Record<string, unknown> = {}
+  if (typeof patch.context === 'string') {
+    const context = Array.from(patch.context).slice(0, 400).join('')
+    if (context !== patch.context) counts.trimmed += 1
+    if (context) body.context = context
+  }
+  const adds = (Array.isArray(patch.add) ? patch.add : []).flatMap(item => {
+    if (!item || typeof item !== 'object') { counts.dropped += 1; return [] }
+    const record = item as Record<string, unknown>
+    const text = clip(record.text, 300)
+    const section = typeof record.section === 'string' && verbSections.has(record.section) ? record.section : undefined
+    if (!text || !section) { counts.dropped += 1; return [] }
+    const source = typeof record.sourceMessageId === 'string' ? Array.from(record.sourceMessageId).slice(0, 128).join('') : undefined
+    return [{ section, text, ...(source ? { sourceMessageId: source } : {}) }]
+  })
+  if (adds.length > 3) counts.dropped += adds.length - 3
+  if (adds.length) body.add = adds.slice(0, 3)
+  let budget = 3
+  const replaces = (Array.isArray(patch.replace) ? patch.replace : []).flatMap(item => {
+    if (budget === 0) { counts.dropped += 1; return [] }
+    const record = item && typeof item === 'object' ? item as Record<string, unknown> : {}
+    const id = typeof record.id === 'string' && record.id ? record.id : undefined, text = clip(record.text, 300)
+    if (!id || !text) { counts.dropped += 1; return [] }
+    budget -= 1
+    return [{ id, text }]
+  })
+  if (replaces.length) body.replace = replaces
+  const retires = (Array.isArray(patch.retire) ? patch.retire : []).flatMap(item => {
+    if (budget === 0) { counts.dropped += 1; return [] }
+    const record = item && typeof item === 'object' ? item as Record<string, unknown> : {}
+    const id = typeof record.id === 'string' && record.id ? record.id : undefined
+    const resolution = typeof record.resolution === 'string' && verbResolutions.has(record.resolution) ? record.resolution : undefined
+    if (!id || !resolution) { counts.dropped += 1; return [] }
+    budget -= 1
+    return [{ id, resolution }]
+  })
+  if (retires.length) body.retire = retires
+  return body
+}
+
 function shapeTopic(value: unknown, body: unknown, capNew: boolean) {
   const counts: ShapeCounts = { trimmed: 0, dropped: 0 }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { value, counts }
@@ -124,7 +169,14 @@ function shapeTopic(value: unknown, body: unknown, capNew: boolean) {
   }
   const patch = output.body
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return { value: output, counts }
-  const section = { ...(patch as Record<string, unknown>) }
+  const record = patch as Record<string, unknown>
+  if (['add', 'replace', 'retire'].some(name => Array.isArray(record[name]))) {
+    const verbBody = shapeVerbBody(record, counts)
+    if (Object.keys(verbBody).length) output.body = verbBody
+    else delete output.body
+    return { value: output, counts }
+  }
+  const section = { ...record }
   if (typeof section.context === 'string') {
     const next = Array.from(section.context).slice(0, 1000).join('')
     if (next !== section.context) { section.context = next; counts.trimmed += 1 }
@@ -241,7 +293,7 @@ export class TopicCuratorWorker {
   }
 
   private apply(service: ChatService, job: Job, output: CuratorOutput): Result {
-    if (output.action === 'no_change') return { action: 'no_change', reason: output.reason ?? 'no_increment', ...(output.hint ? { hint: output.hint } : {}) }
+    if (output.action === 'no_change') return { action: 'no_change', reason: output.reason ?? 'no_increment' }
     if (output.action === 'update_topic') {
       if (!output.topicId || output.baseVersion === undefined) throw new Error('INVALID_MODEL_OUTPUT')
       const topic = service.db.prepare('SELECT version,state FROM assistant_topics WHERE id=? AND owner_id=? AND assistant_id=?').get(output.topicId, job.owner_id, job.assistant_id) as
@@ -254,9 +306,13 @@ export class TopicCuratorWorker {
     }
     if (!output.title || !output.summary) throw new Error('INVALID_MODEL_OUTPUT')
     pauseActiveTopic(service, job.assistant_id, { agent: 'assistant' })
+    const verbBody = isVerbPatch(output.body) ? output.body : undefined
+    const initial = verbBody
+      ? renderTopicBody(verbBody.context ?? '', planTopicPatch([], verbBody).entries)
+      : AssistantTopicBody.parse(output.body ?? {})
     const created = createTopic(service, {
       assistantId: job.assistant_id, title: output.title, summary: output.summary,
-      body: AssistantTopicBody.parse(output.body ?? {}),
+      body: initial,
     }, 'curator', { agent: 'assistant' }, 'provisional')
     return { action: 'new_topic', topicId: created.id, version: created.version }
   }
@@ -328,6 +384,11 @@ export class TopicCuratorWorker {
       const parsed = CuratorOutput.safeParse(shaped.value)
       if (!parsed.success) throw new Error('INVALID_MODEL_OUTPUT')
       const output = parsed.data
+      // A source that is not among the supplied messages is a fabricated id, not a citation.
+      if (output.body && 'add' in output.body && Array.isArray(output.body.add)) {
+        const known = new Set((prepared.input?.messages ?? []).map(message => message.id))
+        if (output.body.add.some(item => item.sourceMessageId && !known.has(item.sourceMessageId))) throw new Error('INVALID_MODEL_OUTPUT')
+      }
       phase = 'apply'
       await waitForWorkerDatabase(() => transaction(this.db, () => {
         if (!this.owns(job)) return

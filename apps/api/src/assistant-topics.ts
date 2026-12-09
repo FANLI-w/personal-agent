@@ -26,6 +26,7 @@ type Row = {
   title_status: 'provisional' | 'final'
   summary: string
   body_json: string
+  context: string
   state: 'active' | 'paused' | 'closed'
   origin: 'curator' | 'owner'
   version: number
@@ -65,9 +66,9 @@ function row(s: ChatService, id: string): Row {
   return value
 }
 
-const bodyOf = (value: Row) => AssistantTopicBody.parse(JSON.parse(String(value.body_json)))
+const bodyOf = (s: ChatService, value: Row) => renderTopicBody(String(value.context ?? ''), topicEntries(s.db, value.id))
 
-function view(value: Row): AssistantTopicValue {
+function view(s: ChatService, value: Row): AssistantTopicValue {
   const state = value.state
   return AssistantTopic.parse({
     id: value.id,
@@ -75,7 +76,7 @@ function view(value: Row): AssistantTopicValue {
     title: value.title,
     titleStatus: value.title_status,
     summary: value.summary,
-    body: bodyOf(value),
+    body: bodyOf(s, value),
     state,
     origin: value.origin,
     version: value.version,
@@ -190,7 +191,7 @@ function assertBody(body: AssistantTopicBody) {
 }
 
 function write(s: ChatService, value: Row, patch: { title?: string; summary?: string; body?: AssistantTopicBody; state?: Row['state']; origin: Row['origin']; active?: boolean }, at = now()) {
-  const body = patch.body ?? bodyOf(value)
+  const body = patch.body ?? bodyOf(s, value)
   assertBody(body)
   const title = patch.title ?? value.title
   const summary = patch.summary ?? value.summary
@@ -209,7 +210,7 @@ function write(s: ChatService, value: Row, patch: { title?: string; summary?: st
     .run(next.title, next.title_status, next.summary, next.body_json, body.context, next.state, next.origin, next.version, next.updated_at, next.last_active_at, value.id, s.c.actor.id, value.version)
   syncTopicEntries(s.db, value.id, body, next.version, at)
   const updated = row(s, value.id)
-  revision(s, view(updated))
+  revision(s, view(s, updated))
   return updated
 }
 
@@ -224,7 +225,7 @@ export function createTopic(s: ChatService, input: AssistantTopicInput, origin: 
     .run(id, s.c.actor.id, input.assistantId, input.title, titleStatus, input.summary, JSON.stringify(input.body), input.body.context, origin, at, at, at)
   syncTopicEntries(s.db, id, input.body, 1, at)
   const created = row(s, id)
-  revision(s, view(created))
+  revision(s, view(s, created))
   return created
 }
 
@@ -239,7 +240,7 @@ export function applyTopicPatch(s: ChatService, patch: AssistantTopicPatch, subj
     if (!parsed.success) fail('VALIDATION_ERROR')
     return applyVerbTopicPatch(s, current, patch, parsed.data)
   }
-  const before = bodyOf(current), body = curatorBody(before, patch.body ?? {})
+  const before = bodyOf(s, current), body = curatorBody(before, patch.body ?? {})
   // Any substantive body change may retitle or resummarize: convergence is the
   // model's judgment, while the server only drops a title that did not change.
   const accept = changedSections(before, body) >= 1
@@ -254,7 +255,7 @@ export function applyTopicPatch(s: ChatService, patch: AssistantTopicPatch, subj
  */
 function applyVerbTopicPatch(s: ChatService, current: Row, patch: AssistantTopicPatch, verbs: TopicVerbPatch) {
   const at = now(), version = current.version + 1
-  const before = bodyOf(current)
+  const before = bodyOf(s, current)
   const planned = planTopicPatch(topicEntries(s.db, current.id), verbs)
   const context = planned.context ?? before.context
   const body = renderTopicBody(context, planned.entries)
@@ -271,7 +272,7 @@ function applyVerbTopicPatch(s: ChatService, current: Row, patch: AssistantTopic
     )
   if (changed.changes !== 1) fail('VERSION_CONFLICT')
   const updated = row(s, current.id)
-  revision(s, view(updated))
+  revision(s, view(s, updated))
   return updated
 }
 
@@ -309,23 +310,23 @@ export function handleAssistantTopic(s: ChatService, name: string, req: ChatRequ
       .all(s.c.actor.id, query.assistantId, query.state ?? 'all', query.state ?? 'all').map(value => String(value.id))
     return s.page(name as keyof typeof assistantTopicRoutes, req.query, ids, id => indexView(row(s, id)))
   }
-  if (name === 'assistantTopic') return { data: view(row(s, req.params.id!)) }
+  if (name === 'assistantTopic') return { data: view(s, row(s, req.params.id!)) }
   if (name === 'createAssistantTopic') {
     const input = AssistantTopicInput.parse(req.body)
-    return { data: view(createTopic(s, input, 'owner', { owner: true })) }
+    return { data: view(s, createTopic(s, input, 'owner', { owner: true })) }
   }
   if (name === 'updateAssistantTopic') {
     const current = row(s, req.params.id!), input = AssistantTopicUpdate.parse(req.body)
     if (current.state === 'closed') fail('INVALID_STATE')
     s.c.checkVersion(current.version, input.expectedVersion)
-    const body = replaceBody(bodyOf(current), input.body ?? {})
-    return { data: view(write(s, current, { title: input.title, summary: input.summary, body, origin: 'owner' })) }
+    const body = replaceBody(bodyOf(s, current), input.body ?? {})
+    return { data: view(s, write(s, current, { title: input.title, summary: input.summary, body, origin: 'owner' })) }
   }
   if (name === 'closeAssistantTopic') {
     const current = row(s, req.params.id!), input = req.body as { expectedVersion: number }
     if (current.state === 'closed') fail('INVALID_STATE')
     s.c.checkVersion(current.version, input.expectedVersion)
-    return { data: view(write(s, current, { state: 'closed', origin: 'owner', active: false })) }
+    return { data: view(s, write(s, current, { state: 'closed', origin: 'owner', active: false })) }
   }
   if (name === 'resumeAssistantTopic') {
     const current = row(s, req.params.id!), input = req.body as { expectedVersion: number }
@@ -334,10 +335,10 @@ export function handleAssistantTopic(s: ChatService, name: string, req: ChatRequ
     if (current.state !== 'paused' && current.state !== 'closed') fail('INVALID_STATE')
     s.c.checkVersion(current.version, input.expectedVersion)
     pauseActiveTopic(s, current.assistant_id, { owner: true }, 'owner')
-    return { data: view(write(s, current, { state: 'active', origin: 'owner' })) }
+    return { data: view(s, write(s, current, { state: 'active', origin: 'owner' })) }
   }
   if (name === 'assistantTopicHistory') {
-    const topic = view(row(s, req.params.id!))
+    const topic = view(s, row(s, req.params.id!))
     const revisions = s.db.prepare('SELECT document FROM assistant_topic_revisions WHERE topic_id=? ORDER BY version DESC LIMIT 100').all(topic.id).reverse().flatMap(entry => {
       const parsed = AssistantTopic.safeParse(JSON.parse(String(entry.document)))
       return parsed.success ? [{ ...parsed.data, allowedActions: [] }] : []
@@ -351,5 +352,5 @@ export function assistantTopicReplay(s: ChatService, name: string, previous: unk
   const value = previous as { data?: { id?: string } }
   if (!value.data?.id) return previous
   if (name === 'assistantTopicHistory') return handleAssistantTopic(s, name, { params: { id: value.data.id } } as ChatRequest)
-  return { data: view(row(s, value.data.id)) }
+  return { data: view(s, row(s, value.data.id)) }
 }

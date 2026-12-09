@@ -504,3 +504,32 @@ it('asks for the topic index only after a no-change curation', { timeout: 30000 
   f.queue()
   expect(topicIndexWanted(f.db, f.conversation.id)).toBe(true)
 })
+
+it('applies verb patches and rejects a fabricated source id', { timeout: 30000 }, async () => {
+  const f = await fixture()
+  const first = f.queue()
+  expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async input => {
+    const prompt = JSON.parse(input.prompt)
+    const source = prompt.messages.find((message: { role: string }) => message.role === 'user').id
+    return result({
+      action: 'update_topic', topicId: prompt.currentTopic.id, baseVersion: prompt.currentTopic.version,
+      body: { context: '新的背景', add: [{ section: 'decision', text: '用多重插补', sourceMessageId: source }] },
+    })
+  }).tick()).toBe(true)
+  expect(f.job(first).status).toBe('succeeded')
+  expect(f.call('assistantTopic', null, f.topic.id).data.body).toMatchObject({
+    context: '新的背景',
+    decisions: [{ text: '用多重插补', status: 'confirmed' }],
+  })
+
+  const second = f.queue()
+  expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async input => {
+    const prompt = JSON.parse(input.prompt)
+    return result({
+      action: 'update_topic', topicId: prompt.currentTopic.id, baseVersion: prompt.currentTopic.version,
+      body: { add: [{ section: 'decision', text: '编造来源', sourceMessageId: 'msg_missing' }] },
+    })
+  }).tick()).toBe(true)
+  expect(f.job(second).status).toBe('failed')
+  expect(f.job(second).failure).toBe('INVALID_MODEL_OUTPUT')
+})
