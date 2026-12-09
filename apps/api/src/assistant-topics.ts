@@ -13,6 +13,7 @@ import type { ActorFacts } from '@research-agent-platform/constitution'
 import { fail } from './errors.js'
 import { assertAllowed } from './subjects.js'
 import type { ChatService, ChatRequest } from './chat.js'
+import { syncTopicEntries } from './topic-entries.js'
 
 export const assistantTopicCommands = Object.keys(assistantTopicRoutes)
 
@@ -203,8 +204,9 @@ function write(s: ChatService, value: Row, patch: { title?: string; summary?: st
     updated_at: at,
     last_active_at: patch.active === false ? value.last_active_at : at,
   }
-  s.db.prepare('UPDATE assistant_topics SET title=?,title_status=?,summary=?,body_json=?,state=?,origin=?,version=?,updated_at=?,last_active_at=? WHERE id=? AND owner_id=? AND version=?')
-    .run(next.title, next.title_status, next.summary, next.body_json, next.state, next.origin, next.version, next.updated_at, next.last_active_at, value.id, s.c.actor.id, value.version)
+  s.db.prepare('UPDATE assistant_topics SET title=?,title_status=?,summary=?,body_json=?,context=?,state=?,origin=?,version=?,updated_at=?,last_active_at=? WHERE id=? AND owner_id=? AND version=?')
+    .run(next.title, next.title_status, next.summary, next.body_json, body.context, next.state, next.origin, next.version, next.updated_at, next.last_active_at, value.id, s.c.actor.id, value.version)
+  syncTopicEntries(s.db, value.id, body, next.version, at)
   const updated = row(s, value.id)
   revision(s, view(updated))
   return updated
@@ -217,8 +219,9 @@ export function createTopic(s: ChatService, input: AssistantTopicInput, origin: 
   const existing = s.db.prepare("SELECT id FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state='active'").get(s.c.actor.id, input.assistantId)
   if (existing) fail('INVALID_STATE')
   const id = randomUUID(), at = now()
-  s.db.prepare('INSERT INTO assistant_topics(id,owner_id,assistant_id,title,title_status,summary,body_json,state,origin,version,created_at,updated_at,last_active_at) VALUES(?,?,?,?,?,?,?,\'active\',?,1,?,?,?)')
-    .run(id, s.c.actor.id, input.assistantId, input.title, titleStatus, input.summary, JSON.stringify(input.body), origin, at, at, at)
+  s.db.prepare('INSERT INTO assistant_topics(id,owner_id,assistant_id,title,title_status,summary,body_json,context,state,origin,version,created_at,updated_at,last_active_at) VALUES(?,?,?,?,?,?,?,?,\'active\',?,1,?,?,?)')
+    .run(id, s.c.actor.id, input.assistantId, input.title, titleStatus, input.summary, JSON.stringify(input.body), input.body.context, origin, at, at, at)
+  syncTopicEntries(s.db, id, input.body, 1, at)
   const created = row(s, id)
   revision(s, view(created))
   return created

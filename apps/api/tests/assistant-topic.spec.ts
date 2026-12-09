@@ -194,6 +194,56 @@ it('replaces current sections, keeps decisions and ignores punctuation-only rena
   expect(topic.titleStatus).toBe('final')
 })
 
+it('keeps topic entries in sync with owner and curator writes', { timeout: 30000 }, async () => {
+  const s = await fixture(), owner = await s.member('owner')
+  const response = await s.call('createAssistantTopic', owner, {
+    assistantId: owner.agentId, title: 'A17 校对', summary: '校对缺失值',
+    body: {
+      context: '第三轮校对',
+      decisions: [{ text: '用多重插补', status: 'confirmed' }, { text: '第一版用均值', status: 'superseded' }],
+      openQuestions: ['随机种子'], next: ['补跑结果'], constraints: ['数据不出组'],
+    },
+  })
+  expect(response.status, response.text).toBe(201)
+  const topic = response.value.data
+  const rows = () => s.db.prepare('SELECT section,text,status,resolution,position FROM assistant_topic_entries WHERE topic_id=? ORDER BY section,position')
+    .all(topic.id).map(row => ({ ...row }))
+  expect(rows()).toEqual([
+    { section: 'constraint', text: '数据不出组', status: 'active', resolution: null, position: 0 },
+    { section: 'decision', text: '用多重插补', status: 'active', resolution: null, position: 0 },
+    { section: 'decision', text: '第一版用均值', status: 'resolved', resolution: 'superseded', position: 1 },
+    { section: 'next', text: '补跑结果', status: 'active', resolution: null, position: 0 },
+    { section: 'open_question', text: '随机种子', status: 'active', resolution: null, position: 0 },
+  ])
+  expect({ ...s.db.prepare('SELECT context FROM assistant_topics WHERE id=?').get(topic.id) }).toEqual({ context: '第三轮校对' })
+
+  const updated = await s.call('updateAssistantTopic', owner, { expectedVersion: 1, body: {
+    context: '第四轮', decisions: [{ text: '用多重插补', status: 'confirmed' }, { text: '第一版用均值', status: 'superseded' }],
+    openQuestions: ['随机种子'], next: ['补跑结果', '核对'], constraints: [],
+  } }, { id: topic.id })
+  expect(updated.status, updated.text).toBe(200)
+  expect(rows()).toEqual([
+    { section: 'constraint', text: '数据不出组', status: 'resolved', resolution: 'obsolete', position: 0 },
+    { section: 'decision', text: '用多重插补', status: 'active', resolution: null, position: 0 },
+    { section: 'decision', text: '第一版用均值', status: 'resolved', resolution: 'superseded', position: 1 },
+    { section: 'next', text: '补跑结果', status: 'active', resolution: null, position: 0 },
+    { section: 'next', text: '核对', status: 'active', resolution: null, position: 1 },
+    { section: 'open_question', text: '随机种子', status: 'active', resolution: null, position: 0 },
+  ])
+  expect({ ...s.db.prepare('SELECT context FROM assistant_topics WHERE id=?').get(topic.id) }).toEqual({ context: '第四轮' })
+
+  const service = new ChatService(serviceFor(s.db, owner.id, s.config).c, s.config)
+  applyTopicPatch(service, {
+    topicId: topic.id, baseVersion: 2,
+    body: { decisions: [{ text: '用多重插补', status: 'superseded' }, { text: '多重插补并固定种子', status: 'confirmed' }] },
+  } as never, { agent: 'assistant' })
+  expect(rows().filter(row => row.section === 'decision')).toEqual([
+    { section: 'decision', text: '用多重插补', status: 'resolved', resolution: 'superseded', position: 0 },
+    { section: 'decision', text: '第一版用均值', status: 'resolved', resolution: 'superseded', position: 1 },
+    { section: 'decision', text: '多重插补并固定种子', status: 'active', resolution: null, position: 2 },
+  ])
+})
+
 it('fits the topic index under its own budget and the reply reserve', { timeout: 30000 }, async () => {
   const prompt = JSON.stringify({ currentRequest: { messageIds: ['m1'] } })
   const entries = Array.from({ length: 20 }, (_, index) => ({ id: `topic_${index}`, title: `话题${index}`, summary: '摘'.repeat(40), state: 'active' as const }))
