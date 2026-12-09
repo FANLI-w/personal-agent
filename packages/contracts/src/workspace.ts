@@ -10,7 +10,10 @@ export const WorkbenchJobFailure=z.enum(['missing_input','missing_output','inval
 export const WorkbenchJob=z.strictObject({
  requestId:Id,status:z.enum(['pending_device','running','awaiting_review','completed','cancelled','blocked']),
  format:WorkbenchArtifactFormat.or(z.literal('html')),instructions:Text,acceptanceCriteria:z.string().trim().min(1).max(1000),
+ delegation:z.literal(true).optional(),
+ outputFilename:z.string().min(1).max(180).refine(value=>!/[<>:"/\\|?*\x00-\x1f]/u.test(value)).optional(),
  chatSource:WorkspaceSetupChatOriginal.optional(),
+ chatSourceExcerpts:z.array(z.strictObject({pageNumber:z.number().int().min(1).max(200),text:z.string().min(1).max(2000)})).max(3).optional(),
  sourceFiles:z.array(z.strictObject({id:Id,version:Version,sha256:z.string().regex(/^[a-f0-9]{64}$/)})).max(5).optional(),
  failure:WorkbenchJobFailure.optional(),
 })
@@ -23,12 +26,12 @@ export type PersonalWorkTask=z.infer<typeof PersonalWorkTask>
 export type WorkbenchCard=z.infer<typeof WorkbenchCard>
 export type CapabilityPublication=z.infer<typeof CapabilityPublication>
 const empty=z.strictObject({}),id=z.strictObject({id:Id}),headers=z.strictObject({'Idempotency-Key':z.string().regex(/^[A-Za-z0-9_-]{16,128}$/)}),pagination=z.strictObject({cursor:z.string().max(2048).optional(),limit:z.number().int().min(1).max(100).default(30)})
-const htmlEditProtocol=z.strictObject({edit:z.literal('html-v1').optional()})
-const workbenchSetupProtocol=htmlEditProtocol.extend({originals:z.enum(['chat-v1','chat-v2']).optional()})
+const fileEditProtocol=z.strictObject({edit:z.enum(['html-v1','files-v1']).optional()})
+const workbenchSetupProtocol=fileEditProtocol.extend({originals:z.enum(['chat-v1','chat-v2']).optional()})
 function route<P extends z.ZodType,Q extends z.ZodType,B extends z.ZodType,R extends z.ZodType>(method:'GET'|'POST',path:string,params:P,query:Q,body:B,response:R,status:number,rule:string,idempotent=method!=='GET'){return {method,path:'/api/v1'+path,stage:'CHAT1' as const,implemented:true,access:'session',status,rule,idempotent,request:z.strictObject({params,query,headers:idempotent?headers:empty,body}),response,errors:ErrorResponse,errorStatuses:errorStatus}}
 export const workspaceRoutes={
  workbench:route('GET','/me/workbench',empty,pagination.extend({category:z.enum(['all','ongoing','awaiting_me','completed','scheduled']).default('all')}),z.null(),page(WorkbenchCard),200,'Aggregate current authorized research tasks, durable personal work and actual schedules; successful execution requires explicit result acceptance before completed.'),
- assistantWorkbenchJobs:route('GET','/me/workbench-jobs',empty,htmlEditProtocol,z.null(),data(z.array(z.strictObject({taskId:Id,requestId:Id})).max(50)),200,'Owner-only bounded list of pending or recoverable desktop jobs. HTML edit jobs require edit=html-v1.'),
+ assistantWorkbenchJobs:route('GET','/me/workbench-jobs',empty,fileEditProtocol,z.null(),data(z.array(z.strictObject({taskId:Id,requestId:Id})).max(50)),200,'Owner-only bounded list of pending or recoverable desktop jobs. Personal file delegations require edit=files-v1. Existing HTML edits also support edit=html-v1.'),
  assistantWorkbenchSetups:route('GET','/me/workbench-setups',empty,workbenchSetupProtocol.extend({deviceId:Id}),z.null(),data(z.array(z.strictObject({taskId:Id,requestId:Id})).max(20)),200,'Current owner and installation only. Queues task workspace creation and the transfer of a specifically identified, authorized original. Does not execute a model or accept a result.'),
  updateAssistantWorkbenchSetup:route('POST','/work/tasks/{id}/workbench-setup',id,workbenchSetupProtocol,z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('claim'),requestId:Id,deviceId:Id}),

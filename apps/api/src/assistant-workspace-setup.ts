@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { SQLOutputValue } from 'node:sqlite'
-import { WorkbenchResultReceipt, type AgentTurn, type ChatMessage, type Conversation, type RequestFor, type WorkbenchSetupGrant } from '@research-agent-platform/contracts'
+import { WorkbenchResultReceipt, type AgentTurn, type ChatMessage, type Conversation, type RequestFor, type WorkbenchJob, type WorkbenchSetupGrant } from '@research-agent-platform/contracts'
 import type { ChatService, TurnInput } from './chat.js'
 import { isMessageRetracted, linkMessageReply } from './chat-message-actions.js'
 import { ApiError, fail } from './errors.js'
+import { scopedMemoryMessageRefs, scopedMemoryReferencesCurrent } from './scoped-memory-context.js'
 import { ResearchLibraryService } from './research-library.js'
 import { planningModelRuntime } from './planning-model.js'
 import { createActiveAssistantWork, type StoredWork } from './workspace.js'
@@ -18,12 +19,13 @@ type Originals = RequestFor<'updateAssistantWorkbenchSetup'>['query']['originals
 export type AssistantWorkspaceSetup = {
   kind: 'document' | 'paper'
   requestId: string
-  original?: Original & { messageId: string }
+  original?: Original & { messageId: string; resultTaskId?: string }
   chatOriginal?: Pick<ChatOriginal, 'messageId' | 'sha256'> & { html?: true }
   lease?: { deviceId: string; token: string; until: number; htmlOriginals?: true }
   workspaceReady?: boolean
   sourceImported?: boolean
-  automaticEdit?: { authorityMessageIds: string[]; resultMessageId?: string; failureMessageId?: string; failure?: 'missing_output' | 'invalid_output' | 'unsupported_input' }
+  automaticEdit?: { authorityMessageIds: string[]; resultMessageId?: string; failureMessageId?: string; failure?: 'missing_output' | 'invalid_output' | 'unsupported_input';
+    delegation?: { format: WorkbenchJob['format']; outputFilename?: string; contextMessageIds?: string[]; chatPageNumbers?: number[] } }
 }
 
 function read(row: Row) {
@@ -35,9 +37,9 @@ function saveSetup(s: ChatService, row: Row, doc: StoredWork) {
     .run(JSON.stringify(doc), new Date(s.clock()).toISOString(), row.id!)
 }
 
-function currentTask(s: ChatService, row: Row, allowAcceptedHtml = false) {
+function currentTask(s: ChatService, row: Row, allowAcceptedOriginal = false) {
   const doc = read(row), setup = doc.workspaceSetup
-  const readable = row.status === 'active' || allowAcceptedHtml && row.status === 'completed' && setup?.automaticEdit && setup.chatOriginal?.html
+  const readable = row.status === 'active' || allowAcceptedOriginal && row.status === 'completed' && setup?.automaticEdit && (setup.chatOriginal?.html || setup.automaticEdit.delegation)
   if (!setup || !doc.sourceMessageId || !doc.agentContactId || !readable || row.owner_id !== s.c.actor.id) fail('NOT_FOUND')
   const group = s.conversation(String(row.conversation_id), false)
   const message = s.projectedMessage(doc.sourceMessageId)
@@ -48,17 +50,23 @@ function currentTask(s: ChatService, row: Row, allowAcceptedHtml = false) {
   return { doc, setup, group, agent }
 }
 
-function originalGrant(s: ChatService, doc: StoredWork, group: Conversation): (Original & { filename: string }) | undefined {
+function originalGrant(s: ChatService, doc: StoredWork, group: Conversation): (Original & { filename: string; byteLength: number }) | undefined {
   const original = doc.workspaceSetup?.original
   if (!original) return undefined
   try {
     const message = s.projectedMessage(original.messageId)
-    if (message.conversationId !== group.id || message.origin !== 'human' || message.senderContactId !== s.human().id || isMessageRetracted(s, message.id)) return undefined
+    if (message.conversationId !== group.id || isMessageRetracted(s, message.id)) return undefined
+    if (original.resultTaskId) {
+      const result = assistantDeliveredOriginal(s, group.id, message.id, doc.agentContactId!)
+      if (!result || original.id !== result.id || original.version !== result.version || original.sha256 !== result.sha256 || original.resultTaskId !== result.resultTaskId) return undefined
+      return result
+    }
+    if (message.origin !== 'human' || message.senderContactId !== s.human().id) return undefined
     const library = new ResearchLibraryService(s.db, s.c.actor)
     const { row, metadata } = library.pageSource(original.id, original.version)
     if (metadata.sha256 !== original.sha256 || !library.bindings(doc.agentContactId!).collectionIds.includes(String(row.collection_id))) return undefined
     const { id, version, sha256 } = original
-    return { id, version, sha256, filename: metadata.filename }
+    return { id, version, sha256, filename: metadata.filename, byteLength: metadata.byteLength }
   } catch (error) {
     if (!(error instanceof ApiError)) throw error
     return undefined
@@ -87,16 +95,52 @@ function checkAutomaticEditInstructions(s: ChatService, setup: AssistantWorkspac
     if (message.conversationId !== group.id || message.origin !== 'human' ||
         message.senderContactId !== s.human().id || isMessageRetracted(s, id)) fail('FORBIDDEN')
   }
+  for (const id of setup.automaticEdit?.delegation?.contextMessageIds ?? []) {
+    if (s.projectedMessage(id).conversationId !== group.id || isMessageRetracted(s, id) ||
+        !scopedMemoryReferencesCurrent(s, scopedMemoryMessageRefs(s, id))) fail('FORBIDDEN')
+  }
 }
 
 export function automaticEditTask(s: ChatService, id: string) {
   const task = readCurrentTask(s, id)
-  const { setup, group } = task
+  const { doc, setup, group } = task
   const edit = setup.automaticEdit
-  const original = chatOriginalGrant(s, setup, group)
-  if (!edit || !original || !isHtmlOriginal(original.metadata)) fail('FORBIDDEN')
+  const chat = chatOriginalGrant(s, setup, group)
+  const library = originalGrant(s, doc, group)
+  if (!edit || setup.chatOriginal && !chat || setup.original && !library ||
+      !edit.delegation && !isHtmlOriginal(chat?.metadata) || edit.delegation?.format === 'html' &&
+      !isAssistantHtmlFilename(chat?.metadata.filename ?? library?.filename ?? '')) fail('FORBIDDEN')
   checkAutomaticEditInstructions(s, setup, group)
-  return { ...task, edit, original }
+  return { ...task, edit, chat, library }
+}
+
+// A service message is a usable original only if it identifies a submitted
+// revision in this conversation, with a currently readable exact file version.
+export function assistantDeliveredOriginal(s: ChatService, conversationId: string, messageId: string, agentId: string) {
+  const message = s.projectedMessage(messageId)
+  if (message.conversationId !== conversationId || message.origin !== 'service' || message.senderContactId !== agentId ||
+      isMessageRetracted(s, messageId)) return undefined
+  const task = s.db.prepare(`SELECT w.id, json_extract(i.response_json,'$.data.result.sources') sources
+    FROM idempotency_results i JOIN personal_work_tasks w ON w.id=i.resource_id AND w.owner_id=i.actor_id
+    WHERE i.actor_id=? AND i.command='submitPersonalWorkResult' AND w.conversation_id=?
+    AND json_extract(w.document,'$.sourceConversationId')=? AND json_extract(w.document,'$.agentContactId')=?
+    AND w.status IN ('active','completed') AND json_extract(i.response_json,'$.data.result.messageId')=?`)
+    .get(s.c.actor.id, conversationId, conversationId, agentId, messageId)
+  const sources = WorkbenchResultReceipt.shape.sources.safeParse(task?.sources ? JSON.parse(String(task.sources)) : [])
+  if (!task || !sources.success || sources.data.length !== 1) return undefined
+  const [, id, version, sha256] = sources.data[0]!.locator.split(':')
+  try {
+    const library = new ResearchLibraryService(s.db, s.c.actor)
+    const { row, metadata } = library.pageSource(id!, Number(version!.slice(1)))
+    const collection = library.collection(String(row.collection_id))
+    if (metadata.sha256 !== sha256 || collection.owner_id !== s.c.actor.id || collection.scope !== 'task_scoped' ||
+        JSON.stringify(JSON.parse(String(collection.task_ids))) !== JSON.stringify([task.id])) return undefined
+    return { id: id!, version: metadata.version, sha256: metadata.sha256, filename: metadata.filename,
+      byteLength: metadata.byteLength, messageId, resultTaskId: String(task.id) }
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error
+    return undefined
+  }
 }
 
 export function canDeliverAssistantWorkspace(s: ChatService, row: Row) {
@@ -248,11 +292,11 @@ function readCurrentTask(s: ChatService, id: string, allowAcceptedHtml = false) 
   return { row, ...currentTask(s, row, allowAcceptedHtml) }
 }
 
-export function updateAssistantWorkspaceSetup(s: ChatService, id: string, input: SetupUpdate, originals?: Originals, replay = false, editProtocol?: 'html-v1'): WorkbenchSetupGrant {
+export function updateAssistantWorkspaceSetup(s: ChatService, id: string, input: SetupUpdate, originals?: Originals, replay = false, editProtocol?: RequestFor<'updateAssistantWorkbenchSetup'>['query']['edit']): WorkbenchSetupGrant {
   const { row, doc, setup, group, agent } = readCurrentTask(s, id)
   if (setup.requestId !== input.requestId) fail('VERSION_CONFLICT')
   if (setup.automaticEdit) {
-    if (editProtocol !== 'html-v1' || doc.resultMessageId || setup.automaticEdit.failure) fail('FORBIDDEN')
+    if (!editProtocol || setup.automaticEdit.delegation && editProtocol !== 'files-v1' || doc.resultMessageId || setup.automaticEdit.failure) fail('FORBIDDEN')
     automaticEditTask(s, id)
   }
   const original = originalGrant(s, doc, group)
@@ -293,11 +337,11 @@ export function updateAssistantWorkspaceSetup(s: ChatService, id: string, input:
   }
   if (!setup.lease) fail('INVALID_STATE')
   return { requestId: setup.requestId, claimToken: setup.lease.token, workspaceReady: !!setup.workspaceReady,
-    ...(!setup.sourceImported && original ? { source: { id: original.id, version: original.version, sha256: original.sha256 } } : {}),
+    ...((!setup.sourceImported || setup.automaticEdit) && original ? { source: { id: original.id, version: original.version, sha256: original.sha256 } } : {}),
     ...((!setup.sourceImported || setup.automaticEdit) && chatSource ? { chatSource } : {}) }
 }
 
-function precedingOwnerMessage(s: ChatService, message: ChatMessage) {
+export function precedingOwnerMessage(s: ChatService, message: ChatMessage) {
   const previous = s.db.prepare(`SELECT id FROM chat_messages WHERE conversation_id=? AND sequence<?
     AND json_extract(document,'$.origin')='human' AND json_extract(document,'$.senderContactId')=? ORDER BY sequence DESC LIMIT 1`)
     .get(message.conversationId, message.sequence, message.senderContactId!)?.id
@@ -317,7 +361,7 @@ function relatedSetup(s: ChatService, message: ChatMessage, target?: ChatMessage
   catch (error) { if (!(error instanceof ApiError)) throw error; return undefined }
 }
 
-function reviewedChatUpload(s: ChatService, message: ChatMessage, agentId: string, target?: ChatMessage) {
+export function reviewedChatUpload(s: ChatService, message: ChatMessage, agentId: string, target?: ChatMessage) {
   if (!target?.turnId || !isRecentAssistantChatMessage(message, target)) return undefined
   const row = s.db.prepare('SELECT document, request_json, status FROM chat_turns WHERE id=? AND conversation_id=? AND owner_id=?')
     .get(target.turnId, message.conversationId, s.c.actor.id)
