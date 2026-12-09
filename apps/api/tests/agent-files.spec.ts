@@ -1,12 +1,13 @@
 import {fork} from 'node:child_process'
 import {createHash,randomUUID,randomBytes} from 'node:crypto'
-import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs'
+import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createServer as createHttpServer} from 'node:http'
+import {createRequire} from 'node:module'
 import {z} from 'zod'
 import {afterEach,beforeAll,describe,it,expect,vi} from 'vitest'
-import {routes,Id,Text,Budget,Version,Instant,ChatAvailability,ModelUsage,ChatResource,Mention,AgentFileMessage,type RouteName} from '@research-agent-platform/contracts'
+import {routes,Id,Text,Budget,Version,Instant,ChatAvailability,ModelUsage,ChatResource,Mention,AgentFileMessage,agentWordMediaType,type RouteName} from '@research-agent-platform/contracts'
 import {readConfig} from '../src/config.js'
 import {openDatabase,migrate} from '../src/database.js'
 import {createServer} from '../src/server.js'
@@ -20,6 +21,15 @@ const LegacyTurn=z.strictObject({id:Id,conversationId:Id,inputMessageId:Id,agent
 const LegacyMessage=z.strictObject({id:Id,conversationId:Id,sequence:z.number().int().positive(),senderContactId:Id.nullable(),origin:z.enum(['human','model','service']),text:Text.nullable(),mentions:z.array(Mention).max(20),resources:z.array(ChatResource).max(20),actionIds:z.array(Id).max(10),turnId:Id.nullable(),createdAt:Instant})
 const result=(text='根据本轮提供的文件文字回答。'):ModelResult=>({text,failure:null,inputTokens:200,outputTokens:100,elapsedMs:10})
 const uploadBody=(bytes=syntheticPdf(),filename='synthetic.pdf',mediaType='application/pdf',text?:string)=>({filename,mediaType,contentBase64:bytes.toString('base64'),...(text?{text}:{})})
+function syntheticWord(body: string, prelude = '') {
+  const AdmZip: new () => {addFile(name: string, data: Buffer): void; toBuffer(): Buffer} = createRequire(import.meta.url)('adm-zip')
+  const zip = new AdmZip()
+  zip.addFile('[Content_Types].xml', Buffer.from('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'))
+  zip.addFile('word/document.xml', Buffer.from(prelude + '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + body + '</w:body></w:document>'))
+  zip.addFile('word/header1.xml', Buffer.from('<w:hdr><w:p><w:r><w:t>EXCLUDED_HEADER</w:t></w:r></w:p></w:hdr>'))
+  zip.addFile('word/_rels/document.xml.rels', Buffer.from('<Relationships><Relationship TargetMode="External" Target="http://127.0.0.1:1/inaccessible" /></Relationships>'))
+  return zip.toBuffer()
+}
 function paperPdf(texts:string[]){
   // Normal in-page lines: a50k-character fixture in one Tj per page would be
   // mostly outside the page box and correctly clipped by the real parser.
@@ -94,6 +104,46 @@ describe('Agent file reading: real HTTP/SQLite/parser, synthetic model only',{ti
    console.info(`Windows CI PDF parser preflight completed in ${Math.round(performance.now()-started)} ms`)
   }finally{child.kill()}
  },35_000)
+
+ it('retains the exact Word original and passes its body through the ordinary private file reader',async()=>{
+  const s = await setup(), {conversation} = await s.own()
+  const bytes = syntheticWord('<w:p><w:r><w:t>周一 &amp; 周五</w:t><w:tab/><w:t>讨论</w:t></w:r><w:del><w:r><w:t>EXCLUDED_DELETION</w:t></w:r></w:del></w:p><w:p><w:r><w:t>请携带材料</w:t></w:r></w:p>')
+  const filename = '会议纪要.DOCX', question = '请概括这份 Word 附件的正文。'
+  const uploaded = await s.call('agentFileMessage', uploadBody(bytes, filename, agentWordMediaType, question), {id:conversation.id})
+  expect(uploaded.status, uploaded.text).toBe(201)
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  const file = uploaded.value.data.message.files[0]
+  expect(file).toMatchObject({filename, mediaType:'text/plain', byteLength:bytes.length, sha256})
+  expect(uploaded.text).not.toContain('请携带材料')
+  const row = s.db.prepare('SELECT owner_id, blob_key, sha256 FROM assistant_chat_originals WHERE message_id=?').get(file.messageId)
+  expect(row).toMatchObject({owner_id:s.clients[0]!.id, sha256})
+  expect(readFileSync(join(s.config.blobRoot, String(row!.blob_key)))).toEqual(bytes)
+  await s.tick(async input=>{
+   const [excerpt] = JSON.parse(input.prompt).fileExcerpts
+   expect(excerpt.text).toBe('周一 & 周五\t讨论\n请携带材料')
+   expect(excerpt.scope).toContain('without layout or physical page numbers')
+   expect(input.prompt).not.toMatch(/EXCLUDED_|inaccessible/)
+   return result()
+  })
+  expect((await s.turn(uploaded.value.data.turn.id)).status).toBe('succeeded')
+ })
+
+ it('rejects malformed or over-limit Word packages without retaining an original',async()=>{
+  const s = await setup(), {conversation} = await s.own()
+  const cases = [
+   [Buffer.from('this is not a Word package'), 'synthetic.docx', 'FILE_PARSE_FAILED'],
+   [syntheticWord('<w:p/>'), 'synthetic.docx', 'FILE_NO_TEXT'],
+   [syntheticWord('<w:p><w:r><w:t>body</w:t></w:r></w:p>', '<!DOCTYPE w:document [<!ENTITY copied SYSTEM "file:///not-a-document">]>'), 'synthetic.docx', 'FILE_PARSE_FAILED'],
+   [syntheticWord('<w:p><w:r><w:t>' + '展'.repeat(200_001) + '</w:t></w:r></w:p>'), 'synthetic.docx', 'FILE_EXTRACTION_LIMIT'],
+   [syntheticWord('<w:p><w:r><w:t>' + 'x'.repeat(2_097_152) + '</w:t></w:r></w:p>'), 'synthetic.docx', 'FILE_EXTRACTION_LIMIT'],
+   [syntheticWord('<w:p><w:r><w:t>body</w:t></w:r></w:p>'), 'synthetic.doc', 'FILE_UNSUPPORTED'],
+  ] as const
+  for (const [bytes, filename, code] of cases) {
+   const rejected = await s.call('agentFileMessage', uploadBody(bytes, filename, agentWordMediaType), {id:conversation.id})
+   expect(rejected.value.error.code, rejected.text).toBe(code)
+  }
+  expect(s.count('assistant_chat_originals')).toBe(0)
+ })
 
  it('ends automatic attachment scope for a new task but preserves explicit file references after restart',async()=>{
   const s=await setup(),own=await s.own(),sent=await s.call('agentFileMessage',uploadBody(Buffer.from('OLD_PAPER_SOURCE_42'),'previous-paper.txt','text/plain'),{id:own.conversation.id})

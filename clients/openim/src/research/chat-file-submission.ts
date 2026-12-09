@@ -62,7 +62,7 @@ export async function sendSubmissionFile(
   const mediaType = agentFileMediaType(file.name);
   if (!mediaType)
     throw new Error(
-      "文件已发送。助手可以读取含文字的 PDF、TXT、Markdown、CSV 和 HTML。尚未请求回复。",
+      "文件已发送。助手可以读取含文字的 PDF、Word（.docx）、TXT、Markdown、CSV 和 HTML。尚未请求回复。",
     );
   if (file.size > 10 * 1024 * 1024)
     throw new Error(

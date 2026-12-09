@@ -13,7 +13,7 @@ import { readConfig } from '../src/config.js'
 import { migrate, openDatabase, seed } from '../src/database.js'
 import { provisionTestAccounts } from '../src/auth.js'
 import { createServer } from '../src/server.js'
-import { ScopedMemorySnapshot, WorkContext, WorkbenchSetupGrant, WorkspaceSetupChatOriginal, workbenchHtmlEditMaxBytes } from '@research-agent-platform/contracts'
+import { ScopedMemorySnapshot, WorkContext, WorkbenchSetupGrant, WorkspaceSetupChatOriginal, agentWordMediaType, workbenchHtmlEditMaxBytes } from '@research-agent-platform/contracts'
 
 const cleanup: Array<() => unknown | Promise<unknown>> = []
 afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn() })
@@ -29,6 +29,15 @@ const nativeRuntime: any = { WorkContext, ScopedMemorySnapshot, WorkbenchSetupGr
   ...await import(pathToFileURL(path.join(repo, 'packages/research-core/src/personal-preferences.ts')).href),
 }
 const require = createRequire(path.join(client, 'electron/main/taskDshManage.ts'))
+const AdmZip = createRequire(import.meta.url)('adm-zip')
+
+function wordDocument(title: string, body: string) {
+  const zip = new AdmZip()
+  zip.addFile('[Content_Types].xml', Buffer.from('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'))
+  zip.addFile('_rels/.rels', Buffer.from('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'))
+  zip.addFile('word/document.xml', Buffer.from('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>' + title + '</w:t></w:r></w:p><w:p><w:r><w:t>' + body + '</w:t></w:r></w:p></w:body></w:document>'))
+  return zip.toBuffer() as Buffer
+}
 
 // Exercise actual main-process handlers without loading Electron or installing
 // client dev dependencies in Foundation CI. Only the OS host is controlled.
@@ -38,14 +47,14 @@ function nativeModule(file: string, dependencies: Record<string, unknown>, timer
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
   }).outputText
   vm.runInNewContext(source, {
-    module, exports: module.exports, process, Buffer, TextEncoder, TextDecoder, URL, URLSearchParams, setTimeout, clearTimeout,
+    module, exports: module.exports, process, Buffer, TextEncoder, TextDecoder, URL, URLSearchParams, AbortSignal, setTimeout, clearTimeout,
     setInterval: (fn: () => void, ms: number) => { const timer = setInterval(fn, ms); timers.push(timer); return timer }, clearInterval,
     require: (name: string) => name in dependencies ? dependencies[name] : require(name),
   })
   return module.exports
 }
 
-async function fixture(advertiseScopedMemory = true) {
+async function fixture(advertiseScopedMemory = true, renderWord?: (title: string, body: string) => Buffer) {
   const root = mkdtempSync(path.join(tmpdir(), 'native-workbench-integration-'))
   cleanup.push(() => rmSync(root, { recursive: true, force: true }))
   const master = path.join(root, 'synthetic-master.key')
@@ -114,8 +123,8 @@ async function fixture(advertiseScopedMemory = true) {
     metadata: { memberId: 'member_A', protocol: 'openai-completions' }, identity: 'synthetic-authenticated-account', lease: 'synthetic-lease', csrf: clients[0]!.csrf,
     valid: async () => { if (!valid) throw Error('account expired') },
     request: (url: string, method = 'GET') => request(async (body, headers) => {
-      businessCalls.push({ url, method, headers, body: body ? JSON.parse(body) : undefined })
       const response = await app.inject({ method: method as any, url, headers: { ...headers, cookie: clients[currentActor]!.cookie, origin: config.origin }, ...(body ? { payload: JSON.parse(body) } : {}) })
+      businessCalls.push({ url, method, headers, body: body ? JSON.parse(body) : undefined, status: response.statusCode })
       const responseHeaders = { ...response.headers }
       if (!advertiseScopedMemory) delete responseHeaders['x-acceptcat-scoped-memory']
       return { status: response.statusCode, body: response.rawPayload, headers: responseHeaders }
@@ -136,11 +145,25 @@ async function fixture(advertiseScopedMemory = true) {
       return { status: 200, body: JSON.stringify({ result: { ok: true, value } }) }
     }) },
   }
+  const output = nativeModule('assistantWorkbenchOutput.ts', {
+    electron, './localDshRuntime': nativeRuntime, 'adm-zip': AdmZip,
+    '../utils/dshPlugin': { researchPlugin: { name: 'dsh-research-workbench', version: '0.7.2' } },
+  })
+  const localParser = renderWord && nativeModule('../utils/localFolderParser.ts', {
+    'adm-zip': AdmZip, './localFolder': { localFolderFail: (code: string) => { throw Error(code) } },
+  })
   const bridge = nativeModule('taskDshManage.ts', {
-    electron, './localDshRuntime': nativeRuntime, './localFolderManage': { authority: (event: any) => ({ contents: event.sender }) },
-    './assistantWorkbenchOutput': nativeModule('assistantWorkbenchOutput.ts', {
-      electron, './localDshRuntime': nativeRuntime, '../utils/dshPlugin': { researchPlugin: { name: 'dsh-research-workbench', version: '0.7.2' } },
-    }),
+    electron, './localDshRuntime': nativeRuntime,
+    './localFolderManage': { authority: (event: any) => ({ contents: event.sender }),
+      ...(localParser ? { parseIsolatedLocalDocument: localParser.parseLocalDocument } : {}) },
+    './assistantWorkbenchOutput': { ...output, ...(renderWord ? {
+      // Foundation CI does not install the desktop plug-in. Its exporter is
+      // the fixture boundary; delivery still verifies a real Word package.
+      renderAssistantWorkbenchOutput: async (format: string, document: {title: string; sections: {body: string}[]}) => {
+        expect(format).toBe('docx')
+        return renderWord(document.title, document.sections[0]!.body)
+      },
+    } : {}) },
     './teamLibraryManage': { teamLibraryContext: () => { throw Error('No Git library requested') } },
     '../utils/localLibrary': { localLibraryPaths: async () => [], personalLibraryPaths: async () => [] },
   }, timers)
@@ -184,6 +207,101 @@ async function fixture(advertiseScopedMemory = true) {
 }
 
 const editHeaders = { 'x-acceptcat-workbench-edit': 'html-v1', 'x-acceptcat-workbench-jobs': 'jobs-v1', 'x-acceptcat-task-files': 'files-v1' }
+const delegationHeaders = { ...editHeaders, 'x-acceptcat-file-delegation': 'files-v1' }
+
+it('returns an edited Word attachment to its private chat with the same native session and separate original', async () => {
+  const original = wordDocument('周一讨论', '请携带材料。')
+  const revised = wordDocument('周五讨论', '请携带材料。')
+  const f = await fixture(true, (title, body) => {
+    expect(title).toBe('周五讨论')
+    expect(body).toBe('请携带材料。')
+    return revised
+  })
+  const conversation = 'chat/conversations/' + f.conversation.id
+  const instructions = '麻烦把这份 Word 的标题改为周五讨论，其余内容不变，发回修订稿。文件名用“会议纪要-周五.docx”。'
+  const sent = await f.call(conversation + '/agent-files', {
+    filename: '会议纪要.docx', mediaType: agentWordMediaType, contentBase64: original.toString('base64'), text: instructions,
+  }, 0, delegationHeaders)
+  expect(sent.statusCode, sent.body).toBe(201)
+  const { message } = sent.json().data
+  const [{ taskId, requestId }] = (await f.call('me/workbench-jobs?edit=files-v1')).json().data
+  expect((await f.call('me/workbench-jobs?edit=html-v1')).json().data).toEqual([])
+  expect((await f.call('me/workbench-jobs?edit=files-v1', undefined, 1)).json().data).toEqual([])
+  f.target.taskId = taskId
+  f.set({ route: '#/chat' })
+  await expect.poll(() => f.relay.workbenchReady()).toBe(true)
+  await Promise.all([f.poll(), f.poll()])
+  expect(f.prompts, JSON.stringify(f.businessCalls.map(({ url, status }) => ({ url, status })))).toHaveLength(1)
+  expect(f.selected).toEqual([])
+  expect(f.prompts[0].content[0].text).toContain(instructions)
+  const { sessionId } = f.prompts[0]
+  const agent = { session: { id: sessionId } }, signal = new AbortController().signal
+  await f.preStep(sessionId)
+  const { files } = JSON.parse(await f.tools.get('acceptcat_workbench_sources').execute({}, { agent }))
+  expect(files).toHaveLength(1)
+  expect(files[0].filename).toBe('会议纪要.docx')
+  expect(files[0].text.trimEnd()).toBe('周一讨论\n请携带材料。')
+  await f.tools.get('acceptcat_workbench_write').execute({
+    title: '周五讨论', sections: [{ title: '正文', body: '请携带材料。' }],
+  }, { agent, signal })
+  const taskPath = 'work/tasks/' + taskId
+  expect((await f.call(taskPath, undefined, 0, delegationHeaders)).json().data.result).toBeNull()
+  f.events.push({ type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { source: { kind: 'user', rpcId: requestId } } },
+    { type: 'tool/call', seq: 3, data: { name: 'acceptcat_workbench_write', callId: 'write-word' } },
+    { type: 'tool/result', seq: 4, data: { message: { toolCallId: 'write-word', isError: false } } },
+    { type: 'assistant/message', seq: 5, data: { message: { content: [{ type: 'text', text: '仅在工作台看到这条执行说明。' }] } } },
+    { type: 'turn/end', seq: 6, data: { turn: 1, reason: { kind: 'completed' } } })
+  f.set({ running: false })
+  await expect.poll(async () => (await f.call('work-execution/personal/' + taskId)).json().data.execution.phase,
+    { interval: 250, timeout: 7500 }).toBe('finished')
+  await f.poll()
+  await f.poll()
+  const completed = (await f.call(taskPath, undefined, 0, delegationHeaders)).json().data
+  expect(completed).toMatchObject({ status: 'awaiting_review', result: { accepted: false } })
+  expect(completed.result.sources).toHaveLength(1)
+  const [{ label, locator }] = completed.result.sources
+  expect(label).toBe('会议纪要-周五.docx')
+  const [, fileId] = locator.split(':')
+  const downloaded = await f.call('research-library/files/' + fileId + '/content?version=1')
+  expect(downloaded.statusCode, downloaded.body).toBe(200)
+  expect(downloaded.rawPayload).toEqual(revised)
+  expect(new AdmZip(downloaded.rawPayload).readAsText('word/document.xml')).toContain('周五讨论')
+  expect((await f.call('research-library/files/' + fileId + '/content?version=1', undefined, 1)).statusCode).toBe(404)
+  const receiptPath = conversation + '/messages/' + completed.result.messageId
+  const receipt = (await f.call(receiptPath + '/details')).json().data
+  expect(receipt).toMatchObject({ replyTo: { messageId: message.id }, message: { text: '「' + label + '」已交回，可以下载查看。' } })
+  expect((await f.call(receiptPath + '/project-notice?workbench=result-v2', undefined, 0, delegationHeaders)).json().data)
+    .toMatchObject({ taskId, kind: 'workbench_result', receipt: { sources: [{ label, locator }], summary: receipt.message.text } })
+  expect(f.businessCalls.filter(call => call.url.endsWith('/work/tasks/' + taskId + '/result'))).toHaveLength(1)
+  f.set({ route: '#/dsh?task=' + taskId + '&taskKind=personal' })
+  const { binding } = await f.ipc('task-dsh-open', false)
+  expect(binding.sessionId).toBe(sessionId)
+  expect(f.selected).toEqual([sessionId])
+  expect(f.prompts).toHaveLength(1)
+  expect(await readFile(path.join(binding.directory, binding.sources[0].localName))).toEqual(original)
+
+  f.events.length = 0
+  f.set({ route: '#/chat' })
+  const followup = await f.call(conversation + '/agent-messages', {
+    text: '再把第二段改短一点，继续用你刚才那版。',
+  }, 0, delegationHeaders)
+  expect(followup.statusCode, followup.body).toBe(201)
+  const nextTaskId = followup.json().data.turn.assistantReceipt?.taskId
+  expect(nextTaskId).toBeTruthy()
+  expect(nextTaskId).not.toBe(taskId)
+  const nextTask = (await f.call('work/tasks/' + nextTaskId, undefined, 0, delegationHeaders)).json().data
+  expect(nextTask.workbenchJob).toMatchObject({ format: 'docx', sourceFiles: [{ id: fileId, version: 1 }] })
+  await f.poll()
+  expect(f.prompts).toHaveLength(2)
+  const nextSession = f.prompts[1].sessionId
+  expect(nextSession).not.toBe(sessionId)
+  await f.preStep(nextSession)
+  const nextSource = JSON.parse(await f.tools.get('acceptcat_workbench_sources').execute({}, { agent: { session: { id: nextSession } } }))
+  expect(nextSource.files).toHaveLength(1)
+  expect(nextSource.files[0]).toMatchObject({ filename: label, excerpts: [{ pageNumber: 1, text: expect.stringContaining('周五讨论') }] })
+  expect(nextSource.files[0].excerpts[0].text).not.toContain('周一讨论')
+})
 
 it.each([
   {

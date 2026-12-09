@@ -28,7 +28,7 @@ export function agentFileReadCoverage(read: NonNullable<AgentTurn["fileRead"]>) 
   };
 }
 
-/** Only server extraction metadata and authorized selected ranges, never PDF text. */
+/** Only server extraction metadata and authorized selected ranges. */
 export function AgentFileReadSummary({
   file,
   read,
@@ -42,6 +42,7 @@ export function AgentFileReadSummary({
   if (!metadata) return null;
   const selected = !file || read?.messageId === file.messageId ? read : undefined;
   const coverage = selected ? agentFileReadCoverage(selected) : undefined;
+  const wordBody = /\.docx$/iu.test(metadata.filename);
   const hasRanges = !!coverage?.ranges.length;
   const succeeded = status === "succeeded";
   const pending = status === "queued" || status === "running";
@@ -49,7 +50,9 @@ export function AgentFileReadSummary({
   const headline =
     succeeded && hasRanges
       ? coverage?.complete
-        ? `已使用附件全部可提取文字（共 ${metadata.pageCount} 页）`
+        ? wordBody
+          ? "已使用 Word 正文中全部可提取文字"
+          : `已使用附件全部可提取文字（共 ${metadata.pageCount} 页）`
         : "仅使用部分文字，未阅读全文"
       : pending
       ? status === "queued"
@@ -71,25 +74,27 @@ export function AgentFileReadSummary({
         <span className="ml-2 text-slate-500">阅读详情</span>
       </summary>
       <p className="mt-2 break-all font-medium">{metadata.filename}</p>
-      <p>附件可提取文字：{metadata.pageCount} 页 · {metadata.characterCount} 字符</p>
+      <p>附件可提取文字：{!wordBody && `${metadata.pageCount} 页 · `}{metadata.characterCount} 字符</p>
       {hasRanges && coverage && (
         <p>
-          {succeeded ? "本次使用" : "已选取"}：第 {coverage.pages.join("、")} 页 ·{" "}
+          {succeeded ? "本次使用" : "已选取"}：
+          {wordBody ? "Word 正文 · " : `第 ${coverage.pages.join("、")} 页 · `}
           {coverage.characters} / {metadata.characterCount} 字符
         </p>
       )}
       {hasRanges && coverage && (
         <div className="mt-1">
           {succeeded && !coverage.complete && (
-            <p>本次未使用完整文件；回答依据以下片段，不代表通读每页。</p>
+            <p>{wordBody ? "本次只使用以下正文片段。" : "本次未使用完整文件；回答依据以下片段，不代表通读每页。"}</p>
           )}
           {!succeeded && <p>以下为本轮选取的片段，不表示回复已完成。</p>}
           {coverage.ranges.map((range, index) => (
             <p key={index}>
-              第 {range.pageNumber} 页：字符 {range.start}–{range.end}
+              {wordBody ? "正文：" : `第 ${range.pageNumber} 页：`}字符 {range.start}–{range.end}
             </p>
           ))}
-          <p>范围以可提取文字的字符位置计；不包含扫描图片中的内容。</p>
+          <p>{wordBody ? "字符位置按提取的正文计。版式页码、页眉页脚和图片不在读取范围内。"
+            : "范围以可提取文字的字符位置计；不包含扫描图片中的内容。"}</p>
         </div>
       )}
     </details>

@@ -1,5 +1,8 @@
+import { agentWordMediaType } from "@research-agent-platform/contracts";
+
 const mediaTypes = {
   pdf: "application/pdf",
+  docx: agentWordMediaType,
   txt: "text/plain",
   md: "text/markdown",
   csv: "text/csv",
