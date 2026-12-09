@@ -7,7 +7,7 @@
 | `acceptcat-icon.png` | 与当前客户端的 `clients/openim/public/icons/icon.png` 字节一致的大肥鱼头像。作者 YunYueSama，适用大肥鱼项目署名许可 1.0，详见[头像来源](../../clients/openim/public/third-party/dafeiyu/ORIGIN.md) |
 | `research-square.png` | 2026-10-14科研发现页实际React界面，1536×1024，使用示例资料与隔离账号；来自0.10.4界面检查，不能作为实时目录条目数量或公开Release状态证明 |
 | `task-review.png` | 2026-10-10科研团队工作台实际React/HTTP/SQLite合成师生流程，1496×1051；虚构任务、导师和学生，展示两次交付与审阅记录，不代表真实课题质量验收 |
-| `demo-task.webp`、`demo-task.mp4` | FANLI-w 制作并在 [PR #343](https://github.com/luoyan96/personal-agent/pull/343) 提交的组会任务交接概念演示，约 38 秒 |
+| `demo-task.webp`、`demo-task.mp4` | FANLI-w 在 [PR #343](https://github.com/luoyan96/personal-agent/pull/343) 提交的组会任务交接概念演示，约 38 秒 |
 | `demo-team.webp`、`demo-team.mp4`、`demo-cover.png` | 同一 PR 的群助理与个人助理交接概念演示，约 23 秒，PNG 为减少动态效果时的静态预览。跨助理转交见[框架设计](../development/framework-charter.md#群助理) |
 | `demo-memory.webp`、`demo-assistant.webp` | 同一 PR 的记忆整理与个人助理概念演示，分别约 18 秒和 8 秒 |
 | `demo-memory-still.webp`、`demo-assistant-still.webp` | 分别从上述两段 WebP 的最后一帧无损导出，供开启减少动态效果的访客查看 |
