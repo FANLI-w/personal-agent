@@ -244,6 +244,33 @@ it('keeps topic entries in sync with owner and curator writes', { timeout: 30000
   ])
 })
 
+it('reads the active topic slices from entries and keeps the old caps', { timeout: 30000 }, async () => {
+  const s = await fixture(), owner = await s.member('owner')
+  const decisions = Array.from({ length: 5 }, (_, index) => ({ text: `结论 ${index}`, status: 'confirmed' }))
+  const constraints = Array.from({ length: 5 }, (_, index) => `约束 ${index}`)
+  const next = Array.from({ length: 6 }, (_, index) => `步骤 ${index}`)
+  const openQuestions = Array.from({ length: 4 }, (_, index) => `问题 ${index}`)
+  const created = await s.call('createAssistantTopic', owner, {
+    assistantId: owner.agentId, title: '切片', summary: '切片',
+    body: { decisions, constraints, next, openQuestions },
+  })
+  expect(created.status, created.text).toBe(201)
+  const topic = created.value.data
+  const service = new ChatService(serviceFor(s.db, owner.id, s.config).c, s.config)
+  const reference = () => topicReference(service, owner.agentId, 'personal')?.topic
+  expect(reference()).toMatchObject({
+    decisions: ['结论 2', '结论 3', '结论 4'],
+    constraints: ['约束 2', '约束 3', '约束 4'],
+    next: ['步骤 0', '步骤 1', '步骤 2', '步骤 3', '步骤 4'],
+    openQuestions: ['问题 0', '问题 1', '问题 2'],
+  })
+  applyTopicPatch(service, { topicId: topic.id, baseVersion: 1, body: { decisions: [{ text: '结论 4', status: 'superseded' }] } } as never, { agent: 'assistant' })
+  expect(reference()?.decisions).toEqual(['结论 1', '结论 2', '结论 3'])
+  // The body is no longer the injection source: a corrupt body must not change the reference.
+  s.db.prepare('UPDATE assistant_topics SET body_json=? WHERE id=?').run('{"decisions":[{"text":"旧正文","status":"confirmed"}]}', topic.id)
+  expect(reference()?.decisions).toEqual(['结论 1', '结论 2', '结论 3'])
+})
+
 it('fits the topic index under its own budget and the reply reserve', { timeout: 30000 }, async () => {
   const prompt = JSON.stringify({ currentRequest: { messageIds: ['m1'] } })
   const entries = Array.from({ length: 20 }, (_, index) => ({ id: `topic_${index}`, title: `话题${index}`, summary: '摘'.repeat(40), state: 'active' as const }))

@@ -1,4 +1,4 @@
-import type { AssistantTopicBody, AssistantTopicState } from '@research-agent-platform/contracts'
+import type { AssistantTopicState } from '@research-agent-platform/contracts'
 import type { ChatService } from './chat.js'
 import { chatInputTokenBound, chatReplyTokenReserve } from './chat-model-input.js'
 import { topicRelationshipSourcesCurrent } from './assistant-relationship-memory.js'
@@ -40,19 +40,26 @@ const personalAgent = (s: ChatService, assistantId: string) => {
   } catch { return false }
 }
 
-type ActiveRow = { id: string; version: number; title: string; summary: string; body_json: string; last_active_at: string }
+type ActiveRow = { id: string; version: number; title: string; summary: string; last_active_at: string }
+type EntryRow = { section: string; text: string; position: number }
 
-const contextOf = (row: ActiveRow): TopicContext => {
-  const body = JSON.parse(String(row.body_json)) as Partial<AssistantTopicBody>
+/**
+ * These caps mirror the previous body-based slices, so switching the read source
+ * does not change the prompt: active rows are ordered by body position;
+ * decisions and constraints take the newest three, next the first five and open
+ * questions the first three.
+ */
+const contextOf = (row: ActiveRow, entries: EntryRow[]): TopicContext => {
+  const active = (section: string) => entries.filter(entry => entry.section === section).sort((left, right) => Number(left.position) - Number(right.position))
   return {
     id: String(row.id),
     version: Number(row.version),
     title: String(row.title),
     summary: String(row.summary),
-    decisions: (body.decisions ?? []).filter(decision => decision.status === 'confirmed').slice(-3).map(decision => decision.text),
-    constraints: (body.constraints ?? []).slice(-3),
-    next: (body.next ?? []).slice(0, 5),
-    openQuestions: (body.openQuestions ?? []).slice(0, 3),
+    decisions: active('decision').slice(-3).map(entry => String(entry.text)),
+    constraints: active('constraint').slice(-3).map(entry => String(entry.text)),
+    next: active('next').slice(0, 5).map(entry => String(entry.text)),
+    openQuestions: active('open_question').slice(0, 3).map(entry => String(entry.text)),
   }
 }
 
@@ -69,10 +76,13 @@ const clipSummary = (summary: string) => {
 export function topicReference(s: ChatService, assistantId: string, conversationKind: string,
   options: { now?: number; includeIndex?: boolean } = {}): TopicReference | undefined {
   if (conversationKind !== 'personal' || !personalAgent(s, assistantId)) return undefined
-  const active = s.db.prepare("SELECT id,version,title,summary,body_json,last_active_at FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state='active'")
+  const active = s.db.prepare("SELECT id,version,title,summary,last_active_at FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state='active'")
     .get(s.c.actor.id, assistantId) as ActiveRow | undefined
   const reference: TopicReference = {}
-  if (active && topicRelationshipSourcesCurrent(s, active.id) && Date.parse(active.last_active_at) >= (options.now ?? Date.now()) - freshMs) reference.topic = contextOf(active)
+  if (active && topicRelationshipSourcesCurrent(s, active.id) && Date.parse(active.last_active_at) >= (options.now ?? Date.now()) - freshMs) {
+    const entries = s.db.prepare("SELECT section,text,position FROM assistant_topic_entries WHERE topic_id=? AND status='active'").all(active.id) as EntryRow[]
+    reference.topic = contextOf(active, entries)
+  }
   if (options.includeIndex) {
     const rows = s.db.prepare("SELECT id,title,summary,state,count(*) OVER () AS total FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state IN ('active','paused') ORDER BY last_active_at DESC,id DESC LIMIT ?")
       .all(s.c.actor.id, assistantId, indexLimit) as (TopicIndexEntry & { total: number })[]
