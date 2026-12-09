@@ -3880,3 +3880,5 @@ HTTP 回归通过真实上传接口和正常附件回复，使用截图原话创
 - 隔离 Electron 核验了六种实际导出文件，包含 PDF 提取结果及 HTML 指定片段修改。另用真实本地 API、SQLite 和合成执行验证 Word 原件进入私聊委托、交回指定命名的成果，以及引用上版继续修改。证据见 Git 外 `D:/deepseek-agent/.runtime/unified-personal-file-qa-20261209/` 内的 `candidate-outputs/artifact-validation.json` 和 `word-native-with-followup.log`。旧版原生对话启动探针遇到 IM 未连接，已安装候选、真实账号与厂商模型效果留待验收。
 - 根 CI 首轮构建、类型和契约通过，三项旧 HTML 联调在首轮全量测试失败，独立复跑三项通过。根日志和定向复跑记录分别保存在同批证据目录的 `root-ci.log` 和 `legacy-html-rerun.log`。
 - 线上 API 和 worker 沿用 `0a1ab46c`，契约 0.65.0 与迁移 053 保持。本批交付范围为本地候选源码。
+
+最终源码在本机完整复跑根 CI 通过。101 个测试文件共 1362 项通过、1 项跳过，生产入口、B0 进程和 Web 生产检查通过。回执为同目录的 `root-ci-final.log`。
