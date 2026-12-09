@@ -37,11 +37,6 @@ const allowedResolution = {
   open_question: ['done', 'obsolete'],
 } as const
 
-/** A body carrying any verb is a curator verb patch; sections alone stay legacy. */
-export function isVerbPatch(value: unknown): value is TopicVerbPatch {
-  return !!value && typeof value === 'object' && ['add', 'replace', 'retire'].some(key => Array.isArray((value as Record<string, unknown>)[key]))
-}
-
 /** Segment ordinals restart at 1 within each section and are only valid for one baseVersion. */
 export function displayIds(entries: readonly StoredEntry[]) {
   const ids = new Map<string, StoredEntry>()

@@ -90,7 +90,7 @@ it('uses current Markdown and explicit historical recall, then drops inherited t
 it('mirrors grounded curation and an existing topic lifecycle without using a closed topic again', { timeout: 30_000 }, async () => {
   const f = await fixture(), scope = { kind: 'personal', id: f.owner.c.actor.id } as const
   const { agent } = f.chat(f.owner)
-  const topic = f.call(f.owner, 'createAssistantTopic', { assistantId: agent.id, title: 'SYNTHETIC_TOPIC', summary: 'SYNTHETIC_CLOSURE_MARKER', body: { context: 'Synthetic owner note' } }).data
+  const topic = f.call(f.owner, 'createAssistantTopic', { assistantId: agent.id, title: 'SYNTHETIC_TOPIC', summary: 'SYNTHETIC_CLOSURE_MARKER', context: 'Synthetic owner note' }).data
   const subject = '离子凝胶对照实验', quote = `我决定${subject}使用原配方，因为仪器只能在这周校准。`
   const first = await f.send(f.owner, quote)
   expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async () => model(JSON.stringify({ action: 'no_change',

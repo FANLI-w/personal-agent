@@ -30,7 +30,7 @@ async function fixture(enabled = true) {
   const call = (name: RouteName, body: unknown = null, id?: string, key = randomUUID(), query: Record<string, unknown> = {}) => transaction(db, () => service.run(name as never, routes[name].request.parse({ body, params: id ? { id } : {}, query, headers: routes[name].method === 'GET' ? {} : { 'Idempotency-Key': key } }) as never)) as { data: any }
   if (enabled) transaction(db, () => runPersonalModel(db, service.c.actor, 'createPersonalModel', { body: { name: 'Synthetic model', provider: 'deepseek', model: 'synthetic-model', enabled: true, apiKey: 'SYNTHETIC_API_KEY' }, params: {}, query: {}, headers: { 'Idempotency-Key': randomUUID() } } as never, config))
   const { agent, conversation } = call('personalConversation', {}).data
-  const topic = call('createAssistantTopic', { assistantId: agent.id, title: '初始话题', summary: '初始摘要', body: { context: '原来的背景' } }).data
+  const topic = call('createAssistantTopic', { assistantId: agent.id, title: '初始话题', summary: '初始摘要', context: '原来的背景' }).data
   const message = (text: string, origin: 'human' | 'model', turnId: string | null = null) => service.message(conversation.id, {
     senderContactId: origin === 'human' ? service.human().id : agent.id, origin, text, mentions: [], resources: [], actionIds: [], turnId,
   })
@@ -237,7 +237,7 @@ it('rechecks correction, forgetting, and dependent topic summaries before reuse'
   const first = await sendDaily(f, threadQuote)
   const curator = new TopicCuratorWorker(f.db, f.config, Date.now, async () => result({
     action: 'update_topic', topicId: f.topic.id, baseVersion: 1, title: threadSubject, summary: threadQuote,
-    body: { openQuestions: [threadQuote] }, relationship: { remember: [{ kind: 'open_thread', messageId: first.message.id, subject: threadSubject, quote: threadQuote }] },
+    body: { add: [{ section: 'open_question', text: threadQuote }] }, relationship: { remember: [{ kind: 'open_thread', messageId: first.message.id, subject: threadSubject, quote: threadQuote }] },
   }))
   expect(await curator.tick()).toBe(true)
   const memory = f.call('assistantRelationshipMemories').data[0]
@@ -396,7 +396,7 @@ it('applies an update_topic patch and consumes one job', { timeout: 30000 }, asy
     prompt = input.prompt
     expect(JSON.parse(input.prompt).currentTopic.id).toBe(f.topic.id)
     expect(JSON.parse(input.prompt).messages.map((message: { text: string }) => message.text)).toEqual(['上一轮合成问题', '上一轮合成回复'])
-    return result({ action: 'update_topic', topicId: f.topic.id, baseVersion: 1, title: '新标题', summary: '新摘要', body: { next: ['下一步'], constraints: ['约束'] } })
+    return result({ action: 'update_topic', topicId: f.topic.id, baseVersion: 1, title: '新标题', summary: '新摘要', body: { add: [{ section: 'next', text: '下一步' }, { section: 'constraint', text: '约束' }] } })
   })
   expect(await worker.tick()).toBe(true)
   expect(f.job(turnId)).toMatchObject({ status: 'succeeded' })
@@ -420,7 +420,7 @@ it('keeps the topic chosen by the owner while curation is in flight', { timeout:
 
 it('drops a stale patch and keeps the newer topic', { timeout: 30000 }, async () => {
   const f = await fixture(), turnId = f.queue()
-  const worker = new TopicCuratorWorker(f.db, f.config, Date.now, async () => result({ action: 'update_topic', topicId: f.topic.id, baseVersion: 0, summary: '过期摘要', body: { next: ['过期'] } }))
+  const worker = new TopicCuratorWorker(f.db, f.config, Date.now, async () => result({ action: 'update_topic', topicId: f.topic.id, baseVersion: 0, summary: '过期摘要', body: { add: [{ section: 'next', text: '过期' }] } }))
   expect(await worker.tick()).toBe(true)
   expect(f.job(turnId)).toMatchObject({ status: 'succeeded' })
   expect(JSON.parse(f.job(turnId).result_json!)).toMatchObject({ action: 'stale' })
@@ -442,7 +442,7 @@ it('shapes over-long output instead of rejecting the patch', { timeout: 30000 },
   const worker = new TopicCuratorWorker(f.db, f.config, Date.now, async () => result({
     action: 'update_topic', topicId: f.topic.id, baseVersion: 1,
     title: 't'.repeat(70), summary: 's'.repeat(320),
-    body: { context: 'c'.repeat(1200), decisions: Array.from({ length: 6 }, (_, index) => ({ text: `${index}`.padEnd(320, 'd'), status: 'confirmed' })) },
+    body: { context: 'c'.repeat(1200), add: Array.from({ length: 6 }, (_, index) => ({ section: 'decision' as const, text: `${index}`.padEnd(320, 'd') })) },
   }))
   expect(await worker.tick()).toBe(true)
   expect(f.job(turnId)).toMatchObject({ status: 'succeeded' })
@@ -458,7 +458,7 @@ it('records an over-cap body and passes the split signal to the next turn', { ti
   const f = await fixture(), first = f.queue()
   const worker = new TopicCuratorWorker(f.db, f.config, Date.now, async () => result({
     action: 'update_topic', topicId: f.topic.id, baseVersion: 1,
-    body: { context: '背景'.repeat(500), constraints: Array.from({ length: 5 }, (_, index) => `${index}`.padEnd(300, '约')) },
+    body: { context: '背'.repeat(400), add: Array.from({ length: 3 }, (_, index) => ({ section: 'decision' as const, text: `${index}`.padEnd(300, '约') })) },
   }))
   expect(await worker.tick()).toBe(true)
   expect(f.job(first)).toMatchObject({ status: 'failed', failure: 'PAYLOAD_TOO_LARGE' })
@@ -480,7 +480,7 @@ it('rolls back the active topic and its history when a new topic is too large', 
   const before = f.call('assistantTopicHistory', null, f.topic.id).data
   const worker = new TopicCuratorWorker(f.db, f.config, Date.now, async () => result({
     action: 'new_topic', title: '另一个话题', summary: '新的话题摘要',
-    body: { context: '背景'.repeat(500), constraints: Array.from({ length: 5 }, (_, index) => `${index}`.padEnd(300, '约')) },
+    body: { context: '背'.repeat(400), add: Array.from({ length: 3 }, (_, index) => ({ section: 'decision' as const, text: `${index}`.padEnd(300, '约') })) },
   }))
   expect(await worker.tick()).toBe(true)
   const job = f.job(turnId)

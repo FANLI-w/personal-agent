@@ -98,8 +98,7 @@ export const AssistantTopicInput = z.strictObject({
   title: z.string().trim().min(1).max(60),
   summary: z.string().trim().min(1).max(300),
   context: z.string().trim().max(400).optional(),
-  add: z.array(AssistantTopicAdd).max(3).optional(),
-  body: AssistantTopicBody.optional(),
+  add: z.array(AssistantTopicAdd).max(50).optional(),
 })
 
 export const AssistantTopicUpdate = z.strictObject({
@@ -110,7 +109,6 @@ export const AssistantTopicUpdate = z.strictObject({
   add: z.array(AssistantTopicAdd).max(3).optional(),
   replace: z.array(AssistantTopicReplace).max(3).optional(),
   retire: z.array(AssistantTopicRetire).max(3).optional(),
-  body: AssistantTopicBody.optional(),
 }).refine(value => (value.replace?.length ?? 0) + (value.retire?.length ?? 0) <= 3, {
   message: 'replace 与 retire 合计不超过 3 条',
 })

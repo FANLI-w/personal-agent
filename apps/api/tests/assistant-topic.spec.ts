@@ -50,14 +50,13 @@ async function fixture() {
 
 it('creates one active topic, versions edits and keeps closed topics readable', { timeout: 30000 }, async () => {
   const s = await fixture(), owner = await s.member('owner')
-  const empty = { context: '', decisions: [], openQuestions: [], next: [], constraints: [], notes: [] }
-  const created = await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '实验讨论', summary: '讨论实验现象', body: empty })
+  const created = await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '实验讨论', summary: '讨论实验现象' })
   expect(created.status, created.text).toBe(201)
   const topic = created.value.data
   expect(topic).toMatchObject({ state: 'active', titleStatus: 'final', origin: 'owner', version: 1, allowedActions: ['edit', 'close'] })
   expect(topic).toMatchObject({ context: '', entries: [] })
 
-  const duplicate = await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '第二个话题', summary: '不应创建', body: empty })
+  const duplicate = await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '第二个话题', summary: '不应创建' })
   expect(duplicate.status, duplicate.text).toBe(409)
   expect(duplicate.value.error.code).toBe('INVALID_STATE')
 
@@ -69,16 +68,12 @@ it('creates one active topic, versions edits and keeps closed topics readable', 
   expect(renamed.status, renamed.text).toBe(200)
   expect(renamed.value.data).toMatchObject({ titleStatus: 'provisional', version: 2 })
 
-  const decided = await s.call('updateAssistantTopic', owner, { expectedVersion: 2, body: { ...empty, decisions: [{ text: '采用方案 A', status: 'confirmed' }] } }, { id: topic.id })
+  const decided = await s.call('updateAssistantTopic', owner, { expectedVersion: 2, add: [{ section: 'decision', text: '采用方案 A' }] }, { id: topic.id })
   expect(decided.value.data.titleStatus).toBe('final')
 
   const stale = await s.call('updateAssistantTopic', owner, { expectedVersion: 2, summary: '过期版本' }, { id: topic.id })
   expect(stale.status, stale.text).toBe(409)
   expect(stale.value.error.code).toBe('VERSION_CONFLICT')
-
-  const oversized = await s.call('updateAssistantTopic', owner, { expectedVersion: 3, body: { ...empty, decisions: Array.from({ length: 20 }, (_, index) => ({ text: `${index}`.padEnd(300, 'x'), status: 'confirmed' })) } }, { id: topic.id })
-  expect(oversized.status, oversized.text).toBe(413)
-  expect(oversized.value.error.code).toBe('PAYLOAD_TOO_LARGE')
 
   const closed = await s.call('closeAssistantTopic', owner, { expectedVersion: 3 }, { id: topic.id })
   expect(closed.status, closed.text).toBe(200)
@@ -97,12 +92,12 @@ it('creates one active topic, versions edits and keeps closed topics readable', 
 
 it('resumes a closed topic and keeps a single active topic', { timeout: 30000 }, async () => {
   const s = await fixture(), owner = await s.member('owner')
-  const first = await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '旧话题', summary: '已经关闭的话题', body: {} })
+  const first = await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '旧话题', summary: '已经关闭的话题' })
   expect(first.status, first.text).toBe(201)
   const closed = await s.call('closeAssistantTopic', owner, { expectedVersion: 1 }, { id: first.value.data.id })
   expect(closed.value.data).toMatchObject({ state: 'closed', allowedActions: ['resume'] })
 
-  const second = await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '新话题', summary: '当前活跃的话题', body: {} })
+  const second = await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '新话题', summary: '当前活跃的话题' })
   expect(second.status, second.text).toBe(201)
 
   const resumed = await s.call('resumeAssistantTopic', owner, { expectedVersion: 2 }, { id: first.value.data.id })
@@ -127,18 +122,18 @@ it('resumes a closed topic and keeps a single active topic', { timeout: 30000 },
 
 it('hides another member topic and rejects unknown agents', { timeout: 30000 }, async () => {
   const s = await fixture(), owner = await s.member('owner'), other = await s.member('other')
-  const created = await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '私有话题', summary: '只给本人', body: {} })
+  const created = await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '私有话题', summary: '只给本人' })
   expect(created.status, created.text).toBe(201)
   const id = created.value.data.id
   expect((await s.call('assistantTopic', other, null, { id })).status).toBe(404)
   expect((await s.call('updateAssistantTopic', other, { expectedVersion: 1, summary: '越权修改' }, { id })).status).toBe(404)
   expect((await s.call('assistantTopics', other, null, {}, `?assistantId=${owner.agentId}`)).status).toBe(404)
-  expect((await s.call('createAssistantTopic', owner, { assistantId: 'missing_agent', title: '无效', summary: '无效', body: {} })).status).toBe(404)
+  expect((await s.call('createAssistantTopic', owner, { assistantId: 'missing_agent', title: '无效', summary: '无效' })).status).toBe(404)
 })
 
 it('exposes the fresh active topic and only asks for an index when requested', { timeout: 30000 }, async () => {
   const s = await fixture(), owner = await s.member('owner')
-  const created = await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '实验讨论', summary: '结晶条件', body: { next: ['补充对照组'], openQuestions: ['温度上限'] } })
+  const created = await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '实验讨论', summary: '结晶条件', add: [{ section: 'next', text: '补充对照组' }, { section: 'open_question', text: '温度上限' }] })
   expect(created.status, created.text).toBe(201)
   const service = new ChatService(serviceFor(s.db, owner.id, s.config).c, s.config)
   const reference = topicReference(service, owner.agentId, 'personal')
@@ -151,9 +146,9 @@ it('exposes the fresh active topic and only asks for an index when requested', {
 
 it('drops the body after a day and excludes closed topics from the index', { timeout: 30000 }, async () => {
   const s = await fixture(), owner = await s.member('owner')
-  const older = (await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '旧话题', summary: '旧摘要', body: {} })).value.data
+  const older = (await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '旧话题', summary: '旧摘要' })).value.data
   await s.call('closeAssistantTopic', owner, { expectedVersion: 1 }, { id: older.id })
-  const current = (await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '当前话题', summary: '当前摘要', body: { next: ['下一步'] } })).value.data
+  const current = (await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '当前话题', summary: '当前摘要', add: [{ section: 'next', text: '下一步' }] })).value.data
   const service = new ChatService(serviceFor(s.db, owner.id, s.config).c, s.config)
   const now = Date.now()
   s.db.prepare('UPDATE assistant_topics SET last_active_at=? WHERE id=?').run(new Date(now - 25 * 60 * 60 * 1000).toISOString(), current.id)
@@ -174,23 +169,25 @@ it('replaces current sections, keeps decisions and ignores punctuation-only rena
   const s = await fixture(), owner = await s.member('owner')
   const created = (await s.call('createAssistantTopic', owner, {
     assistantId: owner.agentId, title: '蛋炒饭', summary: '蛋炒饭的做法',
-    body: { constraints: ['少油'], next: ['先炒蛋'], decisions: [{ text: '用隔夜饭', status: 'confirmed' }] },
+    add: [
+      { section: 'constraint', text: '少油' }, { section: 'next', text: '先炒蛋' }, { section: 'decision', text: '用隔夜饭' },
+    ],
   })).value.data
   const service = new ChatService(serviceFor(s.db, owner.id, s.config).c, s.config)
   const curate = (body: Record<string, unknown>, extra: Record<string, unknown>) =>
     applyTopicPatch(service, { topicId: created.id, baseVersion: 1, body, ...extra } as never, { agent: 'assistant' })
-  curate({ constraints: ['控糖'], next: ['先备菜'] }, { baseVersion: 1, title: '健康午餐', summary: '午餐流程' })
+  curate({ add: [{ section: 'constraint', text: '控糖' }, { section: 'next', text: '先备菜' }], retire: [{ id: 'c1', resolution: 'obsolete' }, { id: 'n1', resolution: 'obsolete' }] }, { baseVersion: 1, title: '健康午餐', summary: '午餐流程' })
   let topic = (await s.call('assistantTopic', owner, null, { id: created.id })).value.data
   const entries = (section: string, status?: string) => topic.entries.filter((entry: { section: string; status: string }) => entry.section === section && (!status || entry.status === status))
   expect(entries('constraint', 'active').map((entry: { text: string }) => entry.text)).toEqual(['控糖'])
   expect(entries('next', 'active').map((entry: { text: string }) => entry.text)).toEqual(['先备菜'])
   expect(entries('decision', 'active').map((entry: { text: string }) => entry.text)).toEqual(['用隔夜饭'])
   expect(topic).toMatchObject({ title: '健康午餐', titleStatus: 'provisional' })
-  curate({ decisions: [{ text: '用隔夜饭', status: 'superseded' }, { text: '用杂粮饭', status: 'confirmed' }] }, { baseVersion: 2 })
+  curate({ retire: [{ id: 'd1', resolution: 'superseded' }], add: [{ section: 'decision', text: '用杂粮饭' }] }, { baseVersion: 2 })
   topic = (await s.call('assistantTopic', owner, null, { id: created.id })).value.data
   expect(topic.entries.filter((entry: { section: string }) => entry.section === 'decision').map((entry: { text: string; status: string }) => ({ text: entry.text, status: entry.status }))).toMatchObject([{ text: '用隔夜饭', status: 'resolved' }, { text: '用杂粮饭', status: 'active' }])
   expect(topicReference(service, owner.agentId, 'personal')?.topic?.decisions).toEqual(['用杂粮饭'])
-  curate({ context: '健康午餐的流程', next: ['先备菜', '按人份定量'] }, { baseVersion: 3, title: '健康午餐。' })
+  curate({ context: '健康午餐的流程', add: [{ section: 'next', text: '按人份定量' }] }, { baseVersion: 3, title: '健康午餐。' })
   topic = (await s.call('assistantTopic', owner, null, { id: created.id })).value.data
   expect(topic.title).toBe('健康午餐')
   expect(topic.titleStatus).toBe('final')
@@ -200,11 +197,11 @@ it('keeps topic entries in sync with owner and curator writes', { timeout: 30000
   const s = await fixture(), owner = await s.member('owner')
   const response = await s.call('createAssistantTopic', owner, {
     assistantId: owner.agentId, title: 'A17 校对', summary: '校对缺失值',
-    body: {
-      context: '第三轮校对',
-      decisions: [{ text: '用多重插补', status: 'confirmed' }, { text: '第一版用均值', status: 'superseded' }],
-      openQuestions: ['随机种子'], next: ['补跑结果'], constraints: ['数据不出组'],
-    },
+    context: '第三轮校对',
+    add: [
+      { section: 'decision', text: '用多重插补' }, { section: 'decision', text: '第一版用均值' },
+      { section: 'open_question', text: '随机种子' }, { section: 'next', text: '补跑结果' }, { section: 'constraint', text: '数据不出组' },
+    ],
   })
   expect(response.status, response.text).toBe(201)
   const topic = response.value.data
@@ -213,21 +210,21 @@ it('keeps topic entries in sync with owner and curator writes', { timeout: 30000
   expect(rows()).toEqual([
     { section: 'constraint', text: '数据不出组', status: 'active', resolution: null, position: 0 },
     { section: 'decision', text: '用多重插补', status: 'active', resolution: null, position: 0 },
-    { section: 'decision', text: '第一版用均值', status: 'resolved', resolution: 'superseded', position: 1 },
+    { section: 'decision', text: '第一版用均值', status: 'active', resolution: null, position: 1 },
     { section: 'next', text: '补跑结果', status: 'active', resolution: null, position: 0 },
     { section: 'open_question', text: '随机种子', status: 'active', resolution: null, position: 0 },
   ])
   expect({ ...s.db.prepare('SELECT context FROM assistant_topics WHERE id=?').get(topic.id) }).toEqual({ context: '第三轮校对' })
 
-  const updated = await s.call('updateAssistantTopic', owner, { expectedVersion: 1, body: {
-    context: '第四轮', decisions: [{ text: '用多重插补', status: 'confirmed' }, { text: '第一版用均值', status: 'superseded' }],
-    openQuestions: ['随机种子'], next: ['补跑结果', '核对'], constraints: [],
-  } }, { id: topic.id })
+  const updated = await s.call('updateAssistantTopic', owner, {
+    expectedVersion: 1, context: '第四轮',
+    add: [{ section: 'next', text: '核对' }], retire: [{ id: 'c1', resolution: 'obsolete' }],
+  }, { id: topic.id })
   expect(updated.status, updated.text).toBe(200)
   expect(rows()).toEqual([
     { section: 'constraint', text: '数据不出组', status: 'resolved', resolution: 'obsolete', position: 0 },
     { section: 'decision', text: '用多重插补', status: 'active', resolution: null, position: 0 },
-    { section: 'decision', text: '第一版用均值', status: 'resolved', resolution: 'superseded', position: 1 },
+    { section: 'decision', text: '第一版用均值', status: 'active', resolution: null, position: 1 },
     { section: 'next', text: '补跑结果', status: 'active', resolution: null, position: 0 },
     { section: 'next', text: '核对', status: 'active', resolution: null, position: 1 },
     { section: 'open_question', text: '随机种子', status: 'active', resolution: null, position: 0 },
@@ -237,11 +234,11 @@ it('keeps topic entries in sync with owner and curator writes', { timeout: 30000
   const service = new ChatService(serviceFor(s.db, owner.id, s.config).c, s.config)
   applyTopicPatch(service, {
     topicId: topic.id, baseVersion: 2,
-    body: { decisions: [{ text: '用多重插补', status: 'superseded' }, { text: '多重插补并固定种子', status: 'confirmed' }] },
+    body: { retire: [{ id: 'd1', resolution: 'superseded' }], add: [{ section: 'decision', text: '多重插补并固定种子' }] },
   } as never, { agent: 'assistant' })
   expect(rows().filter(row => row.section === 'decision')).toEqual([
     { section: 'decision', text: '用多重插补', status: 'resolved', resolution: 'superseded', position: 0 },
-    { section: 'decision', text: '第一版用均值', status: 'resolved', resolution: 'superseded', position: 1 },
+    { section: 'decision', text: '第一版用均值', status: 'active', resolution: null, position: 1 },
     { section: 'decision', text: '多重插补并固定种子', status: 'active', resolution: null, position: 2 },
   ])
 })
@@ -252,9 +249,14 @@ it('reads the active topic slices from entries and keeps the old caps', { timeou
   const constraints = Array.from({ length: 5 }, (_, index) => `约束 ${index}`)
   const next = Array.from({ length: 6 }, (_, index) => `步骤 ${index}`)
   const openQuestions = Array.from({ length: 4 }, (_, index) => `问题 ${index}`)
+  const add = [
+    ...decisions.map(decision => ({ section: 'decision' as const, text: decision.text })),
+    ...constraints.map(text => ({ section: 'constraint' as const, text })),
+    ...next.map(text => ({ section: 'next' as const, text })),
+    ...openQuestions.map(text => ({ section: 'open_question' as const, text })),
+  ]
   const created = await s.call('createAssistantTopic', owner, {
-    assistantId: owner.agentId, title: '切片', summary: '切片',
-    body: { decisions, constraints, next, openQuestions },
+    assistantId: owner.agentId, title: '切片', summary: '切片', add,
   })
   expect(created.status, created.text).toBe(201)
   const topic = created.value.data
@@ -266,7 +268,7 @@ it('reads the active topic slices from entries and keeps the old caps', { timeou
     next: ['步骤 0', '步骤 1', '步骤 2', '步骤 3', '步骤 4'],
     openQuestions: ['问题 0', '问题 1', '问题 2'],
   })
-  applyTopicPatch(service, { topicId: topic.id, baseVersion: 1, body: { decisions: [{ text: '结论 4', status: 'superseded' }] } } as never, { agent: 'assistant' })
+  applyTopicPatch(service, { topicId: topic.id, baseVersion: 1, body: { retire: [{ id: 'd5', resolution: 'superseded' }] } } as never, { agent: 'assistant' })
   expect(reference()?.decisions).toEqual(['结论 1', '结论 2', '结论 3'])
   // The body is no longer the injection source: a corrupt body must not change the reference.
   s.db.prepare('UPDATE assistant_topics SET body_json=? WHERE id=?').run('{"decisions":[{"text":"旧正文","status":"confirmed"}]}', topic.id)
@@ -277,11 +279,11 @@ it('applies a verb patch by short id and keeps the body projection', { timeout: 
   const s = await fixture(), owner = await s.member('owner')
   const created = await s.call('createAssistantTopic', owner, {
     assistantId: owner.agentId, title: 'A17', summary: '校对',
-    body: {
-      context: '第三轮',
-      decisions: [{ text: '用多重插补', status: 'confirmed' }, { text: '旧方案', status: 'superseded' }],
-      openQuestions: ['种子'], next: ['补跑'], constraints: ['不出组'],
-    },
+    context: '第三轮',
+    add: [
+      { section: 'decision', text: '用多重插补' }, { section: 'decision', text: '旧方案' },
+      { section: 'open_question', text: '种子' }, { section: 'next', text: '补跑' }, { section: 'constraint', text: '不出组' },
+    ],
   })
   expect(created.status, created.text).toBe(201)
   const topic = created.value.data

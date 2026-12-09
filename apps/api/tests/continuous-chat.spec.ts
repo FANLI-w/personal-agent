@@ -270,7 +270,7 @@ describe('continuous local chat: actual HTTP/SQLite, synthetic ModelCall only',{
   await s.tick(async()=>result('组会封面已定，下一步是补实验数据表。'))
   expect((await s.turn(first.turn.id)).status).toBe('succeeded')
   const curate=(output:unknown)=>new TopicCuratorWorker(s.db,s.config,Date.now,async()=>result(JSON.stringify(output))).tick()
-  expect(await curate({action:'new_topic',title:'下周组会汇报',summary:'准备用于下周组会的进展汇报',body:{decisions:[{text:'封面用海棠色'}],next:['补实验数据表']}})).toBe(true)
+  expect(await curate({action:'new_topic',title:'下周组会汇报',summary:'准备用于下周组会的进展汇报',body:{add:[{section:'decision',text:'封面用海棠色'},{section:'next',text:'补实验数据表'}]}})).toBe(true)
   const getActive=()=>s.db.prepare("SELECT id,version FROM assistant_topics WHERE state='active'").get()
   const groupTopic=getActive()!
   expect(groupTopic).toBeDefined()
@@ -302,7 +302,7 @@ describe('continuous local chat: actual HTTP/SQLite, synthetic ModelCall only',{
  it('injects active and paused topics after no-change while keeping closed topics out of the model request',async()=>{
   const s=await setup()
   const assistantId=s.own.agent.id
-  const closed=await s.call('createAssistantTopic',{assistantId,title:'Archived marker',summary:'Archived unique summary',body:{next:['Archived unique next step']}})
+  const closed=await s.call('createAssistantTopic',{assistantId,title:'Archived marker',summary:'Archived unique summary',add:[{section:'next',text:'Archived unique next step'}]})
   expect(closed.status).toBe(201)
   expect((await s.call('closeAssistantTopic',{expectedVersion:1},closed.value.data.id)).status).toBe(200)
   const paused=await s.call('createAssistantTopic',{assistantId,title:'Paused marker',summary:'Paused unique summary'})
@@ -311,7 +311,7 @@ describe('continuous local chat: actual HTTP/SQLite, synthetic ModelCall only',{
   const first=await s.send('第一个合成问题。',randomUUID(),false)
   await s.tick(async()=>result('第一个合成回复。'))
   expect((await s.turn(first.turn.id)).status).toBe('succeeded')
-  expect(await curate({action:'new_topic',title:'Active marker',summary:'Active unique summary',body:{next:['Active next step']}})).toBe(true)
+  expect(await curate({action:'new_topic',title:'Active marker',summary:'Active unique summary',body:{add:[{section:'next',text:'Active next step'}]}})).toBe(true)
 
   const second=await s.send('第二个合成问题。',randomUUID(),false)
   await s.tick(async input=>{
