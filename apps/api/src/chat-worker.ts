@@ -448,7 +448,7 @@ export class ChatWorker {
       // in place, and never include it in group, remote, tool or scheduled work.
       if(!external && topicMemoryTurn(input)) {
         const indexWanted=topicIndexWanted(this.db,group.id)
-        const windowAt=s.db.prepare('SELECT min(created_at) at FROM (SELECT created_at FROM chat_messages WHERE conversation_id=? AND sequence<=? ORDER BY sequence DESC LIMIT 10)').get(group.id,input.inputSequence)?.at
+        const windowAt=s.db.prepare("SELECT min(json_extract(document,'$.createdAt')) at FROM (SELECT document FROM chat_messages WHERE conversation_id=? AND sequence<=? ORDER BY sequence DESC LIMIT 10)").get(group.id,input.inputSequence)?.at
         const windowStart=windowAt?Date.parse(String(windowAt)):undefined
         const reference=topicReference(s,turn.agentContactId,group.kind,{now:this.clock(),includeIndex:indexWanted,conversationId:group.id,sequence:input.inputSequence,query:currentTurnText(s,turn.id),windowStart:Number.isFinite(windowStart)?windowStart:undefined})
         if(reference?.topic){
