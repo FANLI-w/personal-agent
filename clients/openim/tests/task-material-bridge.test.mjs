@@ -866,9 +866,11 @@ test(`canonical personal job queues once on the correct account and delivers onl
   assert.ok(f.requests.includes('/api/v1/work/tasks/synthetic-task/workbench-setup?originals=chat-v2&edit=files-v1'));
   assert.equal(path.basename(worker.workDirectory()),'task-synthetic-task');
   assert.equal(path.basename(path.dirname(worker.workDirectory())),'20261208');
-  const saved = await worker.save({title:'Scoped workbench test',sections:[{title:'Scoped workbench test',body:'Verified fixture output.'}]});
+  const saved = await worker.save(bundledOfficeExporter ? {title:'Scoped workbench test',body:'Verified fixture output.'}
+    : {title:'Scoped workbench test',sections:[{title:'Scoped workbench test',body:'Verified fixture output.'}]});
   assert.equal(saved.filename,filename);
-  const bytes = await fs.readFile(path.join(worker.workDirectory(),filename));
+  const outputDirectory = bundledOfficeExporter ? path.join(worker.workDirectory(),`output-${assistantGrant.requestId}`) : worker.workDirectory();
+  const bytes = await fs.readFile(path.join(outputDirectory,filename));
   const text = bundledOfficeExporter ? new (require('adm-zip'))(bytes).readAsText('word/document.xml') : bytes.toString('utf8');
   assert.match(text,/Verified fixture output/);
   if (bundledOfficeExporter) assert.equal([...text.matchAll(/Scoped workbench test/g)].length,1);
@@ -896,6 +898,37 @@ test(`canonical personal job queues once on the correct account and delivers onl
   f.set({hash:'#/workbench?task=synthetic-task&taskKind=personal',original:bytes});
   assert.equal(await f.call('task-dsh-download-delivery',f.submissions[0].sources[0].locator),true);
   assert.deepEqual(await fs.readFile(path.join(f.root,'saved.pptx')),bytes);
+});
+
+test('Word output respects literal instructions, named sections and filesystem basenames',
+  { skip: !bundledOfficeExporter && 'Pinned Office exporter bundle has not been prepared' }, async t => {
+  const cases = [
+    { instruction: '请生成 Word，内容是「请携带 A & B。」；文档名叫「讨论记录」。', filename: '讨论记录.docx',
+      model: { title: '模型另起标题', sections: [{ title: '默认小标题', body: '模型另写正文' }] },
+      expected: ['讨论记录', '请携带 A &amp; B。'] },
+    { instruction: '请新建一份 Word 文档\n标题：进展通报\n正文：请周五之前确认。', filename: '进展通报.docx',
+      model: { title: '模型另起标题', body: '模型另写正文' }, expected: ['进展通报', '请周五之前确认。'] },
+    { instruction: '写一份 Word，标题叫“组会记录”，正文写“周五讨论”。再加一节“准备材料”。', filename: '组会文件.docx',
+      requested: '组会文件.docx', model: { title: '组会记录', sections: [{ title: '准备材料', body: '周五讨论' }] },
+      expected: ['组会记录', '准备材料', '周五讨论'] },
+    { instruction: '写一份 Word，整理本周进展。', filename: '_CON.._汇报.docx',
+      model: { title: 'CON../汇报', body: '第一段。\n第二段。' }, expected: ['CON../汇报', '第一段。', '第二段。'] },
+  ];
+  for (const item of cases) await t.test(item.filename, async t => {
+    const f = await fixture(t, undefined, 'personal', { instruction: item.instruction }), { worker } = f;
+    await installOfficeExporter(f.root);
+    worker.grant({ ...assistantGrant, delegation: true, instructions: item.instruction,
+      ...(item.requested ? { outputFilename: item.requested } : {}) });
+    worker.setup({requestId:assistantGrant.requestId,claimToken:'setup-token',workspaceReady:false});
+    await worker.pass();
+    const results = await Promise.all([worker.save(item.model), worker.save(item.model)]);
+    assert.deepEqual(results.map(result => result.filename), [item.filename, item.filename]);
+    const directory = path.join(worker.workDirectory(), `output-${assistantGrant.requestId}`);
+    const bytes = await fs.readFile(path.join(directory, item.filename));
+    assert.deepEqual(await fs.readdir(directory), [item.filename]);
+    const xml = new (require('adm-zip'))(bytes).readAsText('word/document.xml');
+    assert.deepEqual([...xml.matchAll(/<w:p>.*?<w:t[^>]*>(.*?)<\/w:t><\/w:r><\/w:p>/gu)].map(match => match[1]), item.expected);
+  });
 });
 
 test('a delegated chat original must have authorized readable content before dispatch',async t=>{

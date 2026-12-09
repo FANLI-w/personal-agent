@@ -681,22 +681,27 @@ export class DshTaskWorkspace {
     }
   }
   async recordAssistantOutput(target: TaskTarget, sessionId: string, requestId: string, name: string, bytes: Buffer,
-    reauthorize: (binding: TaskBinding) => Promise<void>) {
+    reauthorize: (binding: TaskBinding) => Promise<void>, separateDirectory = false) {
     return this.exclusive(target, async () => {
       const b = await this.load(target);
       if (!b || b.sessionId !== sessionId || !b.assistantManaged ||
         (b.lastRequestId !== requestId && b.pending?.requestId !== requestId)) throw Error('工作台执行会话已变化。');
       await reauthorize(b);
       const sha256 = createHash('sha256').update(bytes).digest('hex');
+      const localName = separateDirectory ? path.join(`output-${requestId}`, name) : name;
       if (b.assistantOutput?.requestId === requestId) {
-        if (b.assistantOutput.sha256 === sha256) return;
+        if (b.assistantOutput.name === localName && b.assistantOutput.sha256 === sha256) return;
         throw Error('本轮成果已保存。');
       }
-      const destination = await this.filePath(b, name, true);
+      if (separateDirectory) {
+        const directory = await this.filePath(b, path.dirname(localName), true);
+        await mkdir(directory).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error; });
+      }
+      const destination = await this.filePath(b, localName, true);
       await this.valid();
       await writeFile(destination, bytes, { flag: 'wx', mode: 0o600 });
       try {
-        b.assistantOutput = { requestId, name, sha256 };
+        b.assistantOutput = { requestId, name: localName, sha256 };
         await this.save(b, () => reauthorize(b));
       } catch (error) {
         await unlink(destination).catch(() => {});
