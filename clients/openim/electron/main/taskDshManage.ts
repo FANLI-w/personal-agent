@@ -16,7 +16,7 @@ import { randomUUID } from "node:crypto";
 import { authority, parseIsolatedLocalDocument } from "./localFolderManage";
 import { localLibraryPaths, personalLibraryPaths } from "../utils/localLibrary";
 import type { dshAccount } from "./localDshAccount";
-import { applyAssistantHtmlEdits, isAssistantWorkbenchFormat, readAssistantHtml, renderAssistantWorkbenchOutput, verifyAssistantWorkbenchOutput, type AssistantWorkbenchFormat } from "./assistantWorkbenchOutput";
+import { applyAssistantHtmlEdits, isAssistantWorkbenchFormat, literalAssistantWordDocument, readAssistantHtml, renderAssistantWorkbenchOutput, verifyAssistantWorkbenchOutput, type AssistantWorkbenchFormat } from "./assistantWorkbenchOutput";
 import type {
   TaskContext,
   TaskTarget,
@@ -43,6 +43,22 @@ const wordFile = /\.docx$/i;
 const fileDelegationProtocol = (job?: WorkbenchJob): FileDelegationProtocol | undefined =>
   job?.delegation === true ? "files-v1" : job?.format === "html" ? "html-v1" : undefined;
 const resultExtension = (format: AssistantWorkbenchFormat) => format === "html" ? htmlFile : new RegExp(`\\.${format}$`, "i");
+const reservedOutputName = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]) *(?:\.|$)/iu;
+function validOutputName(name: unknown, format: AssistantWorkbenchFormat): name is string {
+  return typeof name === 'string' && name.length <= 200 && resultExtension(format).test(name) &&
+    /^(?![. ])[^<>:"/\\|?*\x00-\x1f\x7f]+$/u.test(name) && !reservedOutputName.test(name);
+}
+
+function wordTitleFilename(title: string) {
+  const clean = title.trim().replace(/\.docx$/iu, '').replace(/[<>:"/\\|?*\x00-\x1f\x7f]/gu, '_').replace(/^[. ]+|[. ]+$/gu, '');
+  let stem = '';
+  for (const character of clean) {
+    if (stem.length + character.length > 194 || Buffer.byteLength(stem + character) > 249) break;
+    stem += character;
+  }
+  stem = stem.replace(/[. ]+$/u, '') || '文档';
+  return (reservedOutputName.test(stem) ? '_' : '') + stem + '.docx';
+}
 export type DshConversationFileKind = "source" | "delivery";
 export type DshConversationFileAction = "describe" | "preview" | "open" | "reveal";
 
@@ -793,8 +809,7 @@ export function registerTaskDshBridge(
   }
   function outputName(requestId: string, format: AssistantWorkbenchFormat, originalName?: string, requested?: unknown) {
     if (requested !== undefined) {
-      if (typeof requested !== 'string' || requested.length > 200 || !resultExtension(format).test(requested) ||
-        !/^(?![. ])(?!CON\.|PRN\.|AUX\.|NUL\.|(?:COM|LPT)[1-9¹²³]\.)[^<>:"/\\|?*\x00-\x1f\x7f]+$/iu.test(requested))
+      if (!validOutputName(requested, format))
         throw Error('这次委托指定的成果文件名无效。');
       return requested;
     }
@@ -904,12 +919,13 @@ export function registerTaskDshBridge(
     };
     const protocol = fileDelegationProtocol(a.job);
     const htmlEdit = a.format === 'html';
+    const wordDelegation = a.job.delegation && a.format === 'docx';
     if (protocol && execution?.requestId !== scope.requestId) {
       const deviceId = await localDeviceId(a.store.root);
       if (!await runAssistantWorkspaceSetup(scope, deviceId, 'chat-v2', protocol)) return false;
     }
     if (htmlEdit && a.chatSource && a.chatSource.byteLength > workbenchHtmlEditMaxBytes) return reportBlocked('unsupported_input');
-    const name = outputName(scope.requestId, a.format, a.chatSource?.filename, a.job.outputFilename);
+    const defaultName = outputName(scope.requestId, a.format, a.chatSource?.filename, a.job.outputFilename);
     const binding = await a.store.open(a.context, assistantDirectory(a), htmlEdit ? 'html' : true);
     await verifyAssistantDirectory(a, binding);
     if (execution?.requestId === scope.requestId && execution.phase === 'finished') {
@@ -921,12 +937,20 @@ export function registerTaskDshBridge(
         state.events.some(event => event.type === 'user/message' && event.seq > input.seq && event.data.source?.rpcId !== scope.requestId))
         return protocol ? reportBlocked('invalid_output') : false;
       assistantBindings.delete(binding.sessionId);
+      const receipt = binding.assistantOutput;
+      const savedName = receipt?.requestId === scope.requestId ? receipt.name : undefined;
+      let name = defaultName;
+      if (wordDelegation && typeof savedName === 'string' && path.dirname(savedName) === `output-${scope.requestId}`) {
+        const filename = path.basename(savedName);
+        if (!validOutputName(filename, a.format) || (a.job.outputFilename && a.job.outputFilename !== filename))
+          return reportBlocked('invalid_output');
+        name = path.join(path.dirname(savedName), filename);
+      }
       let digest: string | undefined;
       let failure = 'invalid_output';
       try {
         const file = await a.store.filePath(binding, name);
-        const receipt = binding.assistantOutput;
-        if (receipt?.requestId === scope.requestId && receipt.name === name)
+        if (receipt && savedName === name)
           digest = await verifyAssistantWorkbenchOutput(file, a.format, receipt.sha256);
       }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') failure = 'missing_output'; else throw error; }
@@ -956,11 +980,13 @@ export function registerTaskDshBridge(
       return true;
     }
     if (!binding.pending) {
-      const output = await a.store.filePath(binding, name, true);
-      if (await lstat(output).then(() => true, (error: NodeJS.ErrnoException) => {
-        if (error.code !== 'ENOENT') throw error;
-        return false;
-      })) throw Error('本轮成果路径已有文件，请打开工作台核对。');
+      if (!wordDelegation) {
+        const output = await a.store.filePath(binding, defaultName, true);
+        if (await lstat(output).then(() => true, (error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error;
+          return false;
+        })) throw Error('本轮成果路径已有文件，请打开工作台核对。');
+      }
       for (const item of a.sources) {
         if (binding.sources.some(source => source.kind === 'library' && source.id === item.id &&
           source.version === item.version && source.sha256 === item.sha256)) continue;
@@ -980,10 +1006,14 @@ export function registerTaskDshBridge(
     inputs.inputs.fingerprint = digestContext({ base: inputs.inputs.fingerprint, requestId: scope.requestId, sources: a.sources });
     const latestGrant = await check();
     if (latestGrant.context.version !== a.context.version) return false;
-    const text = htmlEdit ? formatAssistantHtmlPrompt(a.job.instructions, a.job.acceptanceCriteria, name) : [
-      `请完成实际可打开的 ${a.format.toUpperCase()} 成果。先用 acceptcat_workbench_sources 读取已授权资料，再调用 acceptcat_workbench_write 保存 ${name}。生成 XLSX 时传 rows 表格，其余格式传 sections，其中 PPTX 每节为一张幻灯片。`,
+    const destination = wordDelegation && !a.job.outputFilename ? '一份以文档标题命名的 .docx' : defaultName;
+    const text = htmlEdit ? formatAssistantHtmlPrompt(a.job.instructions, a.job.acceptanceCriteria, defaultName) : [
+      `请完成实际可打开的 ${a.format.toUpperCase()} 成果。先用 acceptcat_workbench_sources 读取已授权资料，再调用 acceptcat_workbench_write 保存 ${destination}。`,
+      a.format === 'docx'
+        ? 'Word 的 title 是实际文档标题。只需要标题和正文时使用 body，按原文写，不加小标题、编号或其他内容。仅在委托或原件需要章节时使用 sections，按要求保留章节标题及有明确要求的编号。'
+        : '标题字段填写文档标题。生成 XLSX 时传 rows 表格，其余格式传 sections，其中 PPTX 每节为一张幻灯片。',
       '只用已带入的任务资料和下方要求。请勿读取任务目录以外的用户文件、联网、联系其他人员、扩大权限或覆盖已有文件。',
-      '交回前检查文件能正常打开、内容满足验收要求。请在标题字段写一次文档标题，章节标题使用各自主题。若受限或无法生成，请如实说明，不要用其他格式冒充。',
+      '交回前检查文件能正常打开、内容满足验收要求。若受限或无法生成，请如实说明，不要用其他格式冒充。',
       `已授权的工作：\n${a.job.instructions}`,
       `验收要求：\n${a.job.acceptanceCriteria}`,
     ].join('\n\n');
@@ -1593,16 +1623,22 @@ export function registerTaskDshBridge(
     taskOutput: async (sessionId: string, document: unknown) => {
       const { a, binding, scope } = await currentAssistantSession(sessionId);
       const home = path.join(app.getPath('userData'), 'local-dsh', 'accounts', a.c.account.identity);
+      const wordDelegation = a.job.delegation && a.format === 'docx';
+      const value = wordDelegation && !a.chatSource && !a.sources.length
+        ? literalAssistantWordDocument(a.job.instructions, a.job.outputFilename) ?? document
+        : document;
       const bytes = a.format === 'html' ? applyAssistantHtmlEdits((await readAuthorizedHtml(a, binding)).html, document)
-        : await renderAssistantWorkbenchOutput(a.format, document, home);
+        : await renderAssistantWorkbenchOutput(a.format, value, home);
       if (!bytes.length || bytes.length > 32 * 1024 * 1024) throw Error('成果文件超过本次任务的大小限制。');
-      const name = outputName(scope.requestId, a.format, a.chatSource?.filename, a.job.outputFilename);
+      const name = wordDelegation && a.job.outputFilename === undefined ? wordTitleFilename((value as { title: string }).title)
+        : outputName(scope.requestId, a.format, a.chatSource?.filename, a.job.outputFilename);
       await a.store.recordAssistantOutput(scope.target, sessionId, scope.requestId, name, bytes, async current => {
         const authorized = await currentAssistantSession(sessionId);
-        if (authorized.a.format !== a.format || authorized.a.job.outputFilename !== a.job.outputFilename)
-          throw Error('成果格式或文件名已变化。');
+        if (authorized.a.format !== a.format || authorized.a.job.outputFilename !== a.job.outputFilename ||
+            authorized.a.job.instructions !== a.job.instructions)
+          throw Error('成果要求已变化。');
         await verifyAssistantDirectory(a, current);
-      });
+      }, wordDelegation);
       return { filename: name };
     },
   };
