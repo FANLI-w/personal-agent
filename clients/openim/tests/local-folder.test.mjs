@@ -129,7 +129,7 @@ zip.addFile("[Content_Types].xml", Buffer.from("<Types/>"));
 zip.addFile(
   "word/document.xml",
   Buffer.from(
-    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>真实合成DOCX &amp; bounded text</w:t></w:r></w:p></w:body></w:document>',
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>真实合成DOCX &amp; bounded text</w:t></w:r><w:del w:id="1"><w:r><w:t>已删除合成文字</w:t></w:r></w:del><w:moveFrom w:id="2"><w:r><w:t>已移走合成文字</w:t></w:r></w:moveFrom><w:r><w:drawing><w:t>图形里的合成文字</w:t></w:drawing></w:r></w:p></w:body></w:document>',
   ),
 );
 await fs.writeFile(path.join(fixtureRoot, "synthetic.docx"), zip.toBuffer());
@@ -295,6 +295,7 @@ check(
     assert.match(selection.markdown, /PAGE ONE/);
     assert.match(selection.markdown, /PAGE TWO/);
     assert.match(selection.markdown, /真实合成DOCX & bounded text/);
+    assert.doesNotMatch(selection.markdown, /已删除合成文字|已移走合成文字|图形里的合成文字/);
     assert.equal(selection.files.find((file) => file.kind === "pdf").pageCount, 2);
     assert.equal(selection.utf8Bytes, Buffer.byteLength(selection.markdown));
     await assert.rejects(parseLocalDocument(pdf([""]), "pdf"), /LOCAL_FOLDER_NO_TEXT/);

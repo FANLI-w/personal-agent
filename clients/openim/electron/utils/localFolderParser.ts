@@ -104,8 +104,9 @@ export async function parseLocalDocument(
     const xml = readOfficeXml(officeZip(bytes), "word/document.xml");
     if (!/<w:document\b/.test(xml) || !/<\/w:document>/.test(xml))
       localFolderFail("LOCAL_FOLDER_PARSE_FAILED");
+    const body = xml.replace(/<w:(del|moveFrom|drawing|pict|object)(?:\s[^>]*?)?>[\s\S]*?<\/w:\1\s*>/g, "");
     let text = "";
-    for (const match of xml.matchAll(
+    for (const match of body.matchAll(
       /<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/>|<\/w:p>/g,
     )) {
       text +=
