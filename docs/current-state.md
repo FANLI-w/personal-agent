@@ -88,7 +88,7 @@ Windows 1.0.23 有些个人助理网页委托会显示修订稿，却缺少对�
 
 ## 2026-12-07 · 目标框架与未决问题文档
 
-新增[框架总纲](development/framework-charter.md)与[未决问题](development/open-questions.md)。总纲区分明确委托与任务提议、已授权的记忆读取与拟议的群助理提炼。未决清单列出需要决定和验证的事项，包括跨会话续做、记忆整理与存储取舍、权限撤回和缓存兼容条件。
+新增[框架总纲](framework.md)与[未决问题](open-questions.md)。总纲区分明确委托与任务提议、已授权的记忆读取与拟议的群助理提炼。未决清单列出需要决定和验证的事项，包括跨会话续做、记忆整理与存储取舍、权限撤回和缓存兼容条件。
 
 本批修改范围为框架总纲、未决问题和两份项目交接文档。当前公开版是 [Windows 1.0.19](https://github.com/luoyan96/personal-agent/releases/tag/v1.0.19)，发布与实机记录见 [PR #325](https://github.com/luoyan96/personal-agent/pull/325)。
 

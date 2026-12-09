@@ -43,7 +43,7 @@
 
 在群里 @群助理，可以请它梳理本群讨论。自己的问题和文件委托可以在个人助理私聊继续。资料和任务按课题组成员身份及具体授权开放。
 
-下面演示的是设计中的交接方式。群助理按成员权限转交带出处的讨论摘录，成员确认后可把自己的进展发回团队。[设计与待验证事项](docs/development/framework-charter.md#群助理)
+下面演示的是设计中的交接方式。群助理按成员权限转交带出处的讨论摘录，成员确认后可把自己的进展发回团队。[设计与待验证事项](docs/framework.md#群助理)
 
 <p align="center">
   <a href="docs/assets/demo-team.mp4">
@@ -116,6 +116,7 @@ pnpm run ci
 | `agents/skills` | 内置科研方法的单一内容源 |
 | `integrations/deepseek-harness` | 受限运行适配 |
 | `docs` · `evaluations` | 产品、开发、来源与验证记录 |
+| `docs/framework.md` · `docs/open-questions.md` | 平台框架总纲与未决问题；改记忆、话题或助理行为前先读 |
 
 代码检查、真实模型效果与线上部署分别记录。私人研究材料、运行数据库和凭证不进入 Git。开发和试用的准确快照见[版本说明](docs/product-status.md)。
 

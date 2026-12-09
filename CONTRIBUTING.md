@@ -18,7 +18,7 @@ git switch -c feat/your-task upstream/main
 
 Fork场景中，`origin`指自己的仓库，`upstream`指主仓库；推送功能分支到origin，PR的目标仓库选luoyan96/personal-agent，目标分支选main。有主仓库写权限的协作者也可直接克隆主仓库、从origin/main开功能分支；仓库负责人本人新增功能同样开分支，通过PR汇总。
 
-开始前核对实际Git状态与远端，不硬切分支、不丢弃已有修改。阅读 [AGENTS.md](AGENTS.md)、[当前状态](docs/current-state.md)、[项目日志](docs/project-log.md)最新记录、[README](README.md)和[路线图](docs/roadmap.md)；[产品规划](docs/product-plan.md)提供方向背景。当前状态区分本地代码与线上版本，旧日志只证明对应历史批次。给新AI接手可直接使用[交接prompt](docs/development/collaboration-handoff.md)，再补具体任务。
+开始前核对实际Git状态与远端，不硬切分支、不丢弃已有修改。阅读 [AGENTS.md](AGENTS.md)、[框架总纲](docs/framework.md)、[未决问题](docs/open-questions.md)、[当前状态](docs/current-state.md)、[项目日志](docs/project-log.md)最新记录、[README](README.md)和[路线图](docs/roadmap.md)；[产品规划](docs/product-plan.md)提供方向背景。当前状态区分本地代码与线上版本，旧日志只证明对应历史批次。改记忆、话题或助理行为前先读框架，再按框架目标改代码。给新AI接手可直接使用[交接prompt](docs/development/project-handoff-prompt.md)，再补具体任务。
 
 ## 一个任务的流程
 

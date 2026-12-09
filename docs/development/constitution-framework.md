@@ -4,6 +4,8 @@
 
 状态：契约 **0.51.0** 与迁移 **041** 已随 0.10.118 上线，后台于 2026-11-19 部署到 0.51 / 041。本文覆盖 0.10.100 的六条 system 条款、0.10.108 的助理笔记/压缩整合、0.10.116 的个人助理项目/分工跟踪与 0.10.118 的话题记忆；聊天/规划/本机任务共用装配。记忆仍是兼容期分域：本人偏好留在 `personal_memories`，会话/旧助理记忆留在 `chat_memories`，助理笔记在 `assistant_memories scope='agent'`，话题在 `assistant_topics`；自动写入、候选确认、`assistant` 记忆权限和记忆进 `compose()` 尚未接线。审核修复和验证边界见 [整合说明](constitution-library-integration.md)。
 
+> 本文状态停留在 0.51/041。记忆部分的目标口径见[框架总纲](../framework.md)；下文只作历史实现说明。
+
 ## 1. 三层与内容类
 
 层是归属，内容是它装什么。`rank` 只用于比较覆盖关系，不落库、不进契约、不进界面。
@@ -211,6 +213,7 @@ S7 是唯一的规范条目。2026-11-13 决定不接机制，保留「说明冲
 
 - **两种预算分开**：`memoryBudget = 3_500` 保留 `personalMemoryContext()` 原有个人偏好注入上限，条数仍由 `memoryRecordLimit = 12` 限制。工作台已有真实生产者：`work-memory.ts` 将任务记忆与本人确认的交接（输入可达4KB，另有来源/成果元数据）映射为事实段。2026-11-11 整合审核保留原 `factBudget = 32_000`，避免把有效交接整条省略；超过事实段预算仍记录 `omitted`。不扩大服务端个人偏好预算，也不改写入上限。
 - **记忆的兼容期分域**：`personal_memories` 仍是本人偏好权威；`chat_memories` 仍是会话/旧助理记忆权威；`assistant_memories scope='agent'` 只承载助理笔记；`conclusions` 仍绑定任务与交付物；`task_handoffs` 是转交 offer，不是进度交接。`assistant_memories scope='personal'` 可写但注入不读，是待收口入口。
+  > 目标口径已由[框架总纲](../framework.md)取代：记忆条目与话题条目以结构化存储为权威，Markdown 是投影。本节其余内容只解释兼容期现状。
 - **记忆回执**：`CHAT_MEMORY` 与 `PLANNING_MEMORY` 各打一行，格式 `preference:n/conclusion:n/handoff:n/turn:n`，缺席的类别也写 0。`CHAT_MEMORY` 当前统计旧偏好加旧/新助理记忆；`PLANNING_MEMORY` 统计结论；`handoff` 尚未进入这两条回执。
 - **条数与字节分开管**：单次注入最多 12 条（`memoryRecordLimit`），与字节预算互为补充；条数上限防止大量短条目淹没上下文。
 - **记忆为什么还没走 `compose()`**：旧偏好进 `chat-worker.ts` 的 `personalMemories` 字段，助理笔记进 `agentContext.memories` 字段；两者都不是 system，也没有经过分层装配。搬进 `compose()` 要动三段逻辑：prompt 的组装位置、`personalMemoryFingerprint`/`agentContextFingerprint` 的失效判定、以及按 token 反复重试的 `shown` 与 `layers` 循环。自动记忆与权限边界定稿后再一起搬。
