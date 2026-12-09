@@ -3866,3 +3866,7 @@ HTTP 回归通过真实上传接口和正常附件回复，使用截图原话创
 - 隔离随包 DSH 0.2.1-rc.3 在 Edge/Playwright 测了 1260×850 和 1024×726。网页和 Word 的原件及交付物均打开右键菜单并正确触发操作，HTML 沙盒阻止夹具脚本，默认应用缺失时出现对应提示。浏览器使用合成桌面桥，未启动真实 Word/WPS。首次界面探针的工作输入夹具结构错误，修正后通过。证据在 Git 外 `D:/deepseek-agent/.runtime/dsh-conversation-file-actions-20261208/`，最终界面证据在 `isolated-browser-1796727971212/`。
 - 首轮根 CI 的 Electron 集成夹具直接加载新增辅助模块失败。保留失败日志，改经已有运行包导出并同步测试桥接。完整 `pnpm run ci` 复跑通过，Vitest 101 个文件、1,353 项通过、1 项跳过，生产入口、B0 进程与 B3 缺凭据边界通过。界面只使用合成模型。远端候选的 Windows 安装包构建检查已通过。[PR #346](https://github.com/luoyan96/personal-agent/pull/346) · [Windows 构建](https://github.com/luoyan96/personal-agent/actions/runs/48046896037)
 - 正式版为 Windows 1.0.24，线上 API/worker 沿用 `0a1ab46c`、契约 0.65.0、迁移 053。本批未部署或发布。
+
+## 2026-12-09 · Windows 1.0.25 发布准备
+
+[PR #346](https://github.com/luoyan96/personal-agent/pull/346) 已以 `f35264f1` 合入主线。本批增加工作台文件定位、右键入口和已有 Word 委托的默认应用打开操作。上节记录了隔离界面与真实桥接搭配系统 Shell 替身的验证。版本分支同步客户端、官网和 README，安装包及更新清单待打包核对。线上 API/worker 沿用 `0a1ab46c`，契约 0.65.0 与迁移 053 保持。
