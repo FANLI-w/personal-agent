@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
 import {
   AssistantTopic,
   AssistantTopicBody,
-  AssistantTopicHistory,
   AssistantTopicIndex,
   AssistantTopicInput,
   AssistantTopicUpdate,
+  AssistantTopicWithEntries,
   assistantTopicRoutes,
   type AssistantTopic as AssistantTopicValue,
 } from '@research-agent-platform/contracts'
@@ -13,6 +14,11 @@ import type { ActorFacts } from '@research-agent-platform/constitution'
 import { fail } from './errors.js'
 import { assertAllowed } from './subjects.js'
 import type { ChatService, ChatRequest } from './chat.js'
+import { planTopicPatch, TopicVerbPatch } from './topic-patch.js'
+import {
+  activeTopicBody, legacyTopicProjection, legacyTopicNotes, normalizeEntryText, planLegacyTopicEntries,
+  saveTopicEntries, topicBodyBytes, topicBodyLimit, topicEntries, type StoredEntry,
+} from './topic-store.js'
 
 export const assistantTopicCommands = Object.keys(assistantTopicRoutes)
 
@@ -23,6 +29,7 @@ type Row = {
   title: string
   title_status: 'provisional' | 'final'
   summary: string
+  context: string
   body_json: string
   state: 'active' | 'paused' | 'closed'
   origin: 'curator' | 'owner'
@@ -38,18 +45,17 @@ export type AssistantTopicPatch = {
   baseVersion?: number
   title?: string
   summary?: string
-  body?: Partial<AssistantTopicBody>
+  body?: TopicVerbPatch
 }
 
 const now = () => new Date().toISOString()
-const bodyBytes = (body: AssistantTopicBody) => Buffer.byteLength(JSON.stringify(body), 'utf8')
-const bodyLimit = 4_000
-const noteLimit = 10
-const key = (text: string) => text.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
 /** A title that differs only in spacing, case or punctuation is not a rename. */
-const titleKey = (text: string) => key(text).replace(/[\s\p{P}\p{S}]+/gu, '')
+const titleKey = (text: string) => normalizeEntryText(text).replace(/[\s\p{P}\p{S}]+/gu, '')
 const sameTitle = (a: string, b: string) => titleKey(a) === titleKey(b)
-const importanceRank = { low: 0, medium: 1, high: 2 } as const
+
+const TopicSnapshot = AssistantTopicWithEntries.extend({ body: AssistantTopicBody })
+type TopicSnapshot = z.infer<typeof TopicSnapshot>
+const TopicRevision = z.union([TopicSnapshot, AssistantTopic])
 
 export function agentOwner(s: ChatService, assistantId: string) {
   const contact = s.contact(assistantId)
@@ -63,17 +69,27 @@ function row(s: ChatService, id: string): Row {
   return value
 }
 
-const bodyOf = (value: Row) => AssistantTopicBody.parse(JSON.parse(String(value.body_json)))
+function entryView({ id, section, text, status, resolution, position }: StoredEntry) {
+  return { id, section, text, status, resolution, position }
+}
 
-function view(value: Row): AssistantTopicValue {
+function snapshot(s: ChatService, value: Row): TopicSnapshot {
   const state = value.state
-  return AssistantTopic.parse({
+  const rows = topicEntries(s.db, value.id).filter(entry => entry.status !== 'revoked')
+  const active = rows.filter(entry => entry.status === 'active')
+  const resolved = rows.filter(entry => entry.status === 'resolved')
+  const room = Math.max(0, 100 - active.length)
+  const visible = [...active, ...(room > 0 ? resolved.slice(-room) : [])]
+    .sort((left, right) => left.section.localeCompare(right.section) || Number(left.position) - Number(right.position))
+  return TopicSnapshot.parse({
     id: value.id,
     assistantId: value.assistant_id,
     title: value.title,
     titleStatus: value.title_status,
     summary: value.summary,
-    body: bodyOf(value),
+    context: value.context,
+    entries: visible.map(entryView),
+    body: legacyTopicProjection(value.context, rows, legacyTopicNotes(value.body_json)).body,
     state,
     origin: value.origin,
     version: value.version,
@@ -82,6 +98,18 @@ function view(value: Row): AssistantTopicValue {
     updatedAt: value.updated_at,
     allowedActions: state === 'closed' ? ['resume'] : state === 'paused' ? ['edit', 'close', 'resume'] : ['edit', 'close'],
   })
+}
+
+function view(value: TopicSnapshot | AssistantTopicValue, includeEntries: boolean) {
+  if ('entries' in value) {
+    const { body, context, entries, ...index } = value
+    return includeEntries ? { ...index, context, entries } : { ...index, body }
+  }
+  if (!includeEntries) return value
+  const { body, ...index } = value
+  const entries = planLegacyTopicEntries([], body).map((entry, position) =>
+    entryView({ ...entry, id: `rev_${value.version}_${position + 1}` }))
+  return { ...index, context: body.context, entries }
 }
 
 function indexView(value: Row): unknown {
@@ -99,45 +127,8 @@ function indexView(value: Row): unknown {
   })
 }
 
-function revision(s: ChatService, value: AssistantTopicValue) {
+function revision(s: ChatService, value: TopicSnapshot) {
   s.db.prepare('INSERT INTO assistant_topic_revisions VALUES(?,?,?,?)').run(value.id, value.version, JSON.stringify({ ...value, allowedActions: [] }), value.updatedAt)
-}
-
-const uniqueTexts = (values: string[], limit: number) => {
-  const seen = new Set<string>(), out: string[] = []
-  for (const value of values) {
-    const normalized = key(value)
-    if (!normalized || seen.has(normalized)) continue
-    seen.add(normalized)
-    out.push(value.trim())
-    if (out.length === limit) break
-  }
-  return out
-}
-
-/** Owner edits replace the sections they send; dedupe and caps still apply. */
-function replaceBody(current: AssistantTopicBody, patch: Partial<AssistantTopicBody>): AssistantTopicBody {
-  return AssistantTopicBody.parse({
-    context: patch.context ?? current.context,
-    decisions: patch.decisions ? mergeDecisions([], patch.decisions) : current.decisions,
-    openQuestions: patch.openQuestions ? uniqueTexts(patch.openQuestions, 10) : current.openQuestions,
-    next: patch.next ? uniqueTexts(patch.next, 10) : current.next,
-    constraints: patch.constraints ? uniqueTexts(patch.constraints, 10) : current.constraints,
-    notes: patch.notes ? mergeNotes([], patch.notes) : current.notes,
-  })
-}
-
-/** Curator patches keep decisions additive (superseded retires them) and replace
- * the three current-state sections, so an evolving topic can shed stale items. */
-function curatorBody(current: AssistantTopicBody, patch: Partial<AssistantTopicBody>): AssistantTopicBody {
-  return AssistantTopicBody.parse({
-    context: patch.context ?? current.context,
-    decisions: patch.decisions ? mergeDecisions(current.decisions, patch.decisions) : current.decisions,
-    openQuestions: patch.openQuestions ? uniqueTexts(patch.openQuestions, 10) : current.openQuestions,
-    next: patch.next ? uniqueTexts(patch.next, 10) : current.next,
-    constraints: patch.constraints ? uniqueTexts(patch.constraints, 10) : current.constraints,
-    notes: current.notes,
-  })
 }
 
 /** Counts sections with substantive changes; obsolete and superseded entries do not count. */
@@ -153,29 +144,6 @@ function changedSections(before: AssistantTopicBody, after: AssistantTopicBody) 
   return count
 }
 
-function mergeDecisions(current: AssistantTopicBody['decisions'], incoming: AssistantTopicBody['decisions']) {
-  const merged = new Map(current.map(decision => [key(decision.text), { ...decision }]))
-  for (const decision of incoming) {
-    const normalized = key(decision.text)
-    const prior = merged.get(normalized)
-    merged.set(normalized, prior ? { text: prior.text, status: decision.status } : { ...decision })
-  }
-  return [...merged.values()].slice(-20)
-}
-
-function mergeNotes(current: AssistantTopicBody['notes'], incoming: AssistantTopicBody['notes']) {
-  const merged = new Map(current.map(note => [key(note.text), { ...note }]))
-  for (const note of incoming) {
-    const normalized = key(note.text)
-    const prior = merged.get(normalized)
-    merged.set(normalized, prior ? { ...prior, kind: note.kind, importance: note.importance, status: note.status } : { ...note })
-  }
-  const values = [...merged.values()]
-  if (values.length <= noteLimit) return values
-  // Oldest obsolete entries leave the array first; their text stays in the revision.
-  return values.filter(note => note.status !== 'obsolete').sort((a, b) => importanceRank[b.importance] - importanceRank[a.importance]).slice(0, noteLimit)
-}
-
 const hasSubstance = (body: AssistantTopicBody) => body.decisions.some(decision => decision.status === 'confirmed') || body.constraints.length > 0
 
 function nextTitleStatus(current: Row, title: string | undefined, body: AssistantTopicBody) {
@@ -184,43 +152,45 @@ function nextTitleStatus(current: Row, title: string | undefined, body: Assistan
 }
 
 function assertBody(body: AssistantTopicBody) {
-  if (bodyBytes(body) > bodyLimit) fail('PAYLOAD_TOO_LARGE')
+  if (topicBodyBytes(body) > topicBodyLimit) fail('PAYLOAD_TOO_LARGE')
 }
 
-function write(s: ChatService, value: Row, patch: { title?: string; summary?: string; body?: AssistantTopicBody; state?: Row['state']; origin: Row['origin']; active?: boolean }, at = now()) {
-  const body = patch.body ?? bodyOf(value)
-  assertBody(body)
-  const title = patch.title ?? value.title
-  const summary = patch.summary ?? value.summary
+function writeState(s: ChatService, value: Row, patch: { state: Row['state']; origin: Row['origin']; active?: boolean }, at = now()) {
   const next = {
-    title,
-    title_status: patch.title !== undefined || patch.body !== undefined ? nextTitleStatus(value, patch.title, body) : value.title_status,
-    summary,
-    body_json: JSON.stringify(body),
-    state: patch.state ?? value.state,
+    state: patch.state,
     origin: patch.origin,
     version: value.version + 1,
     updated_at: at,
     last_active_at: patch.active === false ? value.last_active_at : at,
   }
-  s.db.prepare('UPDATE assistant_topics SET title=?,title_status=?,summary=?,body_json=?,state=?,origin=?,version=?,updated_at=?,last_active_at=? WHERE id=? AND owner_id=? AND version=?')
-    .run(next.title, next.title_status, next.summary, next.body_json, next.state, next.origin, next.version, next.updated_at, next.last_active_at, value.id, s.c.actor.id, value.version)
+  s.db.prepare('UPDATE assistant_topics SET state=?,origin=?,version=?,updated_at=?,last_active_at=? WHERE id=? AND owner_id=? AND version=?')
+    .run(next.state, next.origin, next.version, next.updated_at, next.last_active_at, value.id, s.c.actor.id, value.version)
   const updated = row(s, value.id)
-  revision(s, view(updated))
+  revision(s, snapshot(s, updated))
   return updated
 }
 
 export function createTopic(s: ChatService, input: AssistantTopicInput, origin: Row['origin'], subject: ActorFacts, titleStatus: Row['title_status'] = 'final') {
   assertAllowed('personal', 'memory', subject, 'write')
   agentOwner(s, input.assistantId)
-  assertBody(input.body)
+  let body: AssistantTopicBody, entries: StoredEntry[]
+  if ('body' in input) {
+    body = input.body
+    entries = planLegacyTopicEntries([], body)
+  } else {
+    const planned = planTopicPatch([], { context: input.context, add: input.add })
+    entries = planned.entries
+    body = activeTopicBody(planned.context ?? '', entries, [])
+  }
+  assertBody(body)
   const existing = s.db.prepare("SELECT id FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state='active'").get(s.c.actor.id, input.assistantId)
   if (existing) fail('INVALID_STATE')
   const id = randomUUID(), at = now()
-  s.db.prepare('INSERT INTO assistant_topics(id,owner_id,assistant_id,title,title_status,summary,body_json,state,origin,version,created_at,updated_at,last_active_at) VALUES(?,?,?,?,?,?,?,\'active\',?,1,?,?,?)')
-    .run(id, s.c.actor.id, input.assistantId, input.title, titleStatus, input.summary, JSON.stringify(input.body), origin, at, at, at)
+  s.db.prepare('INSERT INTO assistant_topics(id,owner_id,assistant_id,title,title_status,summary,body_json,context,state,origin,version,created_at,updated_at,last_active_at) VALUES(?,?,?,?,?,?,?,?,\'active\',?,1,?,?,?)')
+    .run(id, s.c.actor.id, input.assistantId, input.title, titleStatus, input.summary, JSON.stringify({ notes: body.notes }), body.context, origin, at, at, at)
+  saveTopicEntries(s.db, id, entries, 1, at)
   const created = row(s, id)
-  revision(s, view(created))
+  revision(s, snapshot(s, created))
   return created
 }
 
@@ -230,12 +200,62 @@ export function applyTopicPatch(s: ChatService, patch: AssistantTopicPatch, subj
   const current = row(s, patch.topicId)
   if (current.state === 'closed') fail('INVALID_STATE')
   if (patch.baseVersion !== undefined && current.version !== patch.baseVersion) fail('VERSION_CONFLICT')
-  const before = bodyOf(current), body = curatorBody(before, patch.body ?? {})
-  // Any substantive body change may retitle or resummarize: convergence is the
-  // model's judgment, while the server only drops a title that did not change.
-  const accept = changedSections(before, body) >= 1
-  const title = patch.title && !sameTitle(patch.title, current.title) ? patch.title : undefined
-  return write(s, current, { title: accept ? title : undefined, summary: accept ? patch.summary : undefined, body, origin: 'curator' })
+  const parsed = TopicVerbPatch.safeParse(patch.body ?? {})
+  if (!parsed.success) fail('VALIDATION_ERROR')
+  return applyVerbTopicPatch(s, current, patch, parsed.data, 'curator')
+}
+
+/** Preserve the existing legacy update semantics for duplicate items. */
+function dedupe<T>(values: T[], text: (value: T) => string, merge: (first: T, last: T) => T = first => first) {
+  const unique = new Map<string, T>()
+  for (const value of values) {
+    const key = normalizeEntryText(text(value))
+    const previous = unique.get(key)
+    unique.set(key, previous === undefined ? value : merge(previous, value))
+  }
+  return [...unique.values()]
+}
+
+function applyLegacyTopicUpdate(s: ChatService, current: Row, input: AssistantTopicUpdate, body: AssistantTopicBody) {
+  const next = {
+    context: body.context,
+    decisions: dedupe(body.decisions, entry => entry.text, (first, last) => ({ ...first, status: last.status })),
+    openQuestions: dedupe(body.openQuestions, text => text),
+    next: dedupe(body.next, text => text),
+    constraints: dedupe(body.constraints, text => text),
+    notes: dedupe(body.notes, entry => entry.text, (first, last) => ({ ...last, text: first.text, sourceRefs: first.sourceRefs })),
+  }
+  assertBody(next)
+  const existing = legacyTopicProjection(current.context, topicEntries(s.db, current.id), legacyTopicNotes(current.body_json))
+  return writeContent(s, current, input, next, planLegacyTopicEntries(existing.entries, next), 'owner', JSON.stringify({ notes: next.notes }))
+}
+
+function applyVerbTopicPatch(s: ChatService, current: Row, patch: Pick<AssistantTopicPatch, 'title' | 'summary'>, verbs: TopicVerbPatch, origin: Row['origin']) {
+  const entries = topicEntries(s.db, current.id)
+  const notes = legacyTopicNotes(current.body_json)
+  const planned = planTopicPatch(entries, verbs, origin === 'owner' ? 'stored' : 'display')
+  const body = activeTopicBody(planned.context ?? current.context, planned.entries, notes)
+  assertBody(body)
+  const accept = origin === 'owner' || changedSections(activeTopicBody(current.context, entries, notes), body) >= 1
+  const title = origin === 'curator' && patch.title && sameTitle(patch.title, current.title) ? undefined : patch.title
+  return writeContent(s, current, accept ? { title, summary: patch.summary } : {}, body, planned.entries, origin)
+}
+
+/** The caller's transaction covers entry changes, the version check and the revision. */
+function writeContent(s: ChatService, current: Row, patch: Pick<AssistantTopicPatch, 'title' | 'summary'>, body: AssistantTopicBody, entries: readonly StoredEntry[], origin: Row['origin'], notesJson: string | null = null) {
+  const at = now(), version = current.version + 1
+  saveTopicEntries(s.db, current.id, entries, version, at)
+  const changed = s.db.prepare('UPDATE assistant_topics SET title=?,title_status=?,summary=?,context=?,body_json=COALESCE(?,body_json),origin=?,version=?,updated_at=?,last_active_at=? WHERE id=? AND owner_id=? AND version=?')
+    .run(
+      patch.title ?? current.title,
+      nextTitleStatus(current, patch.title, body),
+      patch.summary ?? current.summary,
+      body.context, notesJson, origin, version, at, at, current.id, s.c.actor.id, current.version,
+    )
+  if (changed.changes !== 1) fail('VERSION_CONFLICT')
+  const updated = row(s, current.id)
+  revision(s, snapshot(s, updated))
+  return updated
 }
 
 /** Curator switching topics pauses the old active one; closed topics are never injected. */
@@ -244,7 +264,7 @@ export function pauseActiveTopic(s: ChatService, assistantId: string, subject: A
   agentOwner(s, assistantId)
   const current = s.db.prepare("SELECT * FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state='active'").get(s.c.actor.id, assistantId) as Row | undefined
   if (!current) return undefined
-  return write(s, current, { state: 'paused', origin, active: false })
+  return writeState(s, current, { state: 'paused', origin, active: false })
 }
 
 export function ensureActiveTopic(s: ChatService, assistantId: string, title: string, summary: string, subject: ActorFacts) {
@@ -252,7 +272,7 @@ export function ensureActiveTopic(s: ChatService, assistantId: string, title: st
   agentOwner(s, assistantId)
   const existing = s.db.prepare("SELECT * FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state='active'").get(s.c.actor.id, assistantId) as Row | undefined
   if (existing) return existing
-  return createTopic(s, { assistantId, title, summary, body: AssistantTopicBody.parse({}) }, 'curator', subject)
+  return createTopic(s, { assistantId, title, summary }, 'curator', subject)
 }
 
 export function authorizeAssistantTopic(s: ChatService, name: string, req: ChatRequest) {
@@ -272,23 +292,26 @@ export function handleAssistantTopic(s: ChatService, name: string, req: ChatRequ
       .all(s.c.actor.id, query.assistantId, query.state ?? 'all', query.state ?? 'all').map(value => String(value.id))
     return s.page(name as keyof typeof assistantTopicRoutes, req.query, ids, id => indexView(row(s, id)))
   }
-  if (name === 'assistantTopic') return { data: view(row(s, req.params.id!)) }
+  const includeEntries = req.query.view === 'entries'
+  const receipt = (topic: Row) => ({ data: view(snapshot(s, topic), includeEntries) })
+  if (name === 'assistantTopic') return receipt(row(s, req.params.id!))
   if (name === 'createAssistantTopic') {
     const input = AssistantTopicInput.parse(req.body)
-    return { data: view(createTopic(s, input, 'owner', { owner: true })) }
+    return receipt(createTopic(s, input, 'owner', { owner: true }))
   }
   if (name === 'updateAssistantTopic') {
     const current = row(s, req.params.id!), input = AssistantTopicUpdate.parse(req.body)
     if (current.state === 'closed') fail('INVALID_STATE')
     s.c.checkVersion(current.version, input.expectedVersion)
-    const body = replaceBody(bodyOf(current), input.body ?? {})
-    return { data: view(write(s, current, { title: input.title, summary: input.summary, body, origin: 'owner' })) }
+    assertAllowed('personal', 'memory', { owner: true }, 'write')
+    if (input.body) return receipt(applyLegacyTopicUpdate(s, current, input, input.body))
+    return receipt(applyVerbTopicPatch(s, current, input, input, 'owner'))
   }
   if (name === 'closeAssistantTopic') {
     const current = row(s, req.params.id!), input = req.body as { expectedVersion: number }
     if (current.state === 'closed') fail('INVALID_STATE')
     s.c.checkVersion(current.version, input.expectedVersion)
-    return { data: view(write(s, current, { state: 'closed', origin: 'owner', active: false })) }
+    return receipt(writeState(s, current, { state: 'closed', origin: 'owner', active: false }))
   }
   if (name === 'resumeAssistantTopic') {
     const current = row(s, req.params.id!), input = req.body as { expectedVersion: number }
@@ -297,22 +320,21 @@ export function handleAssistantTopic(s: ChatService, name: string, req: ChatRequ
     if (current.state !== 'paused' && current.state !== 'closed') fail('INVALID_STATE')
     s.c.checkVersion(current.version, input.expectedVersion)
     pauseActiveTopic(s, current.assistant_id, { owner: true }, 'owner')
-    return { data: view(write(s, current, { state: 'active', origin: 'owner' })) }
+    return receipt(writeState(s, current, { state: 'active', origin: 'owner' }))
   }
   if (name === 'assistantTopicHistory') {
-    const topic = view(row(s, req.params.id!))
+    const { data: topic } = receipt(row(s, req.params.id!))
     const revisions = s.db.prepare('SELECT document FROM assistant_topic_revisions WHERE topic_id=? ORDER BY version DESC LIMIT 100').all(topic.id).reverse().flatMap(entry => {
-      const parsed = AssistantTopic.safeParse(JSON.parse(String(entry.document)))
-      return parsed.success ? [{ ...parsed.data, allowedActions: [] }] : []
+      const parsed = TopicRevision.safeParse(JSON.parse(String(entry.document)))
+      return parsed.success ? [view({ ...parsed.data, allowedActions: [] }, includeEntries)] : []
     })
-    return { data: AssistantTopicHistory.parse({ topic, revisions }) }
+    return { data: { topic, revisions } }
   }
   fail('NOT_IMPLEMENTED')
 }
 
-export function assistantTopicReplay(s: ChatService, name: string, previous: unknown): unknown {
+export function assistantTopicReplay(s: ChatService, previous: unknown, req: ChatRequest): unknown {
   const value = previous as { data?: { id?: string } }
   if (!value.data?.id) return previous
-  if (name === 'assistantTopicHistory') return handleAssistantTopic(s, name, { params: { id: value.data.id } } as ChatRequest)
-  return { data: view(row(s, value.data.id)) }
+  return { data: view(snapshot(s, row(s, value.data.id)), req.query.view === 'entries') }
 }

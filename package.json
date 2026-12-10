@@ -44,7 +44,7 @@
     "pilot:web": "node scripts/serve-pilot.mjs",
     "check:b5a": "vitest run apps/api/tests integrations/deepseek-harness/runtime/tests",
     "check:b5a-production": "node scripts/check-b5a-production.mjs",
-    "check:operations": "node --check scripts/serve-pilot.mjs && node --check scripts/check-b5a-production.mjs && node --check deploy/openim/run-production.mjs && node --check deploy/openim/prepare-production.mjs && node --check deploy/openim/bootstrap-lab.mjs && node --check deploy/openim/check-production.mjs",
+    "check:operations": "node --check scripts/serve-pilot.mjs && node --check scripts/check-b5a-production.mjs && node --check scripts/check-topic-entries.mjs && node --check deploy/openim/run-production.mjs && node --check deploy/openim/prepare-production.mjs && node --check deploy/openim/bootstrap-lab.mjs && node --check deploy/openim/check-production.mjs",
     "check:openim-production": "node --test deploy/openim/tests/production.test.mjs"
   },
   "devDependencies": {

@@ -3780,7 +3780,7 @@ HTTP 回归通过真实上传接口和正常附件回复，使用截图原话创
 
 ## 2026-12-07 · 目标框架与未决问题文档
 
-在 `docs/memory-framework` 分支新增[框架总纲](development/framework-charter.md)和[未决问题](development/open-questions.md)。保留同事提出的协作、记忆与治理方向，按主线 `82495a8d` 的实现核对现有能力与待定设计。
+在 `docs/memory-framework` 分支新增[框架总纲](framework.md)和[未决问题](open-questions.md)。保留同事提出的协作、记忆与治理方向，按主线 `82495a8d` 的实现核对现有能力与待定设计。
 
 - 对齐分域记忆账本、当前视图与已有来源的关系，记忆整理确认、存储迁移、索引及永久删除仍待决策。
 - 区分本人明确委托和助理从讨论中提议任务，说明任务、交付与私聊回执的职责。群助理提炼与跨会话续做列出待验证的权限和交接问题。
@@ -3897,10 +3897,18 @@ HTTP 回归通过真实上传接口和正常附件回复，使用截图原话创
 
 ## 2026-12-09 · GitHub 首页四模块展示
 
-- 基于主线 `6740b4b9`（包含 PR #352）。以合并提交保留 FANLI-w 的 [PR #343](https://github.com/luoyan96/personal-agent/pull/343) 原提交和演示，保留已发布的 Windows 1.0.26、Android 0.4.0 ARM64 预览及实际任务审阅截图入口。按 [12 月 7 日框架总纲](development/framework-charter.md) 区分已具备的群内助理和拟议的跨助理交接，个人文件委托入口按公开发布说明更新；许可和署名以 [NOTICE](../NOTICE.md) 与[素材说明](assets/README.md)为准。
+- 基于主线 `6740b4b9`（包含 PR #352）。以合并提交保留 FANLI-w 的 [PR #343](https://github.com/luoyan96/personal-agent/pull/343) 原提交和演示，保留已发布的 Windows 1.0.26、Android 0.4.0 ARM64 预览及实际任务审阅截图入口。按 [12 月 7 日框架总纲](framework.md) 区分已具备的群内助理和拟议的跨助理交接，个人文件委托入口按公开发布说明更新；许可和署名以 [NOTICE](../NOTICE.md) 与[素材说明](assets/README.md)为准。
 - 原素材 4 段 WebP、2 段 MP4 和 1 张 PNG 均完整解码；抽看浏览帧后未见明显凭证、可识别账号或学生材料。两段 MP4 的音轨全程静音。为记忆、个人助理补两张静态预览，四个模块均采用浏览器的减少动态效果设置。GitHub Markdown 渲染保留四组静态回退、动图与视频入口。抽帧及渲染文件存于 Git 外 `%TEMP%/deepchat-readme-showcase-dec9/`。
 - 官网、Windows 1.0.26 安装包和 Android 预览包响应 HTTP 200；Windows 官网安装包的 Content-Length 为 425,302,573，与 GitHub Release 附件大小一致。`pnpm run check:content` 核对 456 份 Markdown 与 19 个 Skill，`git diff --check` 通过。本批只涉及首页文档和素材，沿用 API 与 worker `d12ae647`、契约 0.65.0、迁移 053，无客户端构建、线上部署或真实模型验收。
 
 ## 2026-12-09 · Windows 1.0.27 发布准备
 
 在已合入 [PR #352](https://github.com/luoyan96/personal-agent/pull/352) 和 [PR #353](https://github.com/luoyan96/personal-agent/pull/353) 的主线 `f95f5563` 上准备客户端和官网版本。README 的四模块、演示和署名保留，只更新 Windows 下载及发布说明。Word 修复已通过隔离私聊委托至 DOCX 下载的链路验证，实际标题命名和标题、正文两段见上文候选记录。正式安装包及更新清单待核对。线上沿用 `d12ae647`、契约 0.65.0、迁移 053。
+
+## 2026-12-10 · 个人助理话题条目审查修复
+
+基于主线 `6561b7a4` 和 [PR #356](https://github.com/luoyan96/personal-agent/pull/356) 的 `4ff103f9`，审查修复提交为 `90060f22`。整理器用同一套短 ID 映射构造模型输入并应用修改。模型可从当轮主人消息提取新的事实、待办、未决问题与约束，并可针对已有条目替换或退役。已替代的决定退出活动条数和字节预算。
+
+契约 0.66.0 默认保留原六段正文、笔记和修订回执。迁移 054 将四段回填为条目并保留原笔记。调用方可显式请求 `?view=entries`，并用返回的活动条目 ID 作版本化编辑。旧正文编辑保留其视图之外的退役历史。[接口协议](../packages/contracts/protocol.md#个人助理话题条目)
+
+本地冻结安装、根构建、契约快照、迁移对照合成示例及 Markdown 检查通过。定向验证覆盖四个话题测试文件的 17 项和整理器的 20 项，包含实际 HTTP 请求与 SQLite、旧正文回执、稳定 ID 往返、满额后替换和源消息撤回。整理器测试使用合成模型。线上 API 与 worker 沿用 `d12ae647`、契约 0.65.0、迁移 053。本批尚未部署，真实模型体验待验收。

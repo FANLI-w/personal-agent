@@ -448,7 +448,7 @@ export class ChatWorker {
       // in place, and never include it in group, remote, tool or scheduled work.
       if(!external && topicMemoryTurn(input)) {
         const indexWanted=topicIndexWanted(this.db,group.id)
-        const reference=topicReference(s,turn.agentContactId,group.kind,{now:this.clock(),includeIndex:indexWanted})
+        const reference=topicReference(s,turn.agentContactId,group.kind,{now:this.clock(),includeIndex:indexWanted,conversationId:group.id,sequence:input.inputSequence,query:currentTurnText(s,turn.id)})
         if(reference?.topic){
           const withTopic=JSON.stringify({...JSON.parse(prompt),currentTopic:reference.topic})
           const topicInstructions=system+'\n'+topicSystem

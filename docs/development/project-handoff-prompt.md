@@ -1,6 +1,6 @@
 # AcceptCat 新 AI 接手 prompt（简版）
 
-更新：2026-10-29。复制以下内容，再补充本轮具体任务。路径替换为自己的独立工作副本；版本快照必须重新核验。完整背景见[项目总览](../project-overview.md)，旧批次交接见[历史记录](collaboration-handoff.md)。
+复制以下内容，再补充本轮具体任务。路径替换为自己的独立工作副本；版本与部署状态必须重新核验，不从本 prompt 抄。完整背景见[项目总览](../project-overview.md)与[框架总纲](../framework.md)，旧批次交接见[历史记录](collaboration-handoff.md)。
 
 ```text
 请接手 AcceptCat，并按我随后给出的具体任务继续工作。
@@ -11,8 +11,10 @@
 不要覆盖共享目录，也不要根据目录名称判断分支归属；先核对 Git 状态和工作树。
 
 先读根 AGENTS.md，再读 CONTRIBUTING.md、docs/project-overview.md、
-docs/current-state.md、docs/project-log.md 最新记录、README.md、docs/roadmap.md。
+docs/framework.md、docs/open-questions.md、docs/current-state.md、
+docs/project-log.md 最新记录、README.md、docs/roadmap.md。
 相关细节再按总览链接阅读，不把旧报告中的版本号或“未合并”当成当前事实。
+改记忆、话题或助理行为前，先读框架与未决问题，再改代码。
 
 产品先服务中国教师和课题组，Windows 优先，手机暂缓。
 消息负责沟通，任务负责分工和验收，工作台是本机 DSH，资料做轻量共享。
@@ -29,11 +31,8 @@ docs/current-state.md、docs/project-log.md 最新记录、README.md、docs/road
 私人记忆不能因加入群或共享任务而泄露；文件、索引、记忆、交接分别处理。
 agents/skills、agents/roles 和 packages/contracts 沿各自唯一来源维护。
 
-2026-10-30 核对快照：PR147 已整合143/144/145/146，main 为 bb40f76；
-Windows0.10.75 已于 2026-10-30 公开为 Latest；
-后台已部署contract0.39/schema031，部署记录随 PR143 合并。
-本地聊天历史WIP5536ffc未纳入该主线和包；手机PR90暂缓。
-这些只是起点：先fetch核对实际main/PR/Release，并分别核对生产回执与安装版本。
+版本、分支与部署状态不要从本 prompt 抄；先 `git fetch` 核对实际 main、PR 与 Release，再读 [当前状态](../current-state.md)。
+本地聊天历史、手机端等历史分支只作背景，不代表已并入当前主线。
 
 保留已有修改，从主仓库最新main建立本轮独立分支，使用PR交付。
 若有关工作仍在其他分支，先说明依赖并保留双方改动，不整文件覆盖。

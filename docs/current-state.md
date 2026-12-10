@@ -1,5 +1,11 @@
 # 新 AI 接手：当前项目状态
 
+## 2026-12-10 · 候选版个人助理话题条目
+
+[PR #356](https://github.com/luoyan96/personal-agent/pull/356) 中，整理器读取当前背景和带短 ID 的活动条目。普通的新研究信息可以新增，重复内容或缺少有效增量时跳过。活动决定达到 20 条后仍可在同一次更新中退役旧决定并补上新决定。旧客户端沿用六段正文与修订记录；条目客户端可用 `?view=entries` 取回可写入的稳定 ID。
+
+候选契约为 0.66.0，配套迁移 054。线上 API 与 worker 对应 `d12ae647`，契约 0.65.0、迁移 053。候选的本地检查与验证边界见[项目日志](project-log.md#2026-12-10--个人助理话题条目审查修复)。
+
 ## 2026-12-09 · Windows 1.0.27 发布准备
 
 个人助理交回 Word 文件时优先采用指定文件名，默认按文档标题命名。只提供标题和正文的委托保留两项，明确要求的章节照常生成。[Word 修复 #352](https://github.com/luoyan96/personal-agent/pull/352) 和 [GitHub 首页整合 #353](https://github.com/luoyan96/personal-agent/pull/353) 已合入主线 `f95f5563`。本版为桌面更新，线上 API 与 worker 对应 `d12ae647`、契约 0.65.0、迁移 053。公开安装包以 GitHub Releases 为准。
@@ -88,7 +94,7 @@ Windows 1.0.23 有些个人助理网页委托会显示修订稿，却缺少对�
 
 ## 2026-12-07 · 目标框架与未决问题文档
 
-新增[框架总纲](development/framework-charter.md)与[未决问题](development/open-questions.md)。总纲区分明确委托与任务提议、已授权的记忆读取与拟议的群助理提炼。未决清单列出需要决定和验证的事项，包括跨会话续做、记忆整理与存储取舍、权限撤回和缓存兼容条件。
+新增[框架总纲](framework.md)与[未决问题](open-questions.md)。总纲区分明确委托与任务提议、已授权的记忆读取与拟议的群助理提炼。未决清单列出需要决定和验证的事项，包括跨会话续做、记忆整理与存储取舍、权限撤回和缓存兼容条件。
 
 本批修改范围为框架总纲、未决问题和两份项目交接文档。当前公开版是 [Windows 1.0.19](https://github.com/luoyan96/personal-agent/releases/tag/v1.0.19)，发布与实机记录见 [PR #325](https://github.com/luoyan96/personal-agent/pull/325)。
 
@@ -406,7 +412,9 @@ Windows 候选为 `DeepChat_0.10.117-preview.1.exe`，桌面副本已校验 SHA-
 
 已知问题：`dailyChat` 实际表示「非群发消息」，协调模式因此不注入也不入队；active 缺 24 小时新鲜度与 7 天关闭；没有历史话题目录；`closed` 不能 `resume`；lab-only 用户 curator 强制个人模型而失败；`notes` 未开放；工具检索未做。
 
-拟调整：24 小时新鲜度；无新鲜 active 时注入目录（标题 + 40 字摘要，≤20 条，含 paused/closed）；`body` 上限维持 4 KB，写不下时由 curator 分拆成新话题；分散小话题由压缩入口合并；curator 先按格式整形再校验；`closed` 允许 `resume`；`notes` 收窄后重新开放；标签拆 `entry`/`intent`/`modality`。细节见根目录 `个人助理记忆框架.md` §2.4.1。
+拟调整：24 小时新鲜度；无新鲜 active 时注入目录（标题 + 40 字摘要，≤20 条，含 paused/closed）；`body` 上限维持 4 KB，写不下时由 curator 分拆成新话题；分散小话题由压缩入口合并；curator 先按格式整形再校验；`closed` 允许 `resume`；`notes` 收窄后重新开放；标签拆 `entry`/`intent`/`modality`。细节见当时的本地设计记录；目标口径见 [框架总纲](framework.md#记忆)。
+
+> 2026-12 的条目化方案已取代本节「拟调整」。结论、未决、下一步和约束由 `assistant_topic_entries` 保存。既有笔记与正文请求沿用旧 API。参见[框架总纲](framework.md#记忆)。本节保留为 0.10.118 的历史记录。
 
 本地分支 `feat/topic-memory-fixes` 已实现其中一批（仅在本地分支，未发布、未部署，契约仍 0.51、迁移仍 041）：24 小时新鲜度；上一轮 curator 判 `no_change` 时追加索引（标题 + 40 字摘要，≤20 条，含 paused/closed，1200 token 预算）；curator 写路径改为 `decisions` 合并、另三段替换；`title`/`summary` 门槛降到一段并按归一化去同名；整理器先整形再校验，`body` 超 4 KB 记 `PAYLOAD_TOO_LARGE` 并回传 `previousFailure`。`closed` 的 `resume`、`notes`、lab-only、标签重构仍在后续批次。
 
