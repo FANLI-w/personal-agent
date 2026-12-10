@@ -9,8 +9,8 @@ import { ApiError } from './errors.js'
 import { applyTopicPatch, createTopic, pauseActiveTopic } from './assistant-topics.js'
 import { personalModelKey, personalModelRuntime } from './personal-models.js'
 import { curatorSystem } from './topic-curator-prompt.js'
-import { renderTopicBody, topicEntries } from './topic-store.js'
-import { TopicVerbPatch } from './topic-patch.js'
+import { topicEntries } from './topic-store.js'
+import { displayIds, TopicVerbPatch } from './topic-patch.js'
 import { applyRelationshipCuration, expireRelationshipMemories, privateRelationshipMessage, relationshipCuratorInput, relationshipCuratorSystem, topicRelationshipSourcesCurrent, trackTopicRelationshipSources } from './assistant-relationship-memory.js'
 import { applyOutreachCuration, expireOutreachDrafts, outreachCuratorInput, outreachCuratorSystem } from './assistant-outreach.js'
 import { waitForWorkerDatabase } from './worker-database.js'
@@ -158,7 +158,10 @@ export class TopicCuratorWorker {
     const topic = service.db.prepare("SELECT id,version,title,summary,context FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state='active'").get(job.owner_id, job.assistant_id) as
       { id: string; version: number; title: string; summary: string; context: string } | undefined
     const currentTopic = topic && topicRelationshipSourcesCurrent(service, topic.id)
-      ? { id: topic.id, version: topic.version, title: topic.title, summary: topic.summary, body: renderTopicBody(String(topic.context), topicEntries(service.db, topic.id)) as unknown }
+      ? {
+          ...topic,
+          entries: Array.from(displayIds(topicEntries(service.db, topic.id)), ([id, { section, text }]) => ({ id, section, text })),
+        }
       : null
     const currentIds = (request.continuous?.messageIds ?? [input.id]).slice(-9)
     const ids = service.db.prepare('SELECT id FROM chat_messages WHERE conversation_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?')
@@ -189,7 +192,8 @@ export class TopicCuratorWorker {
         AND job.status IN ('succeeded','failed') AND json_type(turn.request_json,'$.pageContext') IS NULL
       ORDER BY job.created_at DESC,job.rowid DESC LIMIT 1`)
       .get(job.owner_id, job.assistant_id, job.conversation_id, job.turn_id) as { failure: string | null } | undefined
-    return { currentTopic, messages, ...(relationship ? { relationship } : {}), ...(outreach ? { outreach } : {}), ...(previous?.failure === 'PAYLOAD_TOO_LARGE' ? { previousFailure: 'over_limit' as const } : {}) }
+    return { currentTopic, messages, currentUserMessageIds: evidence.map(message => message.id),
+      ...(relationship ? { relationship } : {}), ...(outreach ? { outreach } : {}), ...(previous?.failure === 'PAYLOAD_TOO_LARGE' ? { previousFailure: 'over_limit' as const } : {}) }
   }
 
   private async complete(prepared: { prompt: string; system: string; runtime: ReturnType<typeof personalModelRuntime>; apiKey: string | undefined }, signal: AbortSignal) {
@@ -295,16 +299,14 @@ export class TopicCuratorWorker {
       const raw = parseJson(text)
       // The optional relationship and outreach results are validated independently of the topic patch.
       const { relationship, outreach, ...topicOutput } = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
-      // Only an update counts new entries against the three-item patch cap; a new
-      // topic carries its own first body.
-const shaped = shapeTopic(topicOutput)
+      const shaped = shapeTopic(topicOutput)
       const parsed = CuratorOutput.safeParse(shaped.value)
       if (!parsed.success) throw new Error('INVALID_MODEL_OUTPUT')
       const output = parsed.data
-      // A source that is not among the supplied messages is a fabricated id, not a citation.
-      if (output.body && 'add' in output.body && Array.isArray(output.body.add)) {
-        const known = new Set((prepared.input?.messages ?? []).map(message => message.id))
-        if (output.body.add.some(item => item.sourceMessageId && !known.has(item.sourceMessageId))) throw new Error('INVALID_MODEL_OUTPUT')
+      // Topic entries can cite only this turn's eligible user messages.
+      if (!prepared.input.relationshipOnly && output.action !== 'no_change' && output.body?.add) {
+        const sources = new Set(prepared.input.currentUserMessageIds)
+        if (output.body.add.some(item => item.sourceMessageId && !sources.has(item.sourceMessageId))) throw new Error('INVALID_MODEL_OUTPUT')
       }
       phase = 'apply'
       await waitForWorkerDatabase(() => transaction(this.db, () => {

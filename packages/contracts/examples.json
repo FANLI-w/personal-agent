@@ -3964,8 +3964,14 @@
           "title": "synthetic",
           "titleStatus": "provisional",
           "summary": "synthetic",
-          "context": "",
-          "entries": [],
+          "body": {
+            "context": "",
+            "decisions": [],
+            "openQuestions": [],
+            "next": [],
+            "constraints": [],
+            "notes": []
+          },
           "state": "active",
           "origin": "curator",
           "version": 1,
@@ -3992,7 +3998,15 @@
         "body": {
           "assistantId": "synthetic",
           "title": "synthetic",
-          "summary": "synthetic"
+          "summary": "synthetic",
+          "body": {
+            "context": "",
+            "decisions": [],
+            "openQuestions": [],
+            "next": [],
+            "constraints": [],
+            "notes": []
+          }
         }
       },
       "response": {
@@ -4002,8 +4016,14 @@
           "title": "synthetic",
           "titleStatus": "provisional",
           "summary": "synthetic",
-          "context": "",
-          "entries": [],
+          "body": {
+            "context": "",
+            "decisions": [],
+            "openQuestions": [],
+            "next": [],
+            "constraints": [],
+            "notes": []
+          },
           "state": "active",
           "origin": "curator",
           "version": 1,
@@ -4040,8 +4060,14 @@
           "title": "synthetic",
           "titleStatus": "provisional",
           "summary": "synthetic",
-          "context": "",
-          "entries": [],
+          "body": {
+            "context": "",
+            "decisions": [],
+            "openQuestions": [],
+            "next": [],
+            "constraints": [],
+            "notes": []
+          },
           "state": "active",
           "origin": "curator",
           "version": 1,
@@ -4078,8 +4104,14 @@
           "title": "synthetic",
           "titleStatus": "provisional",
           "summary": "synthetic",
-          "context": "",
-          "entries": [],
+          "body": {
+            "context": "",
+            "decisions": [],
+            "openQuestions": [],
+            "next": [],
+            "constraints": [],
+            "notes": []
+          },
           "state": "active",
           "origin": "curator",
           "version": 1,
@@ -4116,8 +4148,14 @@
           "title": "synthetic",
           "titleStatus": "provisional",
           "summary": "synthetic",
-          "context": "",
-          "entries": [],
+          "body": {
+            "context": "",
+            "decisions": [],
+            "openQuestions": [],
+            "next": [],
+            "constraints": [],
+            "notes": []
+          },
           "state": "active",
           "origin": "curator",
           "version": 1,
@@ -4151,8 +4189,14 @@
             "title": "synthetic",
             "titleStatus": "provisional",
             "summary": "synthetic",
-            "context": "",
-            "entries": [],
+            "body": {
+              "context": "",
+              "decisions": [],
+              "openQuestions": [],
+              "next": [],
+              "constraints": [],
+              "notes": []
+            },
             "state": "active",
             "origin": "curator",
             "version": 1,

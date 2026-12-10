@@ -2,8 +2,8 @@
 /**
  * 话题正文与条目的一次性核对：只读，不写库。
  *
- * 迁移 054 之后，正文同时存在于 body_json 与 assistant_topic_entries。
- * 这个脚本按注入时的切片规则各算一遍，逐话题比较，差异为零才说明切换读源安全。
+ * 在迁移 054 后、API 与整理器开始写入条目之前运行。
+ * 脚本比较旧正文和回填条目的注入切片；后续正常的条目更新会使两者不同。
  *
  * 用法：
  *   node scripts/check-topic-entries.mjs                 # 默认读 .runtime/platform.sqlite

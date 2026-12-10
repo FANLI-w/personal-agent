@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { AssistantTopicBody } from '@research-agent-platform/contracts'
+import { AssistantTopicBody, AssistantTopicNote } from '@research-agent-platform/contracts'
 
 type Section = 'decision' | 'open_question' | 'next' | 'constraint'
 type EntryStatus = 'active' | 'resolved' | 'revoked'
@@ -37,10 +37,18 @@ export type StoredEntry = {
 const normalize = (text: string) => text.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
 export { normalize as normalizeEntryText }
 
+export const topicBodyLimit = 4_000
+export const topicBodyBytes = (body: AssistantTopicBody) => Buffer.byteLength(JSON.stringify(body), 'utf8')
+
+/** Notes remain in the legacy column; the other sections are authoritative in entries. */
+export function legacyTopicNotes(bodyJson: string): AssistantTopicBody['notes'] {
+  const { notes } = JSON.parse(bodyJson) as { notes?: unknown }
+  return AssistantTopicNote.array().max(10).parse(notes ?? [])
+}
+
 /**
  * Ordering and caps live here so injection has one implementation: decisions and
- * constraints take the newest three, next the first five and open questions the
- * first three. Changing a cap is a prompt change, not a storage change.
+ * constraints take the newest three, next and open questions the first three.
  */
 export function topicSlices(entries: readonly TopicEntryRow[]): TopicSlices {
   const active = (section: Section) => entries
@@ -84,25 +92,63 @@ export function saveTopicEntries(db: DatabaseSync, topicId: string, entries: rea
   }
 }
 
-/**
- * Rebuild the legacy body shape from entries. It is used to compare sections
- * before deciding title/summary changes and to render revisions written before
- * the entry cutover.
- */
-export function renderTopicBody(context: string, entries: readonly StoredEntry[]): AssistantTopicBody {
+/** The active body is the byte budget for entry operations. */
+export function activeTopicBody(context: string, entries: readonly StoredEntry[], notes: AssistantTopicBody['notes']): AssistantTopicBody {
   const ordered = (section: Section) => entries
-    .filter(entry => entry.section === section)
+    .filter(entry => entry.section === section && entry.status === 'active')
     .sort((left, right) => Number(left.position) - Number(right.position))
-  const decisions: { text: string; status: 'confirmed' | 'superseded' }[] = []
-  for (const entry of ordered('decision')) {
-    if (entry.status === 'active') decisions.push({ text: entry.text, status: 'confirmed' })
-    else if (entry.status === 'resolved' && entry.resolution === 'superseded') decisions.push({ text: entry.text, status: 'superseded' })
-  }
   return AssistantTopicBody.parse({
     context,
-    decisions,
-    openQuestions: ordered('open_question').filter(entry => entry.status === 'active').map(entry => entry.text),
-    next: ordered('next').filter(entry => entry.status === 'active').map(entry => entry.text),
-    constraints: ordered('constraint').filter(entry => entry.status === 'active').map(entry => entry.text),
+    decisions: ordered('decision').map(entry => ({ text: entry.text, status: 'confirmed' })),
+    openQuestions: ordered('open_question').map(entry => entry.text),
+    next: ordered('next').map(entry => entry.text),
+    constraints: ordered('constraint').map(entry => entry.text),
+    notes,
   })
+}
+
+/** The legacy view contains all active items and the superseded decisions that fit. */
+export function legacyTopicProjection(context: string, entries: readonly StoredEntry[], notes: AssistantTopicBody['notes']) {
+  const body = activeTopicBody(context, entries, notes)
+  const decisions = entries
+    .filter(entry => entry.section === 'decision' && (entry.status === 'active' || (entry.status === 'resolved' && entry.resolution === 'superseded')))
+    .sort((left, right) => left.position - right.position)
+  const included = new Set(decisions.filter(entry => entry.status === 'active'))
+  let bytes = topicBodyBytes(body)
+  for (let index = decisions.length - 1; index >= 0 && included.size < 20; index -= 1) {
+    const entry = decisions[index]!
+    if (entry.status === 'active') continue
+    const extra = Buffer.byteLength(JSON.stringify({ text: entry.text, status: 'superseded' }), 'utf8') + Number(included.size > 0)
+    if (bytes + extra > topicBodyLimit) continue
+    included.add(entry)
+    bytes += extra
+  }
+  body.decisions = decisions.filter(entry => included.has(entry)).map(entry => ({
+    text: entry.text,
+    status: entry.status === 'active' ? 'confirmed' : 'superseded',
+  }))
+  return { body, entries: entries.filter(entry => entry.status === 'active' || included.has(entry)) }
+}
+
+/** Translate a full legacy document into proposed rows, retaining ids for kept items. */
+export function planLegacyTopicEntries(entries: readonly StoredEntry[], body: AssistantTopicBody): StoredEntry[] {
+  const unused = new Set(entries.filter(entry => entry.status !== 'revoked'))
+  const plan = (section: Section, text: string, position: number, superseded = false): StoredEntry => {
+    const status = superseded ? 'resolved' : 'active'
+    const sameText = [...unused].filter(entry => entry.section === section && normalize(entry.text) === normalize(text))
+    const prior = sameText.find(entry => entry.status === status) ?? sameText[0]
+    if (prior) unused.delete(prior)
+    return {
+      id: prior?.id ?? '', section, text, position, status,
+      resolution: superseded ? 'superseded' : null,
+      source_kind: prior?.source_kind ?? null, source_id: prior?.source_id ?? null,
+    }
+  }
+  return [
+    ...body.decisions.map((entry, index) => plan('decision', entry.text, index, entry.status === 'superseded')),
+    ...body.openQuestions.map((text, index) => plan('open_question', text, index)),
+    ...body.next.map((text, index) => plan('next', text, index)),
+    ...body.constraints.map((text, index) => plan('constraint', text, index)),
+    ...[...unused].map(entry => ({ ...entry, status: 'revoked' as const, resolution: null })),
+  ]
 }

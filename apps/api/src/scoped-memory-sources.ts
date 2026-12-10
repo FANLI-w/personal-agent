@@ -7,7 +7,7 @@ import { ApiError } from './errors.js'
 import { isResearchDecision, relationshipSourcesCurrent, topicRelationshipSourcesCurrent } from './assistant-relationship-memory.js'
 import { readPersonalPreferences } from './personal-preferences.js'
 import { appendMemoryEvents, readMemoryVersions, type MemoryEvent, type MemoryScope } from './scoped-memory-store.js'
-import { renderTopicBody, topicEntries } from './topic-store.js'
+import { activeTopicBody, topicEntries } from './topic-store.js'
 
 type LegacyKind = 'preference' | 'assistant_preference' | 'relationship' | 'topic' | 'note' | 'project'
 const kinds = ['preference', 'assistant_preference', 'relationship', 'topic', 'note', 'project'] as const
@@ -58,8 +58,8 @@ function personalEvents(db: DatabaseSync, owner: string): MemoryEvent[] {
     .map(row => {
       // Private topics can be reopened. Retain their lifecycle without treating
       // closure as either deletion or permission to use their old body again.
-      const body = renderTopicBody(String(row.context ?? ''), topicEntries(db, String(row.id)))
-      const detail = [String(row.summary), body.context, ...body.decisions.filter(decision => decision.status === 'confirmed').map(decision => decision.text), ...body.next].filter(Boolean)
+      const body = activeTopicBody(String(row.context ?? ''), topicEntries(db, String(row.id)), [])
+      const detail = [String(row.summary), body.context, ...body.decisions.map(decision => decision.text), ...body.next].filter(Boolean)
       return legacy('topic', String(row.id), {
         version: Number(row.version), kind: 'thread', status: row.state === 'active' ? 'active' : 'resolved',
         title: String(row.title), text: detail.join('\n'), at: String(row.updated_at),

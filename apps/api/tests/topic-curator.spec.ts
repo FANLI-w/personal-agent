@@ -34,9 +34,9 @@ async function fixture(enabled = true) {
   const message = (text: string, origin: 'human' | 'model', turnId: string | null = null) => service.message(conversation.id, {
     senderContactId: origin === 'human' ? service.human().id : agent.id, origin, text, mentions: [], resources: [], actionIds: [], turnId,
   })
-  const queue = () => {
+  const queue = (text = '上一轮合成问题') => {
     const turnId = `turn_${randomUUID()}`
-    const input = message('上一轮合成问题', 'human', turnId)
+    const input = message(text, 'human', turnId)
     const output = message('上一轮合成回复', 'model')
     const document = JSON.stringify({ agentContactId: agent.id, inputMessageId: input.id, outputMessageId: output.id })
     db.prepare("INSERT INTO chat_turns(id,conversation_id,owner_id,root_id,status,fence,request_json,document) VALUES(?,?,?,?,'succeeded',0,'{}',?)").run(turnId, conversation.id, 'member_A', turnId, document)
@@ -45,7 +45,8 @@ async function fixture(enabled = true) {
   }
   const job = (turnId: string) => db.prepare('SELECT status,result_json,failure FROM assistant_topic_curator_jobs WHERE turn_id=?').get(turnId) as { status: string; result_json: string | null; failure: string | null }
   const current = () => db.prepare('SELECT version,title,summary,title_status,state FROM assistant_topics WHERE id=?').get(topic.id) as { version: number; title: string; summary: string; title_status: string; state: string }
-  return { db, config, service, agent, conversation, topic, queue, job, current, call, message }
+  const readTopic = () => call('assistantTopic', null, topic.id, undefined, { view: 'entries' }).data
+  return { db, config, service, agent, conversation, topic, queue, job, current, readTopic, call, message }
 }
 
 const threadSubject = '离子凝胶的对照实验'
@@ -89,7 +90,8 @@ it('learns only the owner’s sourced statement from a page turn and honors the 
     expect(prompt.relationship.sourceMessageIds).toEqual([sent.message.id])
     expect(prompt).not.toHaveProperty('outreach')
     expect(input.prompt).not.toMatch(/PAGE_(EVIDENCE|REPLY)_CANARY/)
-    return result({ action: 'new_topic', title: '试图保存页面内容', summary: 'PAGE_EVIDENCE_CANARY', relationship: { remember: [
+    return result({ action: 'new_topic', title: '试图保存页面内容', summary: 'PAGE_EVIDENCE_CANARY',
+      body: { add: [{ section: 'decision', text: 'PAGE_EVIDENCE_CANARY', sourceMessageId: reply }] }, relationship: { remember: [
       { kind: 'experience', messageId: reply, subject: 'PAGE_REPLY', quote: pageReply },
       remember,
     ] } })
@@ -402,7 +404,7 @@ it('applies an update_topic patch and consumes one job', { timeout: 30000 }, asy
   expect(f.job(turnId)).toMatchObject({ status: 'succeeded' })
   expect(JSON.parse(f.job(turnId).result_json!)).toMatchObject({ action: 'update_topic', version: 2 })
   expect(f.current()).toMatchObject({ version: 2, title: '新标题', summary: '新摘要', title_status: 'provisional' })
-  expect(f.call('assistantTopic', null, f.topic.id).data.context).toBe('原来的背景')
+  expect(f.readTopic().context).toBe('原来的背景')
   expect(prompt).toContain('上一轮合成回复')
 })
 
@@ -427,6 +429,25 @@ it('drops a stale patch and keeps the newer topic', { timeout: 30000 }, async ()
   expect(f.current()).toMatchObject({ version: 1, summary: '初始摘要' })
 })
 
+it('drops a topic update when its source is withdrawn while the model is running', { timeout: 30000 }, async () => {
+  const f = await fixture()
+  const sent = await sendDaily(f, '接下来我会核对对照组汇总表。')
+  const worker = new TopicCuratorWorker(f.db, f.config, Date.now, async input => {
+    const { currentTopic, currentUserMessageIds } = JSON.parse(input.prompt)
+    expect(currentUserMessageIds).toEqual([sent.message.id])
+    transaction(f.db, () => f.service.run('withdrawChatMessage', {
+      params: { id: f.conversation.id, messageId: sent.message.id }, body: { expectedVersion: 1 },
+      query: {}, headers: { 'Idempotency-Key': randomUUID() },
+    }))
+    return result({ action: 'update_topic', topicId: currentTopic.id, baseVersion: currentTopic.version,
+      body: { add: [{ section: 'next', text: '核对对照组汇总表', sourceMessageId: sent.message.id }] } })
+  })
+  expect(await worker.tick()).toBe(true)
+  expect(JSON.parse(f.job(sent.turn.id).result_json!)).toMatchObject({ action: 'stale' })
+  expect(f.current().version).toBe(1)
+  expect(f.readTopic().entries).toEqual([])
+})
+
 it('fails invalid model output and unavailable models without touching the topic', { timeout: 30000 }, async () => {
   const f = await fixture(), turnId = f.queue()
   expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async () => ({ text: 'not json', failure: null, inputTokens: 1, outputTokens: 1, elapsedMs: 1 })).tick()).toBe(true)
@@ -446,7 +467,7 @@ it('shapes over-long output instead of rejecting the patch', { timeout: 30000 },
   }))
   expect(await worker.tick()).toBe(true)
   expect(f.job(turnId)).toMatchObject({ status: 'succeeded' })
-  const saved = f.call('assistantTopic', null, f.topic.id).data
+  const saved = f.readTopic()
   expect(saved.title.length).toBe(60)
   expect(saved.summary.length).toBe(300)
   expect(saved.context.length).toBe(400)
@@ -505,7 +526,7 @@ it('asks for the topic index only after a no-change curation', { timeout: 30000 
   expect(topicIndexWanted(f.db, f.conversation.id)).toBe(true)
 })
 
-it('applies verb patches and rejects a fabricated source id', { timeout: 30000 }, async () => {
+it('applies verb patches and rejects sources outside the current user messages', { timeout: 30000 }, async () => {
   const f = await fixture()
   const first = f.queue()
   expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async input => {
@@ -517,18 +538,80 @@ it('applies verb patches and rejects a fabricated source id', { timeout: 30000 }
     })
   }).tick()).toBe(true)
   expect(f.job(first).status).toBe('succeeded')
-  const saved = f.call('assistantTopic', null, f.topic.id).data
+  const saved = f.readTopic()
   expect(saved.context).toBe('新的背景')
   expect(saved.entries).toContainEqual(expect.objectContaining({ section: 'decision', text: '用多重插补', status: 'active' }))
 
-  const second = f.queue()
-  expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async input => {
-    const prompt = JSON.parse(input.prompt)
-    return result({
-      action: 'update_topic', topicId: prompt.currentTopic.id, baseVersion: prompt.currentTopic.version,
-      body: { add: [{ section: 'decision', text: '编造来源', sourceMessageId: 'msg_missing' }] },
-    })
-  }).tick()).toBe(true)
-  expect(f.job(second).status).toBe('failed')
-  expect(f.job(second).failure).toBe('INVALID_MODEL_OUTPUT')
+  for (const source of ['historical', 'assistant', 'fabricated'] as const) {
+    const turn = f.queue()
+    expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async input => {
+      const { currentTopic, currentUserMessageIds, messages } = JSON.parse(input.prompt)
+      const historical = messages.find((message: { id: string; role: string }) => message.role === 'user' && !currentUserMessageIds.includes(message.id))
+      const assistant = messages.at(-1)
+      expect(assistant.role).toBe('assistant')
+      const invalid = { historical: historical.id, assistant: assistant.id, fabricated: 'msg_missing' }
+      return result({
+        action: 'update_topic', topicId: currentTopic.id, baseVersion: currentTopic.version,
+        body: { add: [{ section: 'decision', text: '不合格的来源', sourceMessageId: invalid[source] }] },
+      })
+    }).tick()).toBe(true)
+    expect(f.job(turn)).toMatchObject({ status: 'failed', failure: 'INVALID_MODEL_OUTPUT' })
+  }
+  expect(f.current().version).toBe(2)
+})
+
+it('lets the model retire a previously added entry using its current section ordinal', { timeout: 30000 }, async () => {
+  const f = await fixture()
+  const doneText = '核对对照组汇总表', nextText = '复看缺失值说明', decision = '使用第二版汇总表'
+  const firstText = `决定${decision}，接下来我会${doneText}和${nextText}。`
+  const first = f.queue(firstText)
+  const add = new TopicCuratorWorker(f.db, f.config, Date.now, async input => {
+    const { currentTopic, currentUserMessageIds, messages } = JSON.parse(input.prompt)
+    expect(currentTopic).toEqual({ id: f.topic.id, version: 1, title: '初始话题', summary: '初始摘要', context: '原来的背景', entries: [] })
+    const [id] = currentUserMessageIds
+    expect(messages).toContainEqual({ id, role: 'user', text: firstText })
+    return result({ action: 'update_topic', topicId: currentTopic.id, baseVersion: currentTopic.version, body: { add: [
+      { section: 'next', text: doneText, sourceMessageId: id },
+      { section: 'next', text: nextText, sourceMessageId: id },
+      { section: 'decision', text: decision, sourceMessageId: id },
+    ] } })
+  })
+  expect(await add.tick()).toBe(true)
+  expect(JSON.parse(f.job(first).result_json!)).toMatchObject({ action: 'update_topic', version: 2 })
+  const added = f.readTopic().entries.find((entry: { text: string }) => entry.text === doneText)
+
+  const secondText = `我已经${doneText}了。`
+  const second = f.queue(secondText)
+  const retire = new TopicCuratorWorker(f.db, f.config, Date.now, async input => {
+    const { currentTopic, currentUserMessageIds, messages } = JSON.parse(input.prompt)
+    expect(currentTopic.entries).toEqual([
+      { id: 'd1', section: 'decision', text: decision },
+      { id: 'n1', section: 'next', text: doneText },
+      { id: 'n2', section: 'next', text: nextText },
+    ])
+    const sent = messages.find((message: { text: string }) => message.text === secondText)
+    expect(sent.role).toBe('user')
+    expect(currentUserMessageIds).toEqual([sent.id])
+    const target = currentTopic.entries.find((entry: { text: string }) => entry.text === doneText)
+    return result({ action: 'update_topic', topicId: currentTopic.id, baseVersion: currentTopic.version,
+      body: { retire: [{ id: target.id, resolution: 'done' }] } })
+  })
+  expect(await retire.tick()).toBe(true)
+  expect(JSON.parse(f.job(second).result_json!)).toMatchObject({ action: 'update_topic', version: 3 })
+  expect(f.readTopic().entries).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: added.id, text: doneText, status: 'resolved', resolution: 'done' }),
+    expect.objectContaining({ text: nextText, status: 'active' }),
+  ]))
+
+  const third = f.queue(`仍然决定${decision}。`)
+  const repeat = new TopicCuratorWorker(f.db, f.config, Date.now, async input => {
+    expect(JSON.parse(input.prompt).currentTopic).toMatchObject({ version: 3, entries: [
+      { id: 'd1', section: 'decision', text: decision },
+      { id: 'n1', section: 'next', text: nextText },
+    ] })
+    return result({ action: 'no_change', reason: 'duplicate' })
+  })
+  expect(await repeat.tick()).toBe(true)
+  expect(JSON.parse(f.job(third).result_json!)).toMatchObject({ action: 'no_change', reason: 'duplicate' })
+  expect(f.current().version).toBe(3)
 })

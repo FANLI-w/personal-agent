@@ -1,8 +1,5 @@
--- Topic entries: one row per assertion. body_json stays the write source during
--- the transition and is backfilled here; the notes section is dropped because it
--- has no writer and no reader. Injection switches to entries before body_json
--- stops being written, so this migration is additive and reversible by dropping
--- the table and the context column.
+-- Topic entries: one row per assertion. Backfill four sections and copy context
+-- from the old body. Keep body_json intact so legacy notes remain readable.
 ALTER TABLE assistant_topics ADD COLUMN context TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE assistant_topic_entries (

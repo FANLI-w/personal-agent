@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import { routes, type RouteName } from '@research-agent-platform/contracts'
+import { AssistantTopic, AssistantTopicBody, AssistantTopicHistory, routes, type RouteName } from '@research-agent-platform/contracts'
 import { readConfig } from '../src/config.js'
 import { migrate, openDatabase } from '../src/database.js'
 import { createServer } from '../src/server.js'
@@ -14,6 +14,7 @@ import { fitTopicIndex, topicReference } from '../src/topic-context.js'
 
 const cleanup: (() => unknown | Promise<unknown>)[] = []
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close() })
+const entryView = '?view=entries'
 
 async function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'assistant-topic-'))
@@ -28,9 +29,9 @@ async function fixture() {
   const app = createServer(config), url = await app.listen({ host: '127.0.0.1', port: 0 })
   cleanup.push(() => app.close())
   type Session = { cookie: string; csrf: string; id: string }
-  const call = async (name: RouteName, session: Session, body: unknown = null, params: Record<string, string> = {}, query = '') => {
+  const call = async (name: RouteName, session: Session, body: unknown = null, params: Record<string, string> = {}, query = '', key = randomUUID()) => {
     const route = routes[name]
-    const response = await fetch(url + route.path.replace(/\{(\w+)\}/g, (_, id: string) => params[id]!) + query, { method: route.method, headers: { origin: config.origin, 'content-type': 'application/json', 'idempotency-key': randomUUID(), cookie: session.cookie, 'x-csrf-token': session.csrf }, ...(route.method === 'GET' ? {} : { body: JSON.stringify(body) }) })
+    const response = await fetch(url + route.path.replace(/\{(\w+)\}/g, (_, id: string) => params[id]!) + query, { method: route.method, headers: { origin: config.origin, 'content-type': 'application/json', 'idempotency-key': key, cookie: session.cookie, 'x-csrf-token': session.csrf }, ...(route.method === 'GET' ? {} : { body: JSON.stringify(body) }) })
     const text = await response.text()
     return { status: response.status, value: JSON.parse(text), text, cookie: response.headers.get('set-cookie')?.split(';')[0] ?? '' }
   }
@@ -54,7 +55,7 @@ it('creates one active topic, versions edits and keeps closed topics readable', 
   expect(created.status, created.text).toBe(201)
   const topic = created.value.data
   expect(topic).toMatchObject({ state: 'active', titleStatus: 'final', origin: 'owner', version: 1, allowedActions: ['edit', 'close'] })
-  expect(topic).toMatchObject({ context: '', entries: [] })
+  expect(AssistantTopic.parse(topic).body).toEqual(AssistantTopicBody.parse({}))
 
   const duplicate = await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '第二个话题', summary: '不应创建' })
   expect(duplicate.status, duplicate.text).toBe(409)
@@ -177,18 +178,18 @@ it('replaces current sections, keeps decisions and ignores punctuation-only rena
   const curate = (body: Record<string, unknown>, extra: Record<string, unknown>) =>
     applyTopicPatch(service, { topicId: created.id, baseVersion: 1, body, ...extra } as never, { agent: 'assistant' })
   curate({ add: [{ section: 'constraint', text: '控糖' }, { section: 'next', text: '先备菜' }], retire: [{ id: 'c1', resolution: 'obsolete' }, { id: 'n1', resolution: 'done' }] }, { baseVersion: 1, title: '健康午餐', summary: '午餐流程' })
-  let topic = (await s.call('assistantTopic', owner, null, { id: created.id })).value.data
+  let topic = (await s.call('assistantTopic', owner, null, { id: created.id }, entryView)).value.data
   const entries = (section: string, status?: string) => topic.entries.filter((entry: { section: string; status: string }) => entry.section === section && (!status || entry.status === status))
   expect(entries('constraint', 'active').map((entry: { text: string }) => entry.text)).toEqual(['控糖'])
   expect(entries('next', 'active').map((entry: { text: string }) => entry.text)).toEqual(['先备菜'])
   expect(entries('decision', 'active').map((entry: { text: string }) => entry.text)).toEqual(['用隔夜饭'])
   expect(topic).toMatchObject({ title: '健康午餐', titleStatus: 'provisional' })
   curate({ retire: [{ id: 'd1', resolution: 'superseded' }], add: [{ section: 'decision', text: '用杂粮饭' }] }, { baseVersion: 2 })
-  topic = (await s.call('assistantTopic', owner, null, { id: created.id })).value.data
+  topic = (await s.call('assistantTopic', owner, null, { id: created.id }, entryView)).value.data
   expect(topic.entries.filter((entry: { section: string }) => entry.section === 'decision').map((entry: { text: string; status: string }) => ({ text: entry.text, status: entry.status }))).toMatchObject([{ text: '用隔夜饭', status: 'resolved' }, { text: '用杂粮饭', status: 'active' }])
   expect(topicReference(service, owner.agentId, 'personal')?.topic?.decisions).toEqual(['用杂粮饭'])
   curate({ context: '健康午餐的流程', add: [{ section: 'next', text: '按人份定量' }] }, { baseVersion: 3, title: '健康午餐。' })
-  topic = (await s.call('assistantTopic', owner, null, { id: created.id })).value.data
+  topic = (await s.call('assistantTopic', owner, null, { id: created.id }, entryView)).value.data
   expect(topic.title).toBe('健康午餐')
   expect(topic.titleStatus).toBe('final')
 })
@@ -202,7 +203,7 @@ it('keeps topic entries in sync with owner and curator writes', { timeout: 30000
       { section: 'decision', text: '用多重插补' }, { section: 'decision', text: '第一版用均值' },
       { section: 'open_question', text: '随机种子' }, { section: 'next', text: '补跑结果' }, { section: 'constraint', text: '数据不出组' },
     ],
-  })
+  }, {}, entryView)
   expect(response.status, response.text).toBe(201)
   const topic = response.value.data
   const rows = () => s.db.prepare('SELECT section,text,status,resolution,position FROM assistant_topic_entries WHERE topic_id=? ORDER BY section,position')
@@ -218,8 +219,9 @@ it('keeps topic entries in sync with owner and curator writes', { timeout: 30000
 
   const updated = await s.call('updateAssistantTopic', owner, {
     expectedVersion: 1, context: '第四轮',
-    add: [{ section: 'next', text: '核对' }], retire: [{ id: 'c1', resolution: 'obsolete' }],
-  }, { id: topic.id })
+    add: [{ section: 'next', text: '核对' }],
+    retire: [{ id: topic.entries.find((entry: { section: string }) => entry.section === 'constraint').id, resolution: 'obsolete' }],
+  }, { id: topic.id }, entryView)
   expect(updated.status, updated.text).toBe(200)
   expect(rows()).toEqual([
     { section: 'constraint', text: '数据不出组', status: 'resolved', resolution: 'obsolete', position: 0 },
@@ -275,7 +277,7 @@ it('reads the active topic slices from entries and keeps the old caps', { timeou
   expect(reference()?.decisions).toEqual(['结论 1', '结论 2', '结论 3'])
 })
 
-it('applies a verb patch by short id and keeps the body projection', { timeout: 30000 }, async () => {
+it('applies curator verbs by short id and returns current entries', { timeout: 30000 }, async () => {
   const s = await fixture(), owner = await s.member('owner')
   const created = await s.call('createAssistantTopic', owner, {
     assistantId: owner.agentId, title: 'A17', summary: '校对',
@@ -298,7 +300,7 @@ it('applies a verb patch by short id and keeps the body projection', { timeout: 
     },
   } as never, { agent: 'assistant' })
   expect(updated.version).toBe(2)
-  const saved = (await s.call('assistantTopic', owner, null, { id: topic.id })).value.data
+  const saved = (await s.call('assistantTopic', owner, null, { id: topic.id }, entryView)).value.data
   expect(saved).toMatchObject({ title: 'A17 校对', titleStatus: 'provisional' })
   expect(saved.context).toBe('第四轮')
   expect(saved.entries.map((entry: { section: string; text: string; status: string; resolution: string | null }) => ({
@@ -313,6 +315,115 @@ it('applies a verb patch by short id and keeps the body projection', { timeout: 
   expect(rows).toContainEqual({ section: 'constraint', text: '不出组', status: 'resolved', resolution: 'obsolete', source_id: null })
   expect(rows).toContainEqual({ section: 'decision', text: '固定随机种子', status: 'active', resolution: null, source_id: 'msg_synthetic' })
   expect(rows).toContainEqual({ section: 'next', text: '补跑并核对', status: 'active', resolution: null, source_id: null })
+})
+
+it('keeps the legacy body, notes, version history and mutation receipts compatible', { timeout: 30000 }, async () => {
+  const s = await fixture(), owner = await s.member('owner')
+  const original = AssistantTopicBody.parse({
+    context: '原有上下文'.repeat(90),
+    decisions: [{ text: '用方案 A' }, { text: '停用 B', status: 'superseded' }],
+    openQuestions: ['核对等级'],
+    next: ['补跑'],
+    constraints: ['保留原记录'],
+    notes: [{ text: '查合成资料', kind: 'reference', status: 'confirmed', importance: 'high', sourceRefs: ['msg_fixture'] }],
+  })
+  const payload = { assistantId: owner.agentId, title: '旧版话题', summary: '保护旧版正文结构', body: original }
+  const key = randomUUID()
+  const created = await s.call('createAssistantTopic', owner, payload, {}, '', key)
+  expect(created.status, created.text).toBe(201)
+  expect(created.value.data).not.toHaveProperty('context')
+  expect(created.value.data).not.toHaveProperty('entries')
+  const topic = AssistantTopic.parse(created.value.data)
+  const params = { id: topic.id }
+  expect(topic.body).toEqual(original)
+  // Represent the current body and history document of a topic first saved before 054.
+  s.db.prepare('UPDATE assistant_topics SET body_json=? WHERE id=?').run(JSON.stringify(original), topic.id)
+  s.db.prepare('UPDATE assistant_topic_revisions SET document=? WHERE topic_id=? AND version=1').run(JSON.stringify(topic), topic.id)
+
+  const next = { ...original, next: ['继续核对'], notes: [...original.notes, { ...original.notes[0]!, text: '跟进报告', sourceRefs: [] }] }
+  const edited = await s.call('updateAssistantTopic', owner, { expectedVersion: 1, body: next }, params)
+  expect(edited.status, edited.text).toBe(200)
+  expect(AssistantTopic.parse(edited.value.data).body).toEqual(next)
+  const replay = await s.call('createAssistantTopic', owner, payload, {}, '', key)
+  expect(replay.status, replay.text).toBe(201)
+  expect(AssistantTopic.parse(replay.value.data).body).toEqual(next)
+
+  const service = new ChatService(serviceFor(s.db, owner.id, s.config).c, s.config)
+  applyTopicPatch(service, { topicId: topic.id, baseVersion: 2, body: { replace: [{ id: 'n1', text: '校验结果' }] } }, { agent: 'assistant' })
+  const closed = await s.call('closeAssistantTopic', owner, { expectedVersion: 3 }, params)
+  expect(AssistantTopic.parse(closed.value.data).body).toEqual({ ...next, next: ['校验结果'] })
+  const resumed = await s.call('resumeAssistantTopic', owner, { expectedVersion: 4 }, params)
+  expect(AssistantTopic.parse(resumed.value.data).body.notes).toEqual(next.notes)
+  const history = await s.call('assistantTopicHistory', owner, null, params)
+  const parsed = AssistantTopicHistory.parse(history.value.data)
+  expect(parsed.topic.body.context).toBe(original.context)
+  expect(parsed.revisions.map(revision => [revision.version, revision.body.notes])).toEqual([
+    [1, original.notes], [2, next.notes], [3, next.notes], [4, next.notes], [5, next.notes],
+  ])
+  const entryHistory = await s.call('assistantTopicHistory', owner, null, params, entryView)
+  expect(entryHistory.value.data.revisions[0]).toMatchObject({
+    context: original.context, entries: expect.arrayContaining([expect.objectContaining({ text: '停用 B', status: 'resolved' })]),
+  })
+})
+
+it('uses returned stable entry ids for public updates and retires full decision sets within the active budget', { timeout: 30000 }, async () => {
+  const s = await fixture(), owner = await s.member('owner')
+  const text = (index: number) => `${index}：${'合'.repeat(43)}`
+  const created = await s.call('createAssistantTopic', owner, {
+    assistantId: owner.agentId, title: '合成决定', summary: '测试已满的决定区',
+    add: [
+      ...Array.from({ length: 20 }, (_, index) => ({ section: 'decision', text: text(index) })),
+      { section: 'next', text: '整理初稿' },
+    ],
+  }, {}, entryView)
+  expect(created.status, created.text).toBe(201)
+  let topic = created.value.data
+  const params = { id: topic.id }
+  const firstId = topic.entries[0].id
+  const nextId = topic.entries.find((entry: { section: string }) => entry.section === 'next').id
+  const replaced = await s.call('updateAssistantTopic', owner, {
+    expectedVersion: topic.version, replace: [{ id: firstId, text: text(20) }],
+    retire: [{ id: nextId, resolution: 'done' }],
+  }, params, entryView)
+  expect(replaced.status, replaced.text).toBe(200)
+  expect(replaced.value.data.entries[0]).toMatchObject({ id: firstId, text: text(20) })
+  topic = replaced.value.data
+
+  for (let index = 0; index < 6; index += 1) {
+    const entry = topic.entries.find((entry: { status: string }) => entry.status === 'active')
+    const updated = await s.call('updateAssistantTopic', owner, {
+      expectedVersion: topic.version, retire: [{ id: entry.id, resolution: 'superseded' }],
+      add: [{ section: 'decision', text: text(21 + index) }],
+    }, params, entryView)
+    expect(updated.status, updated.text).toBe(200)
+    topic = updated.value.data
+  }
+  expect(topic.entries.filter((entry: { status: string }) => entry.status === 'active')).toHaveLength(20)
+  expect(topic.entries.filter((entry: { section: string; status: string }) => entry.section === 'decision' && entry.status === 'resolved')).toHaveLength(6)
+  const legacy = AssistantTopic.parse((await s.call('assistantTopic', owner, null, params)).value.data)
+  expect(legacy.body.decisions).toHaveLength(20)
+  expect(legacy.body.decisions.every(decision => decision.status === 'confirmed')).toBe(true)
+  const legacyEdit = await s.call('updateAssistantTopic', owner, {
+    expectedVersion: topic.version, body: { ...legacy.body, next: ['整理决定'] },
+  }, params, entryView)
+  expect(legacyEdit.status, legacyEdit.text).toBe(200)
+  topic = legacyEdit.value.data
+  expect(topic.entries.filter((entry: { section: string; status: string }) => entry.section === 'decision' && entry.status === 'resolved')).toHaveLength(6)
+  expect(topic.entries).toContainEqual(expect.objectContaining({ id: nextId, status: 'resolved', resolution: 'done' }))
+  const active = topic.entries.find((entry: { status: string }) => entry.status === 'active')
+  const overflow = await s.call('updateAssistantTopic', owner, {
+    expectedVersion: topic.version, replace: [{ id: active.id, text: '长'.repeat(300) }],
+  }, params, entryView)
+  expect(overflow.status, overflow.text).toBe(413)
+  const tooMany = await s.call('updateAssistantTopic', owner, {
+    expectedVersion: topic.version, add: [{ section: 'decision', text: '额外决定' }],
+  }, params, entryView)
+  expect(tooMany.status, tooMany.text).toBe(413)
+  const retired = await s.call('updateAssistantTopic', owner, {
+    expectedVersion: topic.version, replace: [{ id: firstId, text: '旧方案' }],
+  }, params, entryView)
+  expect(retired.status, retired.text).toBe(400)
+  expect((await s.call('assistantTopic', owner, null, params, entryView)).value.data).toEqual(topic)
 })
 
 it('fits the topic index under its own budget and the reply reserve', { timeout: 30000 }, async () => {

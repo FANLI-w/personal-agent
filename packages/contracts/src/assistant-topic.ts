@@ -35,7 +35,7 @@ export const AssistantTopicBody = z.strictObject({
 })
 export const emptyAssistantTopicBody = AssistantTopicBody.parse({})
 
-/** One topic assertion. Entries are the read source; body stays as a legacy projection. */
+/** One topic assertion. Its stable id targets active entries in public updates. */
 export const AssistantTopicEntry = z.strictObject({
   id: Id,
   section: z.enum(['decision', 'open_question', 'next', 'constraint']),
@@ -51,11 +51,7 @@ export const AssistantTopic = z.strictObject({
   title: z.string().trim().min(1).max(60),
   titleStatus: AssistantTopicTitleStatus,
   summary: z.string().trim().min(1).max(300),
-  /** Defaults keep revisions written before the entry migration readable. */
-  context: z.string().trim().max(400).default(''),
-  entries: z.array(AssistantTopicEntry).max(100).default([]),
-  /** Legacy projection kept only so revisions written before the cutover still parse. */
-  body: AssistantTopicBody.optional(),
+  body: AssistantTopicBody,
   state: AssistantTopicState,
   origin: AssistantTopicOrigin,
   version: Version,
@@ -63,6 +59,11 @@ export const AssistantTopic = z.strictObject({
   createdAt: Instant,
   updatedAt: Instant,
   allowedActions: z.array(z.enum(['edit', 'close', 'resume'])).max(3),
+})
+
+export const AssistantTopicWithEntries = AssistantTopic.omit({ body: true }).extend({
+  context: AssistantTopicBody.shape.context.removeDefault(),
+  entries: z.array(AssistantTopicEntry).max(100),
 })
 
 /** Retrieval projection: title and summary only; detail is fetched by id. */
@@ -85,37 +86,52 @@ export const AssistantTopicAdd = z.strictObject({
   sourceMessageId: z.string().trim().min(1).max(128).optional(),
 })
 export const AssistantTopicReplace = z.strictObject({
-  id: z.string().regex(/^[dqnc][1-9]\d{0,2}$/),
+  id: Id,
   text: z.string().trim().min(1).max(300),
 })
 export const AssistantTopicRetire = z.strictObject({
-  id: z.string().regex(/^[dqnc][1-9]\d{0,2}$/),
+  id: Id,
   resolution: z.enum(['superseded', 'done', 'obsolete']),
 })
 
-export const AssistantTopicInput = z.strictObject({
+const createFields = z.strictObject({
   assistantId: Id,
   title: z.string().trim().min(1).max(60),
   summary: z.string().trim().min(1).max(300),
-  context: z.string().trim().max(400).optional(),
-  add: z.array(AssistantTopicAdd).max(50).optional(),
 })
+export const AssistantTopicInput = z.union([
+  createFields.extend({ body: AssistantTopicBody.default(emptyAssistantTopicBody) }),
+  createFields.extend({
+    context: z.string().trim().max(400).optional(),
+    add: z.array(AssistantTopicAdd).max(50).optional(),
+  }),
+])
 
 export const AssistantTopicUpdate = z.strictObject({
   expectedVersion: Version,
   title: z.string().trim().min(1).max(60).optional(),
   summary: z.string().trim().min(1).max(300).optional(),
+  body: AssistantTopicBody.optional(),
   context: z.string().trim().max(400).optional(),
   add: z.array(AssistantTopicAdd).max(3).optional(),
   replace: z.array(AssistantTopicReplace).max(3).optional(),
   retire: z.array(AssistantTopicRetire).max(3).optional(),
 }).refine(value => (value.replace?.length ?? 0) + (value.retire?.length ?? 0) <= 3, {
   message: 'replace 与 retire 合计不超过 3 条',
+}).refine(value => value.body === undefined || (
+  value.context === undefined && value.add === undefined && value.replace === undefined && value.retire === undefined
+), {
+  message: 'body 不能与条目操作同时提交',
 })
 
 export const AssistantTopicHistory = z.strictObject({
   topic: AssistantTopic,
   revisions: z.array(AssistantTopic).max(100),
+})
+
+const AssistantTopicEntryHistory = z.strictObject({
+  topic: AssistantTopicWithEntries,
+  revisions: z.array(AssistantTopicWithEntries).max(100),
 })
 
 export type AssistantTopicState = z.infer<typeof AssistantTopicState>
@@ -127,6 +143,8 @@ export type AssistantTopicUpdate = z.infer<typeof AssistantTopicUpdate>
 export type AssistantTopicHistory = z.infer<typeof AssistantTopicHistory>
 
 const empty = z.strictObject({})
+const topicView = z.strictObject({ view: z.literal('entries').optional() })
+const topicResponse = data(z.union([AssistantTopic, AssistantTopicWithEntries]))
 const id = z.strictObject({ id: Id })
 const headers = z.strictObject({ 'Idempotency-Key': z.string().regex(/^[A-Za-z0-9_-]{16,128}$/) })
 const pagination = z.strictObject({ cursor: z.string().max(2048).optional(), limit: z.number().int().min(1).max(100).default(30) })
@@ -158,10 +176,10 @@ function route<P extends z.ZodType, Q extends z.ZodType, B extends z.ZodType, R 
 
 export const assistantTopicRoutes = {
   assistantTopics: route('GET', '/me/assistant-topics', empty, pagination.extend({ assistantId: Id, state: z.enum(['active', 'paused', 'closed', 'all']).default('all') }), z.null(), page(AssistantTopicIndex), 200, 'Current owner only. Lists own agent topics by state; index fields only, no body.'),
-  assistantTopic: route('GET', '/me/assistant-topics/{id}', id, empty, z.null(), data(AssistantTopic), 200, 'Current owner only. Full topic including body; closed topics stay readable.'),
-  createAssistantTopic: route('POST', '/me/assistant-topics', empty, empty, AssistantTopicInput, data(AssistantTopic), 201, 'Owner manual creation for an owned personal_agent. Joins the single active topic slot; no model call.'),
-  updateAssistantTopic: route('POST', '/me/assistant-topics/{id}', id, empty, AssistantTopicUpdate, data(AssistantTopic), 200, 'Current owner only; exact version; title, summary or body. Body stays within 4KB and notes within 10 items.'),
-  closeAssistantTopic: route('POST', '/me/assistant-topics/{id}/close', id, empty, z.strictObject({ expectedVersion: Version }), data(AssistantTopic), 200, 'Current owner only; exact version. Closes the topic without deleting it; closed topics are never injected and stay readable and resumable.'),
-  resumeAssistantTopic: route('POST', '/me/assistant-topics/{id}/resume', id, empty, z.strictObject({ expectedVersion: Version }), data(AssistantTopic), 200, 'Current owner only; exact version. Resumes a paused or closed topic and pauses the previous active topic for this assistant.'),
-  assistantTopicHistory: route('GET', '/me/assistant-topics/{id}/history', id, empty, z.null(), data(AssistantTopicHistory), 200, 'Current owner only. At most 100 revisions, newest first after reverse; closed topics keep history.'),
+  assistantTopic: route('GET', '/me/assistant-topics/{id}', id, topicView, z.null(), topicResponse, 200, 'Current owner only. Returns the six-section body by default. Use view=entries for context and stable entry ids. Closed topics stay readable.'),
+  createAssistantTopic: route('POST', '/me/assistant-topics', empty, topicView, AssistantTopicInput, topicResponse, 201, 'Owner manual creation for an owned personal_agent. Accepts body or entry fields. Use view=entries for the entry response. Joins the single active topic slot.'),
+  updateAssistantTopic: route('POST', '/me/assistant-topics/{id}', id, topicView, AssistantTopicUpdate, topicResponse, 200, 'Current owner only; exact version. Accepts body or entry operations. Replace and retire target active entry ids returned by view=entries.'),
+  closeAssistantTopic: route('POST', '/me/assistant-topics/{id}/close', id, topicView, z.strictObject({ expectedVersion: Version }), topicResponse, 200, 'Current owner only; exact version. Use view=entries for the entry response. Closed topics stay readable and resumable.'),
+  resumeAssistantTopic: route('POST', '/me/assistant-topics/{id}/resume', id, topicView, z.strictObject({ expectedVersion: Version }), topicResponse, 200, 'Current owner only; exact version. Resumes a paused or closed topic and pauses the previous active topic for this assistant. Use view=entries for the entry response.'),
+  assistantTopicHistory: route('GET', '/me/assistant-topics/{id}/history', id, topicView, z.null(), data(z.union([AssistantTopicHistory, AssistantTopicEntryHistory])), 200, 'Current owner only. At most 100 revisions in version order. Use view=entries for the entry response; use current topic ids for edits.'),
 } as const

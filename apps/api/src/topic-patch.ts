@@ -50,20 +50,21 @@ export function displayIds(entries: readonly StoredEntry[]) {
 }
 
 /**
- * Pure patch planner. It resolves short ids against the supplied entries, applies
- * retire/replace/add and returns the full row list; persistence is the caller's job.
+ * Pure patch planner. Curator patches use short ids; the public API uses the
+ * stored ids returned by the entry view. Both can target only active entries.
  */
-export function planTopicPatch(entries: readonly StoredEntry[], patch: TopicVerbPatch) {
+export function planTopicPatch(entries: readonly StoredEntry[], patch: TopicVerbPatch, idKind: 'display' | 'stored' = 'display') {
   const planned = entries.map(entry => ({ ...entry }))
-  const byId = new Map(planned.map(entry => [entry.id, entry]))
-  const ids = displayIds(planned)
+  const ids = idKind === 'stored'
+    ? new Map(planned.filter(entry => entry.status === 'active').map(entry => [entry.id, entry]))
+    : displayIds(planned)
   const used = new Set<string>()
   const resolve = (id: string) => {
     if (used.has(id)) fail('VALIDATION_ERROR')
     const entry = ids.get(id)
     if (!entry) fail('VALIDATION_ERROR')
     used.add(id)
-    return byId.get(entry.id)!
+    return entry
   }
   for (const retire of patch.retire ?? []) {
     const entry = resolve(retire.id)
@@ -83,7 +84,7 @@ export function planTopicPatch(entries: readonly StoredEntry[], patch: TopicVerb
       row.status === 'active' && normalizeEntryText(row.text) === normalizeEntryText(add.text))
     // A repeated add is a no-op rather than a failure: the other verbs may still be valid.
     if (duplicate) continue
-    const position = Math.max(-1, ...planned.filter(row => row.section === add.section).map(row => Number(row.position))) + 1
+    const position = planned.reduce((last, row) => row.section === add.section ? Math.max(last, row.position) : last, -1) + 1
     planned.push({
       id: '',
       section: add.section,
