@@ -137,11 +137,12 @@ it('does not inject another owner topic or a withdrawn topic source', { timeout:
   const created = await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '注入边界', summary: '只给本人' })
   expect(created.status, created.text).toBe(201)
   const topic = created.value.data
-  const conversation = s.db.prepare("SELECT id FROM chat_conversations WHERE owner_id=? ORDER BY id LIMIT 1").get(owner.id) as { id: string } | undefined
-  expect(conversation).toBeDefined()
-  const sent = await s.call('sendChatMessage', owner, { text: '合成来源消息' }, { id: conversation!.id })
+  const direct = await s.call('createDirectConversation', owner, { contactId: owner.agentId })
+  expect(direct.status, direct.text).toBe(200)
+  const conversation = direct.value.data
+  const sent = await s.call('sendChatMessage', owner, { text: '合成来源消息' }, { id: conversation.id })
   expect(sent.status, sent.text).toBe(201)
-  const source = s.db.prepare('SELECT id FROM chat_messages WHERE conversation_id=? ORDER BY sequence DESC LIMIT 1').get(conversation!.id) as { id: string }
+  const source = s.db.prepare('SELECT id FROM chat_messages WHERE conversation_id=? ORDER BY sequence DESC LIMIT 1').get(conversation.id) as { id: string }
 
   const ownerService = new ChatService(serviceFor(s.db, owner.id, s.config).c, s.config)
   const otherService = new ChatService(serviceFor(s.db, other.id, s.config).c, s.config)
