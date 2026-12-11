@@ -1,7 +1,5 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { PLATFORM_WORK_RULE } from '@research-agent-platform/contracts'
+import { PERSONAL_ASSISTANT_PROMPTS } from './generated/personal-assistant-prompts.js'
 
 export type PromptLayerId = 'platform' | 'contract' | 'mode' | 'persona'
 
@@ -59,6 +57,8 @@ export class PromptBudgetError extends Error {
   }
 }
 
+export const personalAssistantPromptBundle: PromptBundle = PERSONAL_ASSISTANT_PROMPTS
+
 /** Markdown is the editable source; the model receives plain text. */
 export function compilePromptText(source: string): string {
   return source
@@ -67,32 +67,6 @@ export function compilePromptText(source: string): string {
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
-}
-
-export function loadPromptBundle(root = process.env.PROMPT_ROOT ?? fileURLToPath(new URL('../../../', import.meta.url))): PromptBundle {
-  const manifestPath = resolve(root, 'prompts/personal-assistant/manifest.json')
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as PromptManifest
-  if (!manifest.id || !Number.isInteger(manifest.version) || !Array.isArray(manifest.layers) || !Number.isInteger(manifest.systemMaxBytes)) {
-    throw new Error('INVALID_PROMPT_MANIFEST')
-  }
-  const layer = (id: string) => {
-    const value = manifest.layers.find(item => item.id === id)
-    if (!value) throw new Error(`MISSING_PROMPT_LAYER ${id}`)
-    return value
-  }
-  const readLayer = (id: string) => {
-    const value = layer(id)
-    if (!value.path) throw new Error(`MISSING_PROMPT_PATH ${id}`)
-    return compilePromptText(readFileSync(resolve(root, value.path), 'utf8'))
-  }
-  const personaLayer = layer('persona')
-  if (!personaLayer.fallback) throw new Error('MISSING_PERSONA_FALLBACK')
-  return {
-    manifest,
-    contract: readLayer('contract'),
-    mode: readLayer('mode'),
-    persona: compilePromptText(readFileSync(resolve(root, personaLayer.fallback), 'utf8')),
-  }
 }
 
 export function assemblePersonalAssistant({ bundle, data, persona, platform }: AssembleInput): AssembledPrompt {

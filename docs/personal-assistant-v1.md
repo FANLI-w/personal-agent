@@ -68,6 +68,8 @@ v1 改成按层写、按层装配：平台铁律只出现一次，协议、模�
 
 提示词包已在 v1 分支建立。装配器已接入普通 owner 聊天：平台规则开启、无工作台/文件/复杂委派时使用新装配；其他路径保留旧提示词。人格复用现有 `profile.personality` 字段与 `profile.version`，不新增字段或迁移。
 
+`pnpm prompts:build` 把 `prompts/` 编译为 `apps/api/src/generated/personal-assistant-prompts.ts`；`pnpm check:prompts` 在 CI 检查生成文件是否过期。运行时只读生成常量，不再从文件系统加载提示词。
+
 ## 4. 差异台账
 
 | 项目 | 主框架 | v1 | 临时原因 | 收敛条件 |

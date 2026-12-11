@@ -3,11 +3,11 @@ import { PLATFORM_WORK_RULE } from '@research-agent-platform/contracts'
 import {
   assemblePersonalAssistant,
   compilePromptText,
-  loadPromptBundle,
+  personalAssistantPromptBundle,
   PromptBudgetError,
 } from '../src/personal-assistant-prompt.js'
 
-const bundle = loadPromptBundle()
+const bundle = personalAssistantPromptBundle
 const data = {
   currentRequest: { messageIds: ['msg_1'] },
   requestedAgent: { id: 'agent_1', displayName: '个人助理' },

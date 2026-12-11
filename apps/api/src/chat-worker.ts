@@ -30,7 +30,7 @@ import { callExternalAgent, externalAgentSystem, type ExternalAgentCall } from '
 import { currentTurnText,registerChatCall,saveChatDelta } from './continuous-chat.js'
 import { personalMemoryContext } from './personal-memories.js'
 import { personalAssistantSystem,PersonalAssistantOutput,assistantPeople,assistantTeamAgents,rankedAssistantCandidates,assistantComplexRequest,delegateWork,AssistantBudgetError,assistantProjectSystem,assistantProjectCompactSystem,assistantProjectDecisionSystem,assistantProjectEntrySources,minimalProjectEntrySources,admitProjectEntrySources } from './personal-assistant.js'
-import { assemblePersonalAssistant, loadPromptBundle, type PromptBundle } from './personal-assistant-prompt.js'
+import { assemblePersonalAssistant, personalAssistantPromptBundle } from './personal-assistant-prompt.js'
 import {createAssistantProject,resolveAssistantProjectDecision} from './assistant-projects.js'
 import {projectExecutionInput,projectExecutionSystem} from './assistant-project-actions.js'
 import {intakeRecoverySystem,queueIntakeOutputRecovery} from './intake-output-recovery.js'
@@ -48,9 +48,6 @@ import { assistantWorkbenchProjectSystem, permitsFileDelegationProposal, usesFil
 import { assistantFileDelegationChat, FileDelegationProposal, fileDelegationSystem } from './assistant-file-delegation.js'
 import { isMessageRetracted } from './chat-message-actions.js'
 import { fitScopedChatMemory, scopedMemoryMessageRefs, scopedMemoryReferencesCurrent } from './scoped-memory-context.js'
-
-let personalAssistantPrompt: PromptBundle | undefined
-const personalAssistantPromptBundle = () => (personalAssistantPrompt ??= loadPromptBundle())
 
 // Local model protocol: validated JSON, no model-side tools or business authority.
 export const ChatModelOutput = z.strictObject({
@@ -257,7 +254,7 @@ export class ChatWorker {
         const assembled = !input.assistantProjectEntry&&!input.fileSource&&!complex&&!projectSources&&Boolean(rulesSuffix)
         if(assembled){
           system=assemblePersonalAssistant({
-            bundle:personalAssistantPromptBundle(),
+            bundle:personalAssistantPromptBundle,
             data:{currentRequest:current},
             persona:agentContext.agent.profile.personality,
             platform:rulesSuffix.trim(),
