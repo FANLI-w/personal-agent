@@ -1,0 +1,206 @@
+import { randomUUID } from 'node:crypto'
+import type { SQLOutputValue } from 'node:sqlite'
+import {
+  TeamTaskDraft,
+  TeamTaskNode,
+  routes,
+  type RequestFor,
+  type ScheduleModel,
+  type TeamTaskDraftModel,
+  type TeamTaskNodeModel,
+} from '@research-agent-platform/contracts'
+import type { Collaboration } from './collaboration.js'
+import { fail } from './errors.js'
+import { hasLabMembership } from './lab-access.js'
+
+export const teamTaskTreeCommands = ['teamTaskTree', 'createTeamTaskNode', 'editTeamTaskNode', 'activateTeamTaskNode', 'placeTeamTask'] as const
+export type TeamTaskTreeCommand = typeof teamTaskTreeCommands[number]
+type TreeRequest = RequestFor<TeamTaskTreeCommand>
+type NodeRow = Record<string, SQLOutputValue>
+
+const emptyDraft: TeamTaskDraftModel = {
+  goal: null,
+  deliverable: null,
+  acceptanceCriteria: null,
+  memberId: null,
+  deadline: null,
+}
+
+export class TeamTaskTree {
+  constructor(private readonly collaboration: Collaboration) {}
+
+  private get db() { return this.collaboration.db }
+  private get actorId() { return this.collaboration.actor.id }
+
+  private manager(labId: string) {
+    return !!this.db.prepare('SELECT 1 FROM lab_managers WHERE lab_id=? AND member_id=?').get(labId, this.actorId)
+  }
+
+  private row(labId: string, id: string) {
+    const row = this.db.prepare('SELECT * FROM team_task_nodes WHERE lab_id=? AND id=?').get(labId, id)
+    if (!row) fail('NOT_FOUND')
+    return row
+  }
+
+  private draft(row: NodeRow): TeamTaskDraftModel | null {
+    return row.draft === null ? null : TeamTaskDraft.parse(JSON.parse(String(row.draft)))
+  }
+
+  private editableTask(taskId: string) {
+    const task = this.collaboration.task(taskId)
+    if (task.initiatorId !== this.actorId) fail('FORBIDDEN')
+    return task
+  }
+
+  private projection(row: NodeRow, manager: boolean, linkedTitle?: SQLOutputValue, linkedInitiator?: SQLOutputValue): TeamTaskNodeModel {
+    return TeamTaskNode.parse({
+      id: row.id,
+      parentId: row.parent_id,
+      kind: row.kind,
+      title: row.task_id === null ? row.title : linkedTitle,
+      version: row.version,
+      canEdit: row.task_id === null ? row.created_by === this.actorId || manager : linkedInitiator === this.actorId,
+      createdBy: row.created_by,
+      taskId: row.task_id,
+      draft: this.draft(row),
+    })
+  }
+
+  private current(labId: string, id: string) {
+    const row = this.row(labId, id)
+    if (row.task_id === null) return this.projection(row, this.manager(labId))
+    const task = this.editableTask(String(row.task_id))
+    return this.projection(row, false, task.title, task.initiatorId)
+  }
+
+  private parent(labId: string, parentId: string | null | undefined) {
+    if (parentId == null) return
+    if (this.row(labId, parentId).kind === 'task') fail('VALIDATION_ERROR')
+  }
+
+  authorize(command: TeamTaskTreeCommand, request: TreeRequest) {
+    const { id: labId } = request.params
+    this.collaboration.sameLab(labId)
+    if (!hasLabMembership(this.db, this.actorId, labId) ||
+        this.db.prepare('SELECT 1 FROM personal_spaces WHERE lab_id=?').get(labId)) fail('NOT_FOUND')
+    if ('nodeId' in request.params) {
+      const row = this.row(labId, request.params.nodeId)
+      if (row.task_id !== null) this.editableTask(String(row.task_id))
+      else if (row.created_by !== this.actorId && !this.manager(labId)) fail('FORBIDDEN')
+    }
+    if (command === 'placeTeamTask') this.editableTask((request as RequestFor<'placeTeamTask'>).body.taskId)
+    if (request.body && 'parentId' in request.body) this.parent(labId, request.body.parentId)
+  }
+
+  readonly handlers: { [K in TeamTaskTreeCommand]: (request: RequestFor<K>) => unknown } = {
+    teamTaskTree: ({ params: { id: labId }, query }) => {
+      const c = this.collaboration
+      const base = { kind: 'teamTaskTree', labId, limit: query.limit ?? 30 }
+      const cursor = c.cursor(base, query.cursor)
+      const visible = c.visible()
+      // Read the exact summary title for summary-only readers. A linked row does
+      // not keep a second copy of task text that could survive access revocation.
+      const rows = this.db.prepare(`
+        WITH authorized_tasks AS (
+          SELECT t.id, t.initiator_id,
+                 json_extract(CASE WHEN acl.access='full' THEN t.document ELSE t.summary_document END, '$.title') AS title
+          ${visible.sql}
+        )
+        SELECT n.*, t.title AS linked_title, t.initiator_id AS linked_initiator
+        FROM team_task_nodes n LEFT JOIN authorized_tasks t ON t.id=n.task_id
+        WHERE n.lab_id=? AND (n.task_id IS NULL OR t.id IS NOT NULL)
+          AND (? IS NULL OR n.created_at>? OR (n.created_at=? AND n.id>?))
+        ORDER BY n.created_at, n.id LIMIT ?
+      `).all(...visible.values, labId, cursor?.last ?? null, cursor?.created ?? '', cursor?.created ?? '', cursor?.last ?? '', base.limit + 1)
+      const manager = this.manager(labId)
+      const last = rows[base.limit - 1]
+      return {
+        data: rows.slice(0, base.limit).map(row => this.projection(row, manager, row.linked_title, row.linked_initiator)),
+        nextCursor: rows.length > base.limit ? c.nextCursor(base, String(last!.id), String(last!.created_at)) : null,
+      }
+    },
+
+    createTeamTaskNode: ({ params: { id: labId }, body }) => {
+      const id = randomUUID()
+      this.db.prepare(`
+        INSERT INTO team_task_nodes (id, lab_id, parent_id, kind, title, draft, created_by, created_at, version)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+      `).run(id, labId, body.parentId, body.kind, body.title,
+        body.kind === 'task' ? JSON.stringify(emptyDraft) : null, this.actorId, new Date().toISOString())
+      return { data: this.current(labId, id) }
+    },
+
+    editTeamTaskNode: ({ params: { id: labId, nodeId }, body }) => {
+      const row = this.row(labId, nodeId)
+      this.collaboration.checkVersion(Number(row.version), body.expectedVersion)
+      if (row.task_id !== null && (body.title !== undefined || body.draft !== undefined)) fail('INVALID_STATE')
+      const draft = this.draft(row)
+      if (body.draft && !draft) fail('VALIDATION_ERROR')
+      if (body.draft?.memberId && !hasLabMembership(this.db, body.draft.memberId, labId)) fail('NOT_FOUND')
+      if (body.parentId && this.db.prepare(`
+        WITH RECURSIVE ancestors(id, parent_id) AS (
+          SELECT id, parent_id FROM team_task_nodes WHERE lab_id=? AND id=?
+          UNION
+          SELECT n.id, n.parent_id FROM team_task_nodes n JOIN ancestors a ON a.parent_id=n.id WHERE n.lab_id=?
+        )
+        SELECT 1 FROM ancestors WHERE id=?
+      `).get(labId, body.parentId, labId, nodeId)) fail('VALIDATION_ERROR')
+      this.db.prepare('UPDATE team_task_nodes SET parent_id=?, title=?, draft=?, version=version+1 WHERE id=?')
+        .run(body.parentId === undefined ? row.parent_id! : body.parentId, body.title ?? row.title!,
+          body.draft ? JSON.stringify({ ...draft, ...body.draft }) : row.draft!, nodeId)
+      return { data: this.current(labId, nodeId) }
+    },
+
+    activateTeamTaskNode: ({ params: { id: labId, nodeId }, body }) => {
+      const c = this.collaboration
+      const row = this.row(labId, nodeId)
+      c.checkVersion(Number(row.version), body.expectedVersion)
+      const draft = this.draft(row)
+      if (!draft?.deliverable || !draft.acceptanceCriteria) fail('INVALID_STATE')
+      if (!draft.memberId && !body.claimable) fail('INVALID_STATE')
+      if (draft.memberId && body.claimable) fail('VALIDATION_ERROR')
+      if (draft.memberId && !hasLabMembership(this.db, draft.memberId, labId)) fail('NOT_FOUND')
+      const allocation = !draft.memberId
+        ? { kind: 'claim' as const, audience: 'lab_members' as const, summary: draft.deliverable }
+        : draft.memberId === this.actorId
+          ? { kind: 'self' as const }
+          : { kind: 'invitation' as const, memberId: draft.memberId }
+      const schedule: ScheduleModel = {
+        suggested: null,
+        hardDeadline: draft.deadline && { value: draft.deadline, source: 'user', confirmed: true },
+        committed: null,
+        estimatedHumanHours: null,
+        checkpoint: null,
+      }
+      const title = String(row.title)
+      const goal = draft.goal ?? title
+      const { data: plan } = routes.createPlan.response.parse(c.handlers.createPlan({
+        params: {}, query: {}, headers: {},
+        body: {
+          labId, goal, unresolvedQuestions: [],
+          proposedItems: [{
+            id: nodeId, title, goal, allocation, schedule,
+            deliverable: draft.deliverable, acceptanceCriteria: draft.acceptanceCriteria,
+            dependencies: [], inputArtifactIds: [], budget: null,
+          }],
+        },
+      }))
+      const { data: { taskIds: [taskId] } } = routes.confirmPlan.response.parse(c.handlers.confirmPlan({
+        params: { id: plan.id }, query: {}, headers: {}, body: { expectedVersion: plan.version },
+      }))
+      this.db.prepare('UPDATE team_task_nodes SET title=NULL, draft=NULL, task_id=?, version=version+1 WHERE id=?')
+        .run(taskId!, nodeId)
+      return { data: this.current(labId, nodeId) }
+    },
+
+    placeTeamTask: ({ params: { id: labId }, body }) => {
+      if (this.db.prepare('SELECT 1 FROM team_task_nodes WHERE task_id=?').get(body.taskId)) fail('INVALID_STATE')
+      const id = randomUUID()
+      this.db.prepare(`
+        INSERT INTO team_task_nodes (id, lab_id, parent_id, kind, task_id, created_by, created_at, version)
+        VALUES (?, ?, ?, 'task', ?, ?, ?, 1)
+      `).run(id, labId, body.parentId, body.taskId, this.actorId, new Date().toISOString())
+      return { data: this.current(labId, id) }
+    },
+  }
+}

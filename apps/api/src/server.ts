@@ -359,7 +359,8 @@ export function createServer(config: Config, options:{imClient?:OpenImClient;ext
         if((aiCommands as readonly string[]).includes(name))return new AiService(collaboration,labAi.enabled,labAi.model,name==='planRequest'?planningModelRuntime(connection,actor,config):undefined,planningColleagueReader(new ChatService(collaboration,config))).run(name as AiCommand,parsed.data as RequestFor<AiCommand>)
         if (!(collaborationCommands as readonly string[]).includes(name)) fail('NOT_IMPLEMENTED')
         const result=collaboration.run(name as CollaborationCommand, parsed.data as RequestFor<CollaborationCommand>)
-        if(route.method!=='GET')notifyTeamDecision(new ChatService(collaboration,config),result)
+        if(route.method!=='GET'&&name!=='placeTeamTask'&&name!=='editTeamTaskNode')
+          notifyTeamDecision(new ChatService(collaboration,config),result)
         reconcile(connection,config)
         reconcileChat(connection,config)
         if(name==='content') {const file=collaboration.coordination.artifact((parsed.data.params as {id:string}).id).model;reply.header('Content-Type',file.mediaType);reply.header('Content-Disposition',`attachment; filename="download"; filename*=UTF-8''${encodeURIComponent(file.filename)}`);return Buffer.from(result as Uint8Array)}

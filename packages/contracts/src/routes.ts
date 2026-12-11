@@ -23,10 +23,12 @@ import { assistantLiteratureRoutes } from './assistant-literature.js'
 import { workspaceRoutes } from './workspace.js'
 import { communityRoutes } from './community.js'
 import { researchTeamRoutes } from './research-team.js'
+import { CreateTeamTaskNode, EditTeamTaskNode, TeamTaskNode } from './team-task-tree.js'
 import { agentIntegrationRoutes } from './agent-connections.js'
 
 const empty = z.strictObject({})
 const id = z.strictObject({ id: m.Id })
+const treeNodeId = id.extend({ nodeId: m.Id })
 const androidPushInstallation = z.strictObject({ installationId: z.uuidv4(), generation: z.int().positive() })
 const inviteId = z.strictObject({ id: m.Id, inviteId: m.Id })
 const version = z.strictObject({ expectedVersion: m.Version })
@@ -65,6 +67,11 @@ const foundationRoutes = {
   updateLabAiSettings: route('PATCH', '/labs/{id}/ai-settings', 'B5b', id, empty, z.strictObject({ expectedVersion: z.number().int().min(0), enabled: z.boolean(), model: m.LabAiSettings.shape.model, apiKey: z.string().min(8).max(512).optional(), removeApiKey: z.boolean().optional() }), m.data(m.LabAiSettings), 200, 'Current lab manager only. Same-origin and CSRF required. Secret is encrypted at rest and never returned; it can be explicitly deleted while disabled. Idempotent exact retry.'),
   me: route('GET', '/me', 'B1', empty, snapshotQuery, z.null(), m.data(m.Member).extend(snap), 200, 'Current authenticated member.'),
   members: route('GET', '/labs/{id}/members', 'B1', id, pagination, z.null(), m.page(m.Member).extend(snap), 200, 'Lab membership; only public profile and visible commitments.'),
+  teamTaskTree: route('GET', '/labs/{id}/team-task-tree', 'B2a', id, pagination, z.null(), m.page(TeamTaskNode).extend({ snapshot: m.Snapshot }), 200, 'Active laboratory membership in the selected lab. Shared organization and drafts, and only linked tasks authorized by existing task visibility, before pagination.'),
+  createTeamTaskNode: route('POST', '/labs/{id}/team-task-tree', 'B2a', id, empty, CreateTeamTaskNode, m.data(TeamTaskNode), 201, 'Current laboratory member. Parent, if supplied, must be a direction or project in the same lab. A title is sufficient; no task, assignment, or notification on creation.'),
+  editTeamTaskNode: route('POST', '/labs/{id}/team-task-tree/{nodeId}', 'B2a', treeNodeId, empty, EditTeamTaskNode, m.data(TeamTaskNode), 200, 'Creator or current lab manager; a linked task may only be moved by its initiator with full access. Version check; no cycles, cross-lab parents, or children of task leaves.'),
+  activateTeamTaskNode: route('POST', '/labs/{id}/team-task-tree/{nodeId}/activate', 'B2a', treeNodeId, empty, version.extend({ claimable: z.boolean().optional() }), m.data(TeamTaskNode), 200, 'Creator or lab manager. A draft with deliverable and acceptance criteria becomes one existing collaboration task using explicit self-allocation, invitation, or open claim. Atomic conversion; exact retry returns the same task.'),
+  placeTeamTask: route('POST', '/labs/{id}/team-task-tree/place', 'B2a', id, empty, z.strictObject({ taskId: m.Id, parentId: m.Id.nullable() }), m.data(TeamTaskNode), 201, 'Existing task initiator with full task access. Attach one leaf to a same-lab direction, project, or root. Task visibility and all execution records remain governed by the task.'),
   availability: route('PATCH', '/me/availability', 'B2a', empty, empty, version.extend({ availability: m.Availability.nullable() }), m.data(m.Member), 200, 'Self; transaction checks member version, server replaces updatedAt.'),
   plans: route('GET', '/plans', 'B2a', empty, pagination.extend({ status: z.enum(['draft', 'confirmed', 'superseded', 'all']).default('draft') }), z.null(), m.page(m.PlanSummary).extend({ snapshot: m.Snapshot }), 200, 'Owner and lab only before sorting/page; newest createdAt then id descending. Default draft; confirmed moves out, status=confirmed/all explicitly retrieves history. No tasks created by reading.'),
   actionItems: route('GET', '/labs/{id}/action-items', 'B2a', id, pagination.extend({ kind: z.enum(['all', 'invitation_response', 'deliverable_review', 'change_response', 'execution_attention']).default('all') }), z.null(), m.page(m.ActionItem).extend({ snapshot: m.Snapshot }), 200, 'Current actor only; actionable pending invitation or latest submitted revision requiring review. ACL first; newest task createdAt/id. Recheck versions on commands.'),
