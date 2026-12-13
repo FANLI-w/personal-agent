@@ -159,7 +159,7 @@ export function DesktopWorkbench() {
   const supported = availability.supports(21);
   const teamCreationAvailable = supported && availability.supports(23) &&
     actor?.spaceKind === "laboratory";
-  const teamTreeAvailable = teamCreationAvailable && availability.supports(67);
+  const teamTreeAvailable = teamCreationAvailable && availability.supports(68);
   const read = useResearchRead(
     (signal) =>
       collectTaskInbox(

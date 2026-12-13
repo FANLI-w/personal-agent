@@ -132,6 +132,118 @@ it('hides another member topic and rejects unknown agents', { timeout: 30000 }, 
   expect((await s.call('createAssistantTopic', owner, { assistantId: 'missing_agent', title: '无效', summary: '无效' })).status).toBe(404)
 })
 
+it('hides a topic with withdrawn provenance across the index, details, history and replay', { timeout: 30000 }, async () => {
+  const s = await fixture(), owner = await s.member('owner'), other = await s.member('other')
+  const input = { assistantId: owner.agentId, title: '私有合成标题', summary: '私有合成摘要', context: '私有合成背景',
+    add: [{ section: 'decision', text: '私有合成条目' }] }
+  const key = randomUUID()
+  const created = await s.call('createAssistantTopic', owner, input, {}, entryView, key)
+  expect(created.status, created.text).toBe(201)
+  const topic = created.value.data
+  const params = { id: topic.id }
+  const direct = await s.call('createDirectConversation', owner, { contactId: owner.agentId })
+  expect(direct.status, direct.text).toBe(200)
+  const conversation = direct.value.data
+  const sent = await s.call('sendChatMessage', owner, { text: '合成来源消息' }, { id: conversation.id })
+  expect(sent.status, sent.text).toBe(201)
+  const source = sent.value.data.message
+
+  const ownerService = new ChatService(serviceFor(s.db, owner.id, s.config).c, s.config)
+  const otherService = new ChatService(serviceFor(s.db, other.id, s.config).c, s.config)
+  expect(topicReference(ownerService, owner.agentId, 'personal')?.topic).toMatchObject({ id: topic.id })
+  expect(topicReference(otherService, owner.agentId, 'personal')).toBeUndefined()
+
+  s.db.prepare('INSERT INTO assistant_topic_memory_sources VALUES (?,?)').run(topic.id, source.id)
+  expect(topicReference(ownerService, owner.agentId, 'personal')?.topic).toMatchObject({ id: topic.id })
+  const withdrawn = await s.call('withdrawChatMessage', owner, { expectedVersion: 1 }, { id: conversation.id, messageId: source.id })
+  expect(withdrawn.status, withdrawn.text).toBe(200)
+  expect(topicReference(ownerService, owner.agentId, 'personal', { includeIndex: true })).toBeUndefined()
+
+  const listed = await s.call('assistantTopics', owner, null, {}, `?assistantId=${owner.agentId}`)
+  expect(listed.value.data).toEqual([expect.objectContaining({ id: topic.id, title: '话题来源不可用', summary: '来源已撤回或无法读取' })])
+  const details = await s.call('assistantTopic', owner, null, params, entryView)
+  expect(details.value.data).toMatchObject({ id: topic.id, version: 1, context: '', entries: [], allowedActions: ['close'] })
+  const legacy = await s.call('assistantTopic', owner, null, params)
+  expect(AssistantTopic.parse(legacy.value.data).body).toEqual(AssistantTopicBody.parse({}))
+  const replay = await s.call('createAssistantTopic', owner, input, {}, entryView, key)
+  expect(replay.value.data).toEqual(details.value.data)
+  const history = await s.call('assistantTopicHistory', owner, null, params, entryView)
+  expect(history.value.data).toEqual({ topic: details.value.data, revisions: [] })
+  const legacyHistory = await s.call('assistantTopicHistory', owner, null, params)
+  expect(legacyHistory.value.data).toEqual({ topic: legacy.value.data, revisions: [] })
+  expect([listed, details, legacy, replay, history, legacyHistory].map(response => response.text).join('')).not.toContain('私有合成')
+
+  const edited = await s.call('updateAssistantTopic', owner, { expectedVersion: 1, summary: '更新' }, params)
+  expect(edited.status, edited.text).toBe(409)
+  const closed = await s.call('closeAssistantTopic', owner, { expectedVersion: 1 }, params, entryView)
+  expect(closed.value.data).toMatchObject({ state: 'closed', allowedActions: ['resume'], context: '', entries: [] })
+  const resumed = await s.call('resumeAssistantTopic', owner, { expectedVersion: 2 }, params, entryView)
+  expect(resumed.value.data).toMatchObject({ state: 'active', allowedActions: ['close'], context: '', entries: [] })
+  expect(closed.text + resumed.text).not.toContain('私有合成')
+  expect(s.db.prepare('SELECT title,summary,context FROM assistant_topics WHERE id=?').get(topic.id))
+    .toMatchObject({ title: input.title, summary: input.summary, context: input.context })
+  expect(s.db.prepare('SELECT text FROM assistant_topic_entries WHERE topic_id=?').get(topic.id)?.text).toBe(input.add[0]!.text)
+})
+
+it('filters individual withdrawn and revoked entries while keeping readable current and historical entries', { timeout: 30000 }, async () => {
+  const s = await fixture(), owner = await s.member('owner')
+  const direct = await s.call('createDirectConversation', owner, { contactId: owner.agentId })
+  expect(direct.status, direct.text).toBe(200)
+  const conversation = direct.value.data
+  const sent = await s.call('sendChatMessage', owner, { text: '合成条目来源' }, { id: conversation.id })
+  expect(sent.status, sent.text).toBe(201)
+  const source = sent.value.data.message
+  const created = await s.call('createAssistantTopic', owner, {
+    assistantId: owner.agentId, title: '个别条目权限', summary: '独立的标题和摘要',
+    body: { context: '独立的背景', decisions: [{ text: '单独撤销的结论' }, { text: '可读结论' }],
+      notes: [{ text: '带已撤回消息的笔记', sourceRefs: [source.id] }, { text: '可读笔记' }] },
+  })
+  expect(created.status, created.text).toBe(201)
+  const initial = AssistantTopic.parse(created.value.data)
+  const params = { id: initial.id }
+  // A legacy revision has no stable ids, so its obsolete projection must be filtered by section and content.
+  s.db.prepare('UPDATE assistant_topic_revisions SET document=? WHERE topic_id=? AND version=1').run(JSON.stringify(initial), initial.id)
+  const edited = await s.call('updateAssistantTopic', owner, {
+    expectedVersion: 1, body: { ...initial.body, decisions: [initial.body.decisions[1]!] },
+  }, params)
+  expect(edited.status, edited.text).toBe(200)
+  const before = await s.call('updateAssistantTopic', owner, { expectedVersion: 2, add: [
+    { section: 'decision', text: '带已撤回消息的结论', sourceMessageId: source.id },
+    { section: 'next', text: '可回顾的步骤' },
+  ] }, params, entryView)
+  expect(before.status, before.text).toBe(200)
+  const sourced = before.value.data.entries.find((entry: { text: string }) => entry.text === '带已撤回消息的结论')
+  const resolved = before.value.data.entries.find((entry: { text: string }) => entry.text === '可回顾的步骤')
+  expect(sourced).toBeDefined()
+  const advanced = await s.call('updateAssistantTopic', owner, { expectedVersion: 3,
+    replace: [{ id: sourced.id, text: '带已撤回消息的修订' }], retire: [{ id: resolved.id, resolution: 'done' }],
+  }, params, entryView)
+  expect(advanced.status, advanced.text).toBe(200)
+  const withdrawn = await s.call('withdrawChatMessage', owner, { expectedVersion: 1 }, { id: conversation.id, messageId: source.id })
+  expect(withdrawn.status, withdrawn.text).toBe(200)
+
+  const service = new ChatService(serviceFor(s.db, owner.id, s.config).c, s.config)
+  expect(topicReference(service, owner.agentId, 'personal')?.topic?.decisions).toEqual(['可读结论'])
+  const detail = await s.call('assistantTopic', owner, null, params, entryView)
+  expect(detail.value.data).toMatchObject({ context: '独立的背景', title: '个别条目权限', entries: [
+    expect.objectContaining({ text: '可读结论', status: 'active' }),
+    expect.objectContaining({ id: resolved.id, text: '可回顾的步骤', status: 'resolved' }),
+  ] })
+  const legacy = await s.call('assistantTopic', owner, null, params)
+  expect(legacy.value.data.body).toMatchObject({ decisions: [{ text: '可读结论', status: 'confirmed' }], notes: [expect.objectContaining({ text: '可读笔记' })] })
+  for (const query of ['', entryView]) {
+    const history = await s.call('assistantTopicHistory', owner, null, params, query)
+    expect(history.status, history.text).toBe(200)
+    expect(history.value.data.revisions.map((revision: { version: number }) => revision.version)).toEqual([1, 2, 3, 4])
+    expect(history.text).toContain('可读结论')
+    expect(history.text).toContain('可回顾的步骤')
+    expect(history.text).not.toContain('单独撤销的结论')
+    expect(history.text).not.toContain('带已撤回消息')
+  }
+  expect(s.db.prepare('SELECT text,status FROM assistant_topic_entries WHERE id=?').get(sourced.id))
+    .toMatchObject({ text: '带已撤回消息的修订', status: 'active' })
+})
+
 it('exposes the fresh active topic and only asks for an index when requested', { timeout: 30000 }, async () => {
   const s = await fixture(), owner = await s.member('owner')
   const created = await s.call('createAssistantTopic', owner, { assistantId: owner.agentId, title: '实验讨论', summary: '结晶条件', add: [{ section: 'next', text: '补充对照组' }, { section: 'open_question', text: '温度上限' }] })
@@ -279,6 +391,11 @@ it('reads the active topic slices from entries and keeps the old caps', { timeou
 
 it('applies curator verbs by short id and returns current entries', { timeout: 30000 }, async () => {
   const s = await fixture(), owner = await s.member('owner')
+  const direct = await s.call('createDirectConversation', owner, { contactId: owner.agentId })
+  expect(direct.status, direct.text).toBe(200)
+  const sent = await s.call('sendChatMessage', owner, { text: '固定随机种子' }, { id: direct.value.data.id })
+  expect(sent.status, sent.text).toBe(201)
+  const sourceMessageId = sent.value.data.message.id
   const created = await s.call('createAssistantTopic', owner, {
     assistantId: owner.agentId, title: 'A17', summary: '校对',
     context: '第三轮',
@@ -294,7 +411,7 @@ it('applies curator verbs by short id and returns current entries', { timeout: 3
     topicId: topic.id, baseVersion: 1, title: 'A17 校对', summary: '校对缺失值',
     body: {
       context: '第四轮',
-      add: [{ section: 'decision', text: '固定随机种子', sourceMessageId: 'msg_synthetic' }],
+      add: [{ section: 'decision', text: '固定随机种子', sourceMessageId }],
       replace: [{ id: 'n1', text: '补跑并核对' }],
       retire: [{ id: 'c1', resolution: 'obsolete' }],
     },
@@ -313,7 +430,7 @@ it('applies curator verbs by short id and returns current entries', { timeout: 3
   const rows = s.db.prepare('SELECT section,text,status,resolution,source_id FROM assistant_topic_entries WHERE topic_id=? ORDER BY section,position')
     .all(topic.id).map(row => ({ ...row }))
   expect(rows).toContainEqual({ section: 'constraint', text: '不出组', status: 'resolved', resolution: 'obsolete', source_id: null })
-  expect(rows).toContainEqual({ section: 'decision', text: '固定随机种子', status: 'active', resolution: null, source_id: 'msg_synthetic' })
+  expect(rows).toContainEqual({ section: 'decision', text: '固定随机种子', status: 'active', resolution: null, source_id: sourceMessageId })
   expect(rows).toContainEqual({ section: 'next', text: '补跑并核对', status: 'active', resolution: null, source_id: null })
 })
 

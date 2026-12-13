@@ -92,6 +92,8 @@ test("the task menu offers both creation paths and existing plan links still res
   assert.doesNotMatch(page, /PlanningAgent|继续计划讨论/);
   assert.doesNotMatch(page, /label: "和个人助理讨论"/);
   assert.match(page, /disabled: !teamCreationAvailable/);
+  assert.match(page, /teamTreeAvailable = teamCreationAvailable && availability\.supports\(68\)/);
+  assert.match(page, /treeAvailable=\{teamTreeAvailable\}/);
   assert.match(page, /key === "personal" \|\| key === "research"/);
   assert.match(page, /researchApi\("createPersonalWorkTask"/);
   assert.match(page, /researchApi\("createPlan"/);
