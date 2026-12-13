@@ -3952,3 +3952,11 @@ HTTP 回归通过真实上传接口和正常附件回复，使用截图原话创
 ## 2026-12-13 · Windows 1.0.28 发布准备
 
 集成提交 `fa53f628` 纳入 [PR #359](https://github.com/luoyan96/personal-agent/pull/359)、[PR #358](https://github.com/luoyan96/personal-agent/pull/358)、[PR #360](https://github.com/luoyan96/personal-agent/pull/360)。配套 API 与 worker 使用契约 0.68.0、数据库迁移 055。本批准备客户端版本。稳定更新清单、隔离启动、配套后台和真实账号体验以各自的核验记录为准。
+
+## 2026-12-13 · Windows 1.0.28 正式发布与广州后台
+
+- [PR #360](https://github.com/luoyan96/personal-agent/pull/360) 合入 `ac2a2af14e7dc5e74e3bcb58130fd1eb9f5899b3`。广州 API 与 worker 于北京时间 20:54:38 切换至此版本，契约 0.68.0，生产库执行迁移 055。迁移前完成备份。迁移前后 146 张业务表核对一致，迁移后共 148 张表，完整性和外键校验通过。服务健康检查通过，API 与 worker 的重启计数均为 0，匿名受保护请求返回 401。部署隔离检查 169 项通过、1 项跳过。
+- 集成源码本机完整检查 1,397 项通过、2 项跳过，使用合成模型。版本 [PR #361](https://github.com/luoyan96/personal-agent/pull/361) 首次 Windows Foundation 检查的整理器用例超时，Windows 复跑通过。独立 Windows 安装包 CI 和隔离启动也通过。[Foundation 检查](https://github.com/luoyan96/personal-agent/actions/runs/49109506122) · [Windows 打包检查](https://github.com/luoyan96/personal-agent/actions/runs/49109506125)
+- [GitHub 正式发布](https://github.com/luoyan96/personal-agent/releases/tag/v1.0.28) 于北京时间 21:04:15 公开为 Latest。版本标签对应 `9ca5b9ff3372ef3e6d943cf63217496b24a0bfe4`，与本地打包提交 `0150767466c244c8b425c3e2ec2424a2eb90795f` 的源码树相同。四份公开附件的大小和 SHA-256 均与本地核对一致。匿名下载的更新清单和差分块逐字节核对通过。公开核验脚本首次仍读取旧版版本号断言，修正后复跑通过。
+- 安装包为 425,321,225 字节，SHA-256 `3df2ccfd2a8c5d3232247841c99db6cdcf24fac5db9cd7d5b46c05d69ec1bd2d`，未签署 Authenticode。重新生成差分块、解包核对客户端及内置运行时、7 项更新测试和隔离启动通过。保留与 1.0.27 同样的重复日志初始化记录。托管版本 Windows 检查通过，独立下载托管归档在多次超时后停止，本次发布使用已完整核验的本地同源码树成品。已经复制并核对本机下载目录中的安装包。实际安装升级、真实账号和厂商模型尚待验收。
+- 构建、部署及公网核验回执保存在 Git 外 `D:/deepseek-agent/.runtime/deepchat-release-1.0.28/`。
