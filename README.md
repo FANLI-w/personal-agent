@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://deepchat.acceptcat.com/">产品官网</a>
-  · <a href="https://github.com/luoyan96/personal-agent/releases/download/v1.0.28/DeepChat_1.0.28.exe">下载 Windows 版 · 1.0.28</a>
+  · <a href="https://deepchat.acceptcat.com/download/DeepChat_1.0.28.exe">下载 Windows 版 · 1.0.28</a>
   · <a href="https://deepchat.acceptcat.com/download/DeepChat-0.4.0-preview-arm64.apk">下载 Android ARM64 预览版 · 0.4.0</a>
   · <a href="#四个模块">四个模块</a>
   · <a href="#第一次使用">第一次使用</a>
