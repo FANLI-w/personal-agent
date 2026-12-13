@@ -2,6 +2,7 @@ import type { AssistantTopicState } from '@research-agent-platform/contracts'
 import type { ChatService } from './chat.js'
 import { chatInputTokenBound, chatReplyTokenReserve } from './chat-model-input.js'
 import { topicRelationshipSourcesCurrent } from './assistant-relationship-memory.js'
+import { topicEntryVisibility } from './assistant-topics.js'
 import { topicEntries, topicSlices, type StoredEntry, type TopicSlices } from './topic-store.js'
 
 /**
@@ -110,7 +111,8 @@ export function topicReference(s: ChatService, assistantId: string, conversation
     const continuation = auto
       ? !prior || Number(active.version) === 1 || prior.ids.includes(String(active.id)) || touched
       : true
-    reference.topic = contextOf(active, topicEntries(s.db, active.id), continuation || review, review)
+    const entries = topicEntries(s.db, active.id).filter(topicEntryVisibility(s).entry)
+    reference.topic = contextOf(active, entries, continuation || review, review)
   }
   if (options.includeIndex) {
     const rows = s.db.prepare("SELECT id,title,summary,state,count(*) OVER () AS total FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state IN ('active','paused') ORDER BY last_active_at DESC,id DESC LIMIT ?")
@@ -125,8 +127,8 @@ export function topicReference(s: ChatService, assistantId: string, conversation
 }
 
 /** The index is optional reference: it must fit its own cap and leave the reply reserve. */
-export function fitTopicIndex(system: string, prompt: string, index: { entries: TopicIndexEntry[]; omitted: number }, maxTokens: number) {
-  const instructions = system + '\n' + topicIndexSystem
+export function fitTopicIndex(system: string, prompt: string, index: { entries: TopicIndexEntry[]; omitted: number }, maxTokens: number, legacyInstructions = true) {
+  const instructions = legacyInstructions ? system + '\n' + topicIndexSystem : system
   const baseCost = chatInputTokenBound(system, prompt)
   const reserve = chatReplyTokenReserve(system, prompt, maxTokens)
   let entries = index.entries.slice(), omitted = index.omitted

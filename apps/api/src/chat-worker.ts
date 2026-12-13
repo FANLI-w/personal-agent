@@ -30,7 +30,7 @@ import { callExternalAgent, externalAgentSystem, type ExternalAgentCall } from '
 import { currentTurnText,registerChatCall,saveChatDelta } from './continuous-chat.js'
 import { personalMemoryContext } from './personal-memories.js'
 import { personalAssistantSystem,PersonalAssistantOutput,assistantPeople,assistantTeamAgents,rankedAssistantCandidates,assistantComplexRequest,delegateWork,AssistantBudgetError,assistantProjectSystem,assistantProjectCompactSystem,assistantProjectDecisionSystem,assistantProjectEntrySources,minimalProjectEntrySources,admitProjectEntrySources } from './personal-assistant.js'
-import { assemblePersonalAssistant, personalAssistantPromptBundle } from './personal-assistant-prompt.js'
+import { ownerAssistantSystem } from './personal-assistant-prompt.js'
 import {createAssistantProject,resolveAssistantProjectDecision} from './assistant-projects.js'
 import {projectExecutionInput,projectExecutionSystem} from './assistant-project-actions.js'
 import {intakeRecoverySystem,queueIntakeOutputRecovery} from './intake-output-recovery.js'
@@ -195,7 +195,7 @@ export class ChatWorker {
           return job
         }
       }
-      // 规则按会话归属取：群聊用群所属课题组，私聊与个人会话只有平台规则。开关关闭即恢复旧行为。
+      // 规则按会话归属取：群聊用群所属课题组，私聊用平台与本人的规则。开关关闭即恢复旧行为。
       let conversationRules:ReturnType<typeof conversationRulesContext>|null=null
       try{conversationRules=(this.config.constitutionRules||group.kind==='group')&&!input.externalAgent?conversationRulesContext(this.db,{id:group.id,kind:group.kind,labId:group.labId},s.c.actor.id):null}
       catch(error){if(!(error instanceof Error)||error.message!=='BUDGET_EXCEEDED')throw error;turn.status='failed';turn.failure='BUDGET_EXCEEDED';turn.version++;turn.updatedAt=instant();s.saveTurn(turn);return null}
@@ -207,7 +207,7 @@ export class ChatWorker {
       const projectDecisionSuffix=()=> (input.assistantMode==='coordinate'||input.fileSource)&&projectSources?.projects.some(p=>p.commitments.some(c=>['blocked','waiting'].includes(c.status)))?'\n'+assistantProjectDecisionSystem:''
       const ownerDialogue = relationshipTurn(s, group, turn.agentContactId, input)
       const useScopedMemory = ownerDialogue && !workbenchRequest
-      let system:string,prompt:string,assistantStickers=false,detailedPersona:string|undefined,expandedRoleProfile=false
+      let system:string,prompt:string,assistantStickers=false,detailedPersona:string|undefined,expandedRoleProfile=false,ownerPrompt=false
       const external=input.externalAgent?externalForChat(s,turn.agentContactId):null
       if(input.externalAgent&&!external)throw new ApiError('FORBIDDEN')
       if(external){
@@ -251,20 +251,10 @@ export class ChatWorker {
         if(personal.records.length||agentContext.memories.length)console.log(`CHAT_MEMORY conversation=${group.id} ${lifecycleReceipt({preference:personal.records.length+agentContext.memories.length,turn:1})} omitted=${personal.omitted}`)
         const required=new Set(input.continuous?.messageIds??[turn.inputMessageId]),recent=recentDialogue(s,group.id,input.inputSequence,[...required]),notes=olderDialogue(s,group.id,input.inputSequence,recent,current),tasks=dialogueTaskState(s,group,current)
         let layers:DialogueLayers={messages:[],notes:{method:'source_quotes',scope:'current_conversation',summary:[],recalled:[]},tasks:[]}
-        const assembled = !input.assistantProjectEntry&&!input.fileSource&&!complex&&!projectSources&&Boolean(rulesSuffix)
-        if(assembled){
-          system=assemblePersonalAssistant({
-            bundle:personalAssistantPromptBundle,
-            data:{currentRequest:current},
-            persona:agentContext.agent.profile.personality,
-            platform:rulesSuffix.trim(),
-          }).system
-        }else{
-          system=personalAssistantSystem+'\n'+conversationDialoguePolicy.owner+(complex?'\nComplex work: JSON {kind:"team",title:string,contactIds:[listed_ID]}. Save only a proposal. Owner confirms group creation; humans and Agent owners accept independently. No automatic execution or material sharing.':'')
-        }
+        system=personalAssistantSystem+'\n'+conversationDialoguePolicy.owner+(complex?'\nComplex work: JSON {kind:"team",title:string,contactIds:[listed_ID]}. Save only a proposal. Owner confirms group creation; humans and Agent owners accept independently. No automatic execution or material sharing.':'')
         if(input.assistantProjectEntry)system+='\n'+assistantProjectCompactSystem
-        if(!assembled)system+=rulesSuffix
-        const baseSystem=system,contextSystem=(selection:DialogueLayers)=>baseSystem+projectDecisionSuffix()+(selection.notes.summary.length||selection.notes.recalled.length||selection.tasks.length?'\n'+dialogueContextSystem:assembled?'':'\nAnswer currentRequest only; forwarded names may differ from the sender.')
+        system+=rulesSuffix
+        const baseSystem=system,contextSystem=(selection:DialogueLayers)=>baseSystem+projectDecisionSuffix()+(selection.notes.summary.length||selection.notes.recalled.length||selection.tasks.length?'\n'+dialogueContextSystem:'\nAnswer currentRequest only; forwarded names may differ from the sender.')
         system=contextSystem(layers)
         const candidates=rankedAssistantCandidates(s,current),shown:typeof candidates=[]
         const profile=modelAgentProfile(agentContext.agent,true)
@@ -320,10 +310,13 @@ export class ChatWorker {
         ? currentHabit(this.db, s.c.actor.id, group.kind === 'group' ? group.id : '').content : ''
       const contactColumns=['id','displayName','identity','availability','profile']
       const selectedTasks=input.context.filter(ref=>ref.kind==='task').map(ref=>s.c.task(ref.ref.id))
-      system=group.kind==='group'?groupAssistantSystem:input.dailyChat?dailyChatSystem:chatModelSystem({group:group.kind==='personal'&&agentContext.agent.profile.role==='coordinator',inviteContact:false,inviteTask:false,runTask:false})
+      let conversationSystem=group.kind==='group'?groupAssistantSystem:input.dailyChat?dailyChatSystem:chatModelSystem({group:group.kind==='personal'&&agentContext.agent.profile.role==='coordinator',inviteContact:false,inviteTask:false,runTask:false})
       if (input.dailyChat && group.kind!=='group' && !input.scheduledFollowupId) {
-        system += '\n' + (consultation ? conversationDialoguePolicy.consultation : conversationDialoguePolicy.owner)
+        conversationSystem += '\n' + (consultation ? conversationDialoguePolicy.consultation : conversationDialoguePolicy.owner)
       }
+      // Per-turn protocols also apply to the owner prompt. In particular, an
+      // ordinary desktop send can still carry the project intake protocol.
+      system=''
       if(input.scheduledFollowupId)system+='\nThe latest service message is an explicitly owner-authorized scheduled instruction. Execute that instruction within the provided conversation text only, and return the result conversationally. It does not grant web browsing, tools, filesystem access, business mutations, contact creation, or further scheduling. State any missing inputs/access plainly; never claim to have performed actions outside this scope.'
       if(input.assistantProjectEntry)system+='\n'+(input.fileSource?assistantProjectCompactSystem:assistantProjectSystem)
       if(input.personalFileDelegation&&!input.continuous?.structuredSuppressed&&!workbenchRequest)system+='\n'+fileDelegationSystem
@@ -347,9 +340,9 @@ export class ChatWorker {
       if(document)system+=fileChatSystem
       const notes=input.dailyChat?olderDialogue(s,group.id,input.inputSequence,messages,currentTurnText(s,turn.id),input.fileSource?.messageId):undefined,tasks=input.dailyChat&&group.kind!=='group'&&!consultation?dialogueTaskState(s,group,currentTurnText(s,turn.id)):[]
       let layers:DialogueLayers={messages:[],notes:{method:'source_quotes',scope:'current_conversation',summary:[],recalled:[]},tasks:[]}
-      system+=rulesSuffix
-       let baseSystem = system
-       const contextSystem=(selection:DialogueLayers)=>baseSystem+projectDecisionSuffix()+(selection.notes.summary.length||selection.notes.recalled.length||selection.tasks.length?'\n'+dialogueContextSystem:'')
+      const turnSystem=system
+      let baseSystem=conversationSystem+turnSystem+rulesSuffix
+      const contextSystem=(selection:DialogueLayers)=>baseSystem+projectDecisionSuffix()+(selection.notes.summary.length||selection.notes.recalled.length||selection.tasks.length?'\n'+dialogueContextSystem:'')
       system=contextSystem(layers)
       // Lossless rows: budget selection may omit an oldest DAILY message, never
       // trim a retained message/profile/memory. Collaboration keeps its window.
@@ -371,7 +364,15 @@ export class ChatWorker {
         if(currentBatch.length!==required.size){turn.status='failed';turn.failure='INPUT_CHANGED';turn.version++;turn.updatedAt=instant();s.saveTurn(turn);return null}
         let base=serialize(currentBatch,input.inputSequence>currentBatch.length)
         const minimumOutput=chatReplyTokenReserve(system,base,input.budget.maxTokens)
-        if (ownerDialogue) {
+        if (ownerDialogue && !page && !library && !workbenchRequest && conversationRules?.text) {
+          const ownerBase=ownerAssistantSystem(conversationRules.text)+turnSystem
+          if (input.budget.maxTokens - chatInputTokenBound(ownerBase+projectDecisionSuffix(), base) >= minimumOutput) {
+            ownerPrompt=true
+            baseSystem=ownerBase
+            system=contextSystem(layers)
+          }
+        }
+        if (ownerDialogue && !ownerPrompt) {
           const companionSystem = system + '\n' + ownerAssistantChatSystem
           if (input.budget.maxTokens - chatInputTokenBound(companionSystem, base) >= minimumOutput) {
             baseSystem += '\n' + ownerAssistantChatSystem
@@ -457,18 +458,18 @@ export class ChatWorker {
       }
       // Topic context is optional. Keep existing sources and the reply reserve
       // in place, and never include it in group, remote, tool or scheduled work.
-      if(!external && topicMemoryTurn(input)) {
+      if(ownerDialogue && !input.pageContext && !workbenchRequest) {
         const indexWanted=topicIndexWanted(this.db,group.id)
         const reference=topicReference(s,turn.agentContactId,group.kind,{now:this.clock(),includeIndex:indexWanted,conversationId:group.id,sequence:input.inputSequence,query:currentTurnText(s,turn.id)})
         if(reference?.topic){
           const withTopic=JSON.stringify({...JSON.parse(prompt),currentTopic:reference.topic})
-          const topicInstructions=system+'\n'+topicSystem
+          const topicInstructions=ownerPrompt?system:system+'\n'+topicSystem
           if(withTopic.length<=100000&&input.budget.maxTokens-chatInputTokenBound(topicInstructions,withTopic)>=chatReplyTokenReserve(system,prompt,input.budget.maxTokens)){
             prompt=withTopic;system=topicInstructions;input.relationshipTopicIds=[reference.topic.id];console.log(`${topicReceipt(reference.topic)} index=${indexWanted?'on':'off'} conversation=${group.id}`)
           }
         }
         if(reference?.index){
-          const fitted=fitTopicIndex(system,prompt,reference.index,input.budget.maxTokens)
+          const fitted=fitTopicIndex(system,prompt,reference.index,input.budget.maxTokens,!ownerPrompt)
           if(fitted){prompt=fitted.prompt;system=fitted.system;input.relationshipTopicIds=[...new Set([...(input.relationshipTopicIds??[]),...fitted.entries.map(entry=>entry.id)])];console.log(`${topicIndexReceipt(fitted)} conversation=${group.id}`)}
           else console.log(`CHAT_TOPIC mode=index-skip entries=${reference.index.entries.length} budget=${input.budget.maxTokens} conversation=${group.id}`)
         }
@@ -489,7 +490,7 @@ export class ChatWorker {
       }
       // Conversation guidance can use spare room after the current request,
       // its selected sources, the response protocol and ordinary reply reserve.
-      if(!external&&input.dailyChat&&!input.scheduledFollowupId&&!input.projectExecution&&!input.intakeOutputLimitRecovery&&!turn.purpose){
+      if(!ownerPrompt&&!external&&input.dailyChat&&!input.scheduledFollowupId&&!input.projectExecution&&!input.intakeOutputLimitRecovery&&!turn.purpose){
         const styledSystem=system+'\n'+conversationDialogueStyle
         const replyReserve=chatReplyTokenReserve(system,prompt,input.budget.maxTokens)
         if(input.budget.maxTokens-chatInputTokenBound(styledSystem,prompt)>=replyReserve)system=styledSystem

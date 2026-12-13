@@ -9,26 +9,22 @@ const check = process.argv.includes('--check')
 
 const read = path => readFileSync(resolve(root, path), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
 const manifest = JSON.parse(read('prompts/personal-assistant/manifest.json'))
-if (manifest.id !== 'personal-assistant' || !Number.isSafeInteger(manifest.version) || !Array.isArray(manifest.modes) || !manifest.modes.includes('owner')) {
+if (manifest.id !== 'personal-assistant' || !Number.isSafeInteger(manifest.version) || manifest.version < 1 || !Array.isArray(manifest.layers)) {
   throw new Error('Invalid personal-assistant prompt manifest')
 }
-const layer = id => {
-  const value = manifest.layers?.find(item => item.id === id)
-  if (!value) throw new Error(`Missing prompt layer ${id}`)
-  return value
-}
-const contractLayer = layer('contract')
-const modeLayer = layer('mode')
-const personaLayer = layer('persona')
-if (!contractLayer.path || !modeLayer.path || !personaLayer.fallback) throw new Error('Prompt layer paths are incomplete')
-for (const path of [contractLayer.path, modeLayer.path, personaLayer.fallback]) {
-  if (!existsSync(resolve(root, path))) throw new Error(`Missing prompt source ${path}`)
+const compile = id => {
+  const layers = manifest.layers.filter(layer => layer.id === id)
+  if (layers.length !== 1) throw new Error(`Expected one prompt layer ${id}`)
+  const { path, maxBytes } = layers[0]
+  if (typeof path !== 'string' || !Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error(`Invalid prompt layer ${id}`)
+  const content = read(path).trim().replace(/^#{1,6} +/gm, '')
+  if (!content || Buffer.byteLength(content, 'utf8') > maxBytes) throw new Error(`Empty or oversized prompt layer ${id}`)
+  return content
 }
 const bundle = {
-  manifest,
-  contract: read(contractLayer.path).trim(),
-  mode: read(modeLayer.path).trim(),
-  persona: read(personaLayer.fallback).trim(),
+  version: manifest.version,
+  contract: compile('contract'),
+  owner: compile('owner'),
 }
 const digest = createHash('sha256').update(JSON.stringify(bundle)).digest('hex')
 const generated = `// Generated from prompts/personal-assistant. Do not edit.\n`
