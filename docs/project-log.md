@@ -3948,3 +3948,7 @@ HTTP 回归通过真实上传接口和正常附件回复，使用截图原话创
 - [PR #360](https://github.com/luoyan96/personal-agent/pull/360) 从任务树 `ac9c1647` 和个人助理整合 `eb823811` 开始验证。个人待办沿用契约 0.67.0 的协议，任务树升至契约 0.68.0，迁移 055 新增任务树表及索引，迁移 054 内容保持原样。桌面只在兼容的课题组服务显示任务树，契约 0.67.0 的待办服务仍显示现有团队任务列表。
 - 本地冻结安装、根构建及更新后的 OpenAPI 与合成示例校验通过。API 与共享协议定向检查 33 项通过，覆盖树、旧库迁移、群治理、话题、助理提示词及契约。另在规则开启和关闭时通过 2 项实际 HTTP/SQLite 的桌面待办用例。模型响应为合成。任务页客户端 117 项通过。日志在 Git 外 `D:/deepseek-agent/.runtime/team-task-hierarchy-integration-20261213/`。
 - 最近核实的广州 API 与 worker 为 `33657706`、契约 0.66.0、迁移 054。候选待配套部署与客户端发布。真实账号、厂商模型和安装后体验需分别验收。
+
+## 2026-12-13 · Windows 1.0.28 发布准备
+
+集成提交 `fa53f628` 纳入 [PR #359](https://github.com/luoyan96/personal-agent/pull/359)、[PR #358](https://github.com/luoyan96/personal-agent/pull/358)、[PR #360](https://github.com/luoyan96/personal-agent/pull/360)。配套 API 与 worker 使用契约 0.68.0、数据库迁移 055。本批准备客户端版本。稳定更新清单、隔离启动、配套后台和真实账号体验以各自的核验记录为准。
