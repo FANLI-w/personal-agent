@@ -4,20 +4,26 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import ts from "typescript";
 import * as team from "../src/research/research-team.ts";
-const source = await readFile(
-  new URL("../src/research/team-progress.ts", import.meta.url),
-  "utf8",
-);
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS },
-}).outputText;
-const mod = { exports: {} };
-vm.runInThisContext("(function(module,exports,require){" + compiled + "\n})")(
-  mod,
-  mod.exports,
-  () => team,
-);
-const { collectTeamWorkspace, teamDirections } = mod.exports;
+async function loadTeamModule(name) {
+  const source = await readFile(
+    new URL(`../src/research/${name}.ts`, import.meta.url),
+    "utf8",
+  );
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const mod = { exports: {} };
+  vm.runInThisContext("(function(module,exports,require){" + compiled + "\n})")(
+    mod,
+    mod.exports,
+    () => team,
+  );
+  return mod.exports;
+}
+const teamProgress = await loadTeamModule("team-progress");
+const { collectTeamWorkspace, teamDirections } = teamProgress;
+const { collectTeamTaskTree, teamTaskForest, filterTeamTaskForest, teamParentOptions } =
+  await loadTeamModule("team-task-tree");
 const row = (id, planId, status = "unassigned", extra = {}) => ({
   task: planId
     ? { id, planId, title: id, status, dependencies: [] }
@@ -53,7 +59,7 @@ test("team rows expand first and establish the exact controlled route before mou
     "./store": { useResearchStore: selector => selector({ generation: 1, actor: { spaceKind: "laboratory", member: { id: "member_1", labId: "lab_1" } } }) },
     "./useResearchRead": { useResearchRead: (_read, key) => ({ data: key.startsWith("team-progress-members") ? { data: [] } : { data: [taskRow], summary: { total: 1, awaitingReview: 0, accepted: 0 } }, refresh: async () => {} }) },
     "./research-team": team,
-    "./team-progress": mod.exports,
+    "./team-progress": teamProgress,
     "./workspace-labels": { workspaceStatusLabel: { in_progress: "进行中" } },
     "./TaskWorkspace": { TaskWorkspace: "TaskWorkspace", TaskReadNotice: "TaskReadNotice", WorkspaceTaskDetail: "WorkspaceTaskDetail" },
     "./TaskWeekSchedule": { taskDate: () => "2026-11-26", taskDeadline: () => undefined },
@@ -213,4 +219,71 @@ test("summary-only completed tasks have unknown review progress, never a mislead
     teamDirections([row("full", "p", "completed")])[0].progressVisible,
     true,
   );
+});
+
+const treeNode = (id, parentId = null, kind = "direction", title = id, taskId = null) => ({
+  id, parentId, kind, title, taskId,
+});
+
+test("a task tree joins visible task cards using the exact workspace snapshot", async () => {
+  const signal = new AbortController().signal;
+  const nodes = [treeNode("direction"), treeNode("project", "direction", "project")];
+  const queries = [];
+  const result = await collectTeamTaskTree(async (query, receivedSignal) => {
+    assert.equal(receivedSignal, signal);
+    queries.push(query);
+    return query.cursor ? page(nodes.slice(1)) : page(nodes.slice(0, 1), "second");
+  }, snapshot.token, signal);
+  assert.deepEqual(queries, [
+    { limit: 100, snapshot: snapshot.token, cursor: undefined },
+    { limit: 100, snapshot: snapshot.token, cursor: "second" },
+  ]);
+  assert.deepEqual(result, { nodes, truncated: false });
+  await assert.rejects(collectTeamTaskTree(async () => ({
+    ...page(nodes),
+    snapshot: { token: "different-revision" },
+  }), snapshot.token, signal), /变化/);
+});
+
+test("a partial page cannot present an orphaned task or project as a root", () => {
+  const forest = teamTaskForest([
+    treeNode("missing-parent-subtree", "missing"),
+    treeNode("child-of-missing-parent", "missing-parent-subtree", "task"),
+    treeNode("direction"),
+    treeNode("actual-child", "direction", "task"),
+  ]);
+  assert.deepEqual(forest.map(({ node }) => node.id), ["direction"]);
+  assert.deepEqual(forest[0].children.map(({ node }) => node.id), ["actual-child"]);
+});
+
+test("a matching task retains its ancestor path and cannot bypass current filters", () => {
+  const forest = teamTaskForest([
+    treeNode("direction"),
+    treeNode("project", "direction", "project"),
+    treeNode("task_node", "project", "task", "Calibration notes", "task"),
+    treeNode("private_node", "project", "task", "Calibration log", "private"),
+    treeNode("draft", "project", "task", "Create Calibration checklist"),
+  ]);
+  const settings = {
+    rows: new Map([["task", row("task", "plan")]]),
+    draftMatches: () => false,
+    search: "calibration",
+    parentId: "project",
+    filterTasks: true,
+  };
+  const filtered = filterTeamTaskForest(forest, settings);
+  assert.deepEqual(filtered.map(({ node }) => node.id), ["direction"]);
+  assert.deepEqual(filtered[0].children.map(({ node }) => node.id), ["project"]);
+  assert.deepEqual(filtered[0].children[0].children.map(({ node }) => node.id), ["task_node"]);
+});
+
+test("moving a container offers ancestors and sibling branches without offering a cycle", () => {
+  const options = teamParentOptions([
+    treeNode("direction"),
+    treeNode("project", "direction", "project"),
+    treeNode("child", "project", "direction"),
+    treeNode("task", "direction", "task"),
+    treeNode("other_project", "direction", "project"),
+  ], "project");
+  assert.deepEqual(options.map(({ value }) => value), ["", "direction", "other_project"]);
 });

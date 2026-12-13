@@ -1,7 +1,8 @@
 import { Alert, Button, Drawer, Input, Segmented, Select } from "antd";
+import type { TeamTaskNodeModel } from "@research-agent-platform/contracts";
 import { DownOutlined, FilterOutlined, RightOutlined } from "@ant-design/icons";
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { researchApi } from "./api";
+import { researchApi, ResearchApiError } from "./api";
 import { useResearchStore } from "./store";
 import { useResearchRead } from "./useResearchRead";
 import {
@@ -22,6 +23,8 @@ import { transientReadFailure } from "./read-errors";
 import { TaskWeekSchedule, taskDate, taskDeadline, taskSchedule } from "./TaskWeekSchedule";
 import { TaskDeliveryDownload } from "./TaskDeliveryDownload";
 import { deliveryDisplaySummary } from "./task-delivery-command";
+import { TeamTaskTree } from "./TeamTaskTree";
+import { collectTeamTaskTree, teamParentOptions } from "./team-task-tree";
 
 type Filter = "all" | "review" | "deadline";
 
@@ -32,6 +35,9 @@ export function ResearchTeamWorkbench({
   onSelectTask,
   layout,
   detailOpen,
+  treeAvailable,
+  rootCreationRequested,
+  onRootCreationHandled,
 }: {
   onCreate?: () => void;
   refresh?: number;
@@ -39,10 +45,14 @@ export function ResearchTeamWorkbench({
   onSelectTask: (id?: string, detail?: boolean) => void;
   layout: "list" | "week";
   detailOpen: boolean;
+  treeAvailable: boolean;
+  rootCreationRequested?: TeamTaskNodeModel["kind"];
+  onRootCreationHandled: () => void;
 }) {
   const actor = useResearchStore((s) => s.actor),
     generation = useResearchStore((s) => s.generation);
   const laboratory = actor?.spaceKind === "laboratory";
+  const treeMode = treeAvailable && layout === "list";
   const [scope, setScope] = useState<"lab" | "mine">("lab");
   const [filter, setFilter] = useState<Filter>("all");
   const [stage, setStage] = useState("all");
@@ -53,17 +63,39 @@ export function ResearchTeamWorkbench({
   const [closed, setClosed] = useState<Set<string>>(() => new Set());
   const [filtersOpen, setFiltersOpen] = useState(false);
   const read = useResearchRead(
-    (signal) =>
-      collectTeamWorkspace(
-        (query, signal) =>
-          researchApi("researchWorkspace", {
+    async (signal) => {
+      const readWorkspace = async () => {
+        const workspace = await collectTeamWorkspace(
+          (query, signal) =>
+            researchApi("researchWorkspace", {
+              params: { id: actor!.member.labId },
+              query: { scope, ...query },
+              signal,
+            }),
+          signal,
+        );
+        if (!treeMode) return { ...workspace, tree: undefined };
+        const tree = await collectTeamTaskTree(
+          (query, signal) => researchApi("teamTaskTree", {
             params: { id: actor!.member.labId },
-            query: { scope, ...query },
+            query,
             signal,
           }),
-        signal,
-      ),
-    `team-progress:${actor?.member.labId}:${scope}`,
+          workspace.snapshot.token,
+          signal,
+        );
+        return { ...workspace, tree };
+      };
+      try {
+        return await readWorkspace();
+      } catch (error) {
+        // Another member can save between the two reads. Retry the whole revision.
+        if (!(treeMode && error instanceof ResearchApiError && error.code === "CURSOR_EXPIRED"))
+          throw error;
+        return readWorkspace();
+      }
+    },
+    `team-progress:${actor?.member.labId}:${scope}:${treeMode}`,
     laboratory,
     { timeoutMs: 10000, keepDataOnError: transientReadFailure },
   );
@@ -92,6 +124,11 @@ export function ResearchTeamWorkbench({
     setClosed(new Set());
     setFiltersOpen(false);
   }, [generation]);
+  useLayoutEffect(() => { setDirection(undefined); }, [treeMode]);
+  const refreshTree = () => {
+    read.invalidate();
+    void read.refresh();
+  };
   const people = new Map(members.data?.data.map((m) => [m.id, m.displayName]));
   if (actor) people.set(actor.member.id, actor.member.displayName);
   const name = (id: string | null) =>
@@ -130,7 +167,7 @@ export function ResearchTeamWorkbench({
   }, [read.data, actor?.member.id]);
   const query = search.trim().toLocaleLowerCase();
   const visible = directions.flatMap((group) => {
-    if (direction && direction !== group.id) return [];
+    if (!treeMode && direction && direction !== group.id) return [];
     if (stage !== "all" && stage !== group.stage) return [];
     const matches = group.rows.filter((row) => {
       const status = teamTaskStatus(row.task),
@@ -139,7 +176,7 @@ export function ResearchTeamWorkbench({
         (filter === "all" ||
           (filter === "review" && status === "in_review") ||
           (filter === "deadline" && (row.overdue || deadline.soon))) &&
-        (!query ||
+        (treeMode || !query ||
           [
             group.title,
             row.task.title,
@@ -230,9 +267,12 @@ export function ResearchTeamWorkbench({
           { value: "closed", label: "已结束" },
         ]}
         onChange={(value) => { setStage(value); setPage(1); }} />
-      <Select aria-label="按计划筛选" placeholder="全部计划" value={direction} allowClear
+      <Select aria-label={treeMode ? "按节点筛选" : "按计划筛选"}
+        placeholder={treeMode ? "全部节点" : "全部计划"} value={direction} allowClear
         onChange={(value) => { setDirection(value); setPage(1); }}
-        options={directions.map((group) => ({ value: group.id, label: group.title }))} />
+        options={treeMode
+          ? teamParentOptions(read.data?.tree?.nodes || []).slice(1)
+          : directions.map((group) => ({ value: group.id, label: group.title }))} />
       <Segmented aria-label="进度筛选" value={filter}
         options={[{ label: "全部", value: "all" }, { label: "待验收", value: "review" }, { label: "临近截止", value: "deadline" }]}
         onChange={(value) => { setFilter(value as Filter); setPage(1); }} />
@@ -257,6 +297,32 @@ export function ResearchTeamWorkbench({
         }>
           {detail || <div className="workspace-empty"><h2>选择一项团队任务</h2></div>}
         </TaskWorkspace>
+      ) : treeMode ? (
+        <section className="blue-team-list blue-team-tree" aria-label="课题组任务树">
+          {toolbar}{filters}{notices}
+          <TeamTaskTree
+            key={`${generation}:${actor.member.labId}`}
+            labId={actor.member.labId}
+            actorId={actor.member.id}
+            data={read.data?.tree}
+            rows={rows}
+            matchingRows={new Map(
+              visible.flatMap((group) => group.matches.map((row) => [row.task.id, row] as const)),
+            )}
+            people={people}
+            search={query}
+            parentId={direction}
+            draftMatches={(node) => filter === "all" && (stage === "all" || stage === "planned") &&
+              (scope === "lab" || node.createdBy === actor.member.id || node.draft?.memberId === actor.member.id)}
+            filterTasks={scope !== "lab" || stage !== "all" || filter !== "all"}
+            selectedTask={selectedTask}
+            rootCreationRequested={rootCreationRequested}
+            onRootCreationHandled={onRootCreationHandled}
+            onOpenTask={onSelectTask}
+            onRefresh={refreshTree}
+            rowsTruncated={Boolean(read.data?.truncated)}
+          />
+        </section>
       ) : (
         <section className="blue-team-list" aria-label="课题组任务列表">
           {toolbar}{filters}{notices}

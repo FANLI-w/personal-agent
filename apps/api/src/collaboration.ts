@@ -13,6 +13,7 @@ import { fail } from './errors.js'
 import {hasLabMembership,teamLabId} from './lab-access.js'
 import {planTasks, researchWorkspace} from './research-team.js'
 import { pendingHandoff } from './task-handoffs.js'
+import { TeamTaskTree, teamTaskTreeCommands, type TeamTaskTreeCommand } from './team-task-tree.js'
 
 export const authorizedPlanSources=`NOT EXISTS(SELECT 1 FROM reuse_denials rd WHERE rd.target_kind='plan' AND rd.target_id=plans.id AND rd.member_id=plans.owner_id) AND NOT EXISTS (SELECT 1 FROM execution_jobs j,json_each(j.request_json,'$.inputs') ref
  LEFT JOIN artifacts f ON f.id=json_extract(ref.value,'$.id') LEFT JOIN tasks source ON source.id=f.task_id
@@ -35,14 +36,15 @@ function canonical(value: unknown): string {
   if (value && typeof value === 'object') return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, v]) => `${JSON.stringify(key)}:${canonical(v)}`).join(',')}}`
   return JSON.stringify(value)
 }
-export const collaborationCommands = [...coordinationCommands, 'researchWorkspace', 'planTasks', 'overview', 'plans', 'actionItems', 'availability', 'me', 'members', 'createPlan', 'getPlan', 'editPlan', 'confirmPlan', 'tasks', 'task', 'invite', 'cancelInvitation', 'invitationDecision', 'claim', 'start', 'submit', 'review'] as const satisfies readonly RouteName[]
+export const collaborationCommands = [...coordinationCommands, ...teamTaskTreeCommands, 'researchWorkspace', 'planTasks', 'overview', 'plans', 'actionItems', 'availability', 'me', 'members', 'createPlan', 'getPlan', 'editPlan', 'confirmPlan', 'tasks', 'task', 'invite', 'cancelInvitation', 'invitationDecision', 'claim', 'start', 'submit', 'review'] as const satisfies readonly RouteName[]
 export type CollaborationCommand = typeof collaborationCommands[number]
-type Handlers = { [K in Exclude<CollaborationCommand,CoordinationCommand>]: (request: RequestFor<K>) => unknown }
+type Handlers = { [K in Exclude<CollaborationCommand,CoordinationCommand | TeamTaskTreeCommand>]: (request: RequestFor<K>) => unknown }
 
 export class Collaboration {
   readSnapshot?: { token: string; at: string; expiresAt: string }
   readonly createdBlobs: string[] = []
   readonly coordination = new Coordination(this)
+  readonly teamTaskTree = new TeamTaskTree(this)
   constructor(readonly db: DatabaseSync, readonly actor: Actor, readonly blobRoot?: string, readonly execution?: {enabled:boolean;model:string}) {}
   get labId(){const id=teamLabId(this.actor);if(this.actor.teamLabId!==undefined&&!hasLabMembership(this.db,this.actor.id,id))fail('NOT_FOUND');return id}
   sameLab(labId: string) { if (this.labId !== labId) fail('NOT_FOUND') }
@@ -261,10 +263,12 @@ export class Collaboration {
   }
   run<K extends CollaborationCommand>(name: K, request: RequestFor<K>): unknown {
     const route = routes[name]
-    const params = request.params as { id?: string }
-    const resource = params.id ?? this.labId
+    const params = request.params as { id?: string; nodeId?: string }
+    const resource = params.nodeId ?? params.id ?? this.labId
+    const treeCommand = (teamTaskTreeCommands as readonly string[]).includes(name)
     // Must run inside caller's transaction, after authenticating the current session.
-    this.authorize(name, resource, request.body)
+    if (treeCommand) this.teamTaskTree.authorize(name as TeamTaskTreeCommand, request as RequestFor<TeamTaskTreeCommand>)
+    else this.authorize(name, resource, request.body)
     if(['invite','withdraw'].includes(name)){const b=request.body as {memberId?:string;transferToMemberId?:string};const member=b.memberId??b.transferToMemberId;if(member){const refs=this.db.prepare("SELECT conclusion_id,revision FROM reuse_closure WHERE target_kind='task' AND target_id=?").all(resource).map(r=>new ReuseService(this).conclusion(String(r.conclusion_id),Number(r.revision)));new ReuseService(this).range(refs,[member])}}
     const key = (request.headers as { 'Idempotency-Key'?: string })['Idempotency-Key']
     const requestHash = hash(canonical(request))
@@ -279,7 +283,11 @@ export class Collaboration {
       }
     }
     if (route.method === 'GET') this.readSnapshot = this.snapshot((request.query as { snapshot?: string; cursor?: string }).snapshot, (request.query as { cursor?: string }).cursor)
-    const handler = (coordinationCommands as readonly string[]).includes(name) ? this.coordination.handlers[name as CoordinationCommand] : this.handlers[name as keyof typeof this.handlers]
+    const handler = treeCommand
+      ? this.teamTaskTree.handlers[name as TeamTaskTreeCommand]
+      : (coordinationCommands as readonly string[]).includes(name)
+        ? this.coordination.handlers[name as CoordinationCommand]
+        : this.handlers[name as keyof typeof this.handlers]
     const response = (handler as (r: RequestFor<K>) => unknown)(request)
     // Validate before commit so an invalid response cannot leave committed effects.
     const validated = route.response.parse(route.method === 'GET' && name !== 'content' ? { ...response as object, snapshot: this.readSnapshot } : response)

@@ -2,7 +2,7 @@ import { Alert, Button, Dropdown, Input, Modal, Segmented, Select } from "antd";
 import { CalendarOutlined, DownOutlined, FileTextOutlined, PlusOutlined, SearchOutlined } from "@ant-design/icons";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Navigate, useSearchParams } from "react-router-dom";
-import type { PersonalFollowup, WorkbenchCard } from "@research-agent-platform/contracts";
+import type { PersonalFollowup, TeamTaskNodeModel, WorkbenchCard } from "@research-agent-platform/contracts";
 import { useResearchRead } from "./useResearchRead";
 import { useResearchStore } from "./store";
 import { usePersonalOperation } from "./usePersonalOperation";
@@ -142,6 +142,7 @@ export function DesktopWorkbench() {
   const openPersonalAssistant = useOwnAssistantConversation();
   const [creating, setCreating] = useState<"personal" | "research">();
   const [workbenchRevision, setWorkbenchRevision] = useState(0);
+  const [teamRootCreation, setTeamRootCreation] = useState<TeamTaskNodeModel["kind"]>();
   const {
     id: requestedTask,
     kind: requestedKind,
@@ -158,6 +159,7 @@ export function DesktopWorkbench() {
   const supported = availability.supports(21);
   const teamCreationAvailable = supported && availability.supports(23) &&
     actor?.spaceKind === "laboratory";
+  const teamTreeAvailable = teamCreationAvailable && availability.supports(68);
   const read = useResearchRead(
     (signal) =>
       collectTaskInbox(
@@ -234,6 +236,7 @@ export function DesktopWorkbench() {
   useLayoutEffect(() => {
     setSelected(undefined);
     setCreating(undefined);
+    setTeamRootCreation(undefined);
     setTaskSearch("");
     setTaskSort("recent");
     setReminderId(undefined);
@@ -414,8 +417,20 @@ export function DesktopWorkbench() {
     }
   };
   if (relocated) return <Navigate to={relocated} replace />;
+  const startTeamNode = (kind: TeamTaskNodeModel["kind"]) => {
+    setTeamRootCreation(kind);
+    if (tab !== "team" || layout === "week" || params.has("detail")) {
+      setSelected(undefined);
+      setReminderId(undefined);
+      setParams(new URLSearchParams({ view: "team" }));
+    }
+  };
   const startTask = (kind: "personal" | "research") => {
     if (kind === "research" && !teamCreationAvailable) return;
+    if (kind === "research" && teamTreeAvailable) {
+      startTeamNode("task");
+      return;
+    }
     setCreating(kind);
     setFailure("");
     setBusy(false);
@@ -442,7 +457,10 @@ export function DesktopWorkbench() {
               aria-label="任务布局"
               value={layout}
               onChange={(value) => setLayout(String(value))}
-              options={[{ label: "列表", value: "list" }, { label: "周安排", value: "week" }]}
+              options={[
+                { label: tab === "team" && teamTreeAvailable ? "任务树" : "列表", value: "list" },
+                { label: "周安排", value: "week" },
+              ]}
             />
             <Dropdown
               trigger={["click"]}
@@ -450,13 +468,18 @@ export function DesktopWorkbench() {
                 items: [
                   { key: "personal", label: "新建个人任务", disabled: !actor },
                   { key: "research", label: "新建课题组任务", disabled: !teamCreationAvailable },
+                  ...(tab === "team" && teamTreeAvailable ? [
+                    { key: "direction", label: "新建方向" },
+                    { key: "project", label: "新建项目" },
+                  ] : []),
                 ],
                 onClick: ({ key }) => {
                   if (key === "personal" || key === "research") startTask(key);
+                  else if (key === "direction" || key === "project") startTeamNode(key);
                 },
               }}
             >
-              <Button type="primary" icon={<PlusOutlined />} disabled={!supported}>新建任务</Button>
+              <Button type="primary" icon={<PlusOutlined aria-hidden />} disabled={!supported}>新建任务</Button>
             </Dropdown>
             </>
           )}
@@ -485,6 +508,9 @@ export function DesktopWorkbench() {
             <ResearchTeamWorkbench
               refresh={workbenchRevision}
               onCreate={teamCreationAvailable ? () => startTask("research") : undefined}
+              treeAvailable={teamTreeAvailable}
+              rootCreationRequested={teamRootCreation}
+              onRootCreationHandled={() => setTeamRootCreation(undefined)}
               layout={layout}
               detailOpen={params.get("detail") === "1"}
               selectedTask={
