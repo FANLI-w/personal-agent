@@ -1,0 +1,132 @@
+import type {
+  ResearchWorkspaceRow,
+  ResponseFor,
+  TeamTaskNodeModel,
+} from "@research-agent-platform/contracts";
+import { isFullTask } from "./research-team";
+
+type TreePage = ResponseFor<"teamTaskTree">;
+type TreeQuery = { cursor?: string; snapshot: string; limit: number };
+
+export async function collectTeamTaskTree(
+  read: (query: TreeQuery, signal: AbortSignal) => Promise<TreePage>,
+  snapshot: string,
+  signal: AbortSignal,
+) {
+  const nodes: TeamTaskNodeModel[] = [];
+  const cursors = new Set<string>();
+  const ids = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < 10; page++) {
+    signal.throwIfAborted();
+    const result = await read({ limit: 100, snapshot, cursor }, signal);
+    signal.throwIfAborted();
+    if (result.snapshot.token !== snapshot)
+      throw new Error("任务树在读取期间发生变化，请刷新后重试。");
+    for (const node of result.data) {
+      if (ids.has(node.id)) throw new Error("任务树分页重复，请刷新后重试。");
+      ids.add(node.id);
+      nodes.push(node);
+    }
+    if (!result.nextCursor) return { nodes, truncated: false };
+    if (cursors.has(result.nextCursor))
+      throw new Error("任务树分页重复，请刷新后重试。");
+    cursors.add(result.nextCursor);
+    cursor = result.nextCursor;
+  }
+  return { nodes, truncated: true };
+}
+
+export const teamNodeLabel = {
+  direction: "方向",
+  project: "项目",
+  task: "任务",
+} satisfies Record<TeamTaskNodeModel["kind"], string>;
+
+export type TeamTaskBranch = {
+  node: TeamTaskNodeModel;
+  children: TeamTaskBranch[];
+};
+
+export function teamTaskForest(nodes: TeamTaskNodeModel[]) {
+  const branches = new Map<string, TeamTaskBranch>(
+    nodes.map((node) => [node.id, { node, children: [] }]),
+  );
+  const roots: TeamTaskBranch[] = [];
+  for (const branch of branches.values()) {
+    const parent = branch.node.parentId && branches.get(branch.node.parentId);
+    if (parent) parent.children.push(branch);
+    // A truncated read can include a child whose parent hasn't been loaded.
+    else if (!branch.node.parentId) roots.push(branch);
+  }
+  return roots;
+}
+
+export function teamTaskSearchText(row: ResearchWorkspaceRow) {
+  return [
+    row.task.title,
+    isFullTask(row.task) ? row.task.goal : row.task.summary,
+    row.latestDeliverable?.summary,
+    row.planGoal,
+  ]
+    .join(" ")
+    .toLocaleLowerCase();
+}
+
+export function filterTeamTaskForest(
+  roots: TeamTaskBranch[],
+  {
+    rows,
+    draftMatches,
+    search,
+    parentId,
+    filterTasks,
+  }: {
+    rows: Map<string, ResearchWorkspaceRow>;
+    draftMatches: (node: TeamTaskNodeModel) => boolean;
+    search: string;
+    parentId?: string;
+    filterTasks: boolean;
+  },
+): TeamTaskBranch[] {
+  const visit = (
+    { node, children }: TeamTaskBranch,
+    withinParent: boolean,
+    ancestorMatches: boolean,
+  ): TeamTaskBranch[] => {
+    const inSelection = withinParent || node.id === parentId;
+    const titleMatches =
+      ancestorMatches || node.title.toLocaleLowerCase().includes(search);
+    const visibleChildren = children.flatMap((child) =>
+      visit(child, inSelection, titleMatches),
+    );
+    if (visibleChildren.length) return [{ node, children: visibleChildren }];
+    if (!inSelection) return [];
+    if (node.kind !== "task")
+      return !filterTasks && titleMatches ? [{ node, children: [] }] : [];
+    const row = node.taskId ? rows.get(node.taskId) : undefined;
+    const matches = node.taskId ? Boolean(row) || !filterTasks : draftMatches(node);
+    const textMatches =
+      titleMatches ||
+      (row && teamTaskSearchText(row).includes(search)) ||
+      [node.draft?.goal, node.draft?.deliverable, node.draft?.acceptanceCriteria]
+        .join(" ")
+        .toLocaleLowerCase()
+        .includes(search);
+    return matches && textMatches ? [{ node, children: [] }] : [];
+  };
+  return roots.flatMap((root) => visit(root, !parentId, !search));
+}
+
+export function teamParentOptions(nodes: TeamTaskNodeModel[], nodeId?: string) {
+  const roots = teamTaskForest(nodes);
+  const options = [{ value: "", label: "任务树根部" }];
+  const visit = ({ node, children }: TeamTaskBranch, parent: string) => {
+    if (node.id === nodeId || node.kind === "task") return;
+    const label = parent ? parent + " / " + node.title : node.title;
+    options.push({ value: node.id, label });
+    for (const child of children) visit(child, label);
+  };
+  for (const root of roots) visit(root, "");
+  return options;
+}
