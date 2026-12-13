@@ -3,7 +3,7 @@ import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {afterEach,describe,it,expect,vi} from 'vitest'
-import {routes,Id,Budget,ModelUsage,Version,Instant,ChatAvailability,type RouteName} from '@research-agent-platform/contracts'
+import {routes,Id,Budget,ModelUsage,Version,Instant,ChatAvailability,PLATFORM_WORK_RULE,type RouteName} from '@research-agent-platform/contracts'
 import {z} from 'zod'
 import {readConfig} from '../src/config.js'
 import {openDatabase,migrate} from '../src/database.js'
@@ -24,18 +24,18 @@ const profile={displayName:'研究助手',introduction:'讨论提供的研究文
 // Verbatim strict persisted turn shape from pre-creation0.14, also accepted by
 // deployed0.18. This is independent of the new optional progress contract.
 const LegacyTurn=z.strictObject({id:Id,conversationId:Id,inputMessageId:Id,agentContactId:Id,status:z.enum(['queued','running','waiting_input','succeeded','unavailable','failed','interrupted','cancelled']),failure:z.enum(['MODEL_UNAVAILABLE','INVALID_MODEL_OUTPUT','MODEL_FAILED','LEASE_EXPIRED_USAGE_UNCERTAIN','AUTHORITY_CHANGED','INPUT_CHANGED','BUDGET_EXCEEDED']).nullable(),availability:ChatAvailability,outputMessageId:Id.nullable(),usage:ModelUsage.nullable(),budget:Budget,remainingBudget:Budget.nullable(),allowedActions:z.array(z.enum(['cancel','retry'])).max(2),version:Version,createdAt:Instant,updatedAt:Instant})
-async function setup(){
+async function setup({ownerPrompt=false,desktopFiles=false}={}){
  const dir=mkdtempSync(join(tmpdir(),'rap-continuous-'));clean.push(()=>rmSync(dir,{recursive:true,force:true}))
  // Match the real credential guard on POSIX as well as Windows. A default
  // write is0644 under Linux umask022, correctly rejected as world-readable.
  const key=join(dir,'synthetic.key');writeFileSync(key,randomBytes(32).toString('hex'),{flag:'wx',mode:0o600})
- const config=readConfig({NODE_ENV:'test',APP_ORIGIN:'http://127.0.0.1:4423',DATABASE_PATH:join(dir,'platform.sqlite'),BLOB_ROOT:join(dir,'blobs'),B3_AI_ENABLED:'1',LAB_CREDENTIAL_KEY_FILE:key})
+ const config=readConfig({NODE_ENV:'test',APP_ORIGIN:'http://127.0.0.1:4423',DATABASE_PATH:join(dir,'platform.sqlite'),BLOB_ROOT:join(dir,'blobs'),B3_AI_ENABLED:'1',LAB_CREDENTIAL_KEY_FILE:key,CONSTITUTION_RULES:ownerPrompt?'1':'0'})
  expect(masterAvailable(config)).toBe(true)
  mkdirSync(config.blobRoot);const db=openDatabase(config.databasePath,true);migrate(db);clean.push(()=>db.close())
  let app=createServer(config),url=await app.listen({host:'127.0.0.1',port:0});clean.push(()=>app.close())
  const actors:{cookie:string;csrf:string;id:string;username:string}[]=[]
  const call=async(name:RouteName,body:unknown=null,id?:string,actor=0,key:string=randomUUID(),query?:URLSearchParams)=>{
-  const route=routes[name],response=await fetch(url+route.path.replace('{id}',id??'')+(query?`?${query}`:''),{method:route.method,headers:{origin:config.origin,'content-type':'application/json','idempotency-key':key,...(actors[actor]?{cookie:actors[actor]!.cookie,'x-csrf-token':actors[actor]!.csrf}:{})},...(route.method==='GET'?{}:{body:JSON.stringify(body)})})
+  const route=routes[name],response=await fetch(url+route.path.replace('{id}',id??'')+(query?`?${query}`:''),{method:route.method,headers:{origin:config.origin,'content-type':'application/json','idempotency-key':key,...(desktopFiles?{'x-acceptcat-file-delegation':'files-v1'}:{}),...(actors[actor]?{cookie:actors[actor]!.cookie,'x-csrf-token':actors[actor]!.csrf}:{})},...(route.method==='GET'?{}:{body:JSON.stringify(body)})})
   return {status:response.status,value:await response.json() as any,cookie:response.headers.get('set-cookie')?.split(';')[0]??''}
  }
  const password='12345678'
@@ -164,6 +164,72 @@ describe('assistant paper recommendations',{timeout:20000},()=>{
 })
 
 describe('continuous local chat: actual HTTP/SQLite, synthetic ModelCall only',{timeout:20000},()=>{
+ it('uses the owner contract on a normal desktop send with the profile and memories as data', async () => {
+  const s=await setup({ownerPrompt:true,desktopFiles:true})
+  const agent=s.own.agent, personality='合成自定义角色：说明取舍。'+'先核对现有材料。'.repeat(115)
+  const profile=await s.call('updateContactProfile',{displayName:agent.displayName,introduction:'合成介绍',capabilityDescription:'合成文字讨论',personality,expectedVersion:agent.profile.version},agent.id)
+  expect(profile.status,JSON.stringify(profile.value)).toBe(200)
+  const preference=await s.call('createPersonalMemory',{topic:'称呼',content:'请叫我合成同事。'})
+  expect(preference.status).toBe(201)
+  const topic=await s.call('createAssistantTopic',{assistantId:agent.id,title:'合成实验方案',summary:'第三次对照',context:'只检查合成对照条件',add:[{section:'next',text:'先核对合成变量'}]})
+  expect(topic.status,JSON.stringify(topic.value)).toBe(201)
+  const text='接着合成实验方案，下一步看什么？', sent=await s.send(text)
+  const stored=JSON.parse(String(s.db.prepare('SELECT request_json FROM chat_turns WHERE id=?').get(sent.turn.id)!.request_json))
+  expect(stored).toMatchObject({assistantProjectEntry:true,personalFileDelegation:true})
+  const reply='先核对这次对照用的变量。'
+  expect(await s.tick(async input=>{
+   expect(input.system.split(PLATFORM_WORK_RULE.content)).toHaveLength(2)
+   expect(input.system.indexOf(PLATFORM_WORK_RULE.content)).toBeLessThan(input.system.indexOf('Personal assistant contract'))
+   expect(input.system).toContain('Use plain text')
+   expect(input.system).toContain('Only a CURRENT owner instruction')
+   expect(input.system).not.toContain(personality)
+   expect(input.system).not.toContain('Current topic reference:')
+   const payload=JSON.parse(input.prompt)
+   expect(payload.requestedAgent.profile.personality).toBe(personality)
+   expect(input.prompt.split(personality)).toHaveLength(2)
+   expect(payload.currentRequest.messageIds).toEqual([sent.message.id])
+   expect(payload.messages.flat()).toContain(text)
+   expect(payload.personalMemories).toContainEqual(expect.objectContaining({id:preference.value.data.id,content:'请叫我合成同事。'}))
+   expect(payload.currentTopic).toMatchObject({id:topic.value.data.id,context:'只检查合成对照条件',next:['先核对合成变量']})
+   expect(input.maxTokens).toBe(4096)
+   return result(reply)
+  })).toBe(true)
+  const turn=await s.turn(sent.turn.id)
+  expect(turn.status).toBe('succeeded')
+  expect(JSON.parse(String(s.db.prepare('SELECT document FROM chat_messages WHERE id=?').get(turn.outputMessageId)!.document)).text).toBe(reply)
+  expect(s.count('personal_work_tasks')).toBe(0)
+  expect((await s.call('agentChatMessage',{text:'另一账号的请求'},s.own.conversation.id,1)).status).toBe(404)
+ })
+
+ it('keeps the coordinate response protocol on an explicit deliverable with rules enabled', async () => {
+  const s=await setup({ownerPrompt:true,desktopFiles:true})
+  const sent=await s.send('帮我制定一份三阶段合成演示计划。')
+  expect(await s.tick(async input=>{
+   expect(input.system).toContain('recordWork:boolean')
+   expect(input.system).not.toContain('Personal assistant contract')
+   expect(JSON.parse(input.prompt).currentRequest).toBe('帮我制定一份三阶段合成演示计划。')
+   return result(JSON.stringify({kind:'reply',answer:'第一阶段准备，第二阶段试用，第三阶段总结。',recordWork:true}))
+  })).toBe(true)
+  expect(await s.turn(sent.turn.id)).toMatchObject({status:'succeeded',assistantReceipt:{kind:'work_task'}})
+  expect(s.count('personal_work_tasks')).toBe(1)
+ })
+
+ it('keeps the saved reply budget on an older queued owner turn', async () => {
+  const s=await setup({ownerPrompt:true})
+  const text='今天很忙，聊两句。', sent=await s.send(text)
+  const pending=JSON.parse(String(s.db.prepare('SELECT request_json FROM chat_turns WHERE id=?').get(sent.turn.id)!.request_json))
+  pending.budget.maxTokens=5600
+  s.db.prepare('UPDATE chat_turns SET request_json=? WHERE id=?').run(JSON.stringify(pending),sent.turn.id)
+  expect(await s.tick(async input=>{
+   expect(input.system).toContain(PLATFORM_WORK_RULE.content)
+   expect(input.system).not.toContain('Personal assistant contract')
+   expect(JSON.parse(input.prompt).messages.flat()).toContain(text)
+   expect(Buffer.byteLength(input.system+input.prompt,'utf8')+256+input.maxTokens).toBeLessThanOrEqual(5600)
+   return result('忙了一天，歇口气。')
+  })).toBe(true)
+  expect(await s.turn(sent.turn.id)).toMatchObject({status:'succeeded',budget:{maxTokens:5600}})
+ })
+
  it('keeps the full companion card and recent corrections in a busy private chat', async () => {
   const s = await setup()
   const assistant = canonicalAgentRole('personal-assistant')

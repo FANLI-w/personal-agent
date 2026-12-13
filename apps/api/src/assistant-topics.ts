@@ -14,6 +14,8 @@ import type { ActorFacts } from '@research-agent-platform/constitution'
 import { fail } from './errors.js'
 import { assertAllowed } from './subjects.js'
 import type { ChatService, ChatRequest } from './chat.js'
+import { relationshipSourceSuppressed, topicRelationshipSourcesCurrent } from './assistant-relationship-memory.js'
+import { isMessageRetracted } from './chat-message-actions.js'
 import { planTopicPatch, TopicVerbPatch } from './topic-patch.js'
 import {
   activeTopicBody, legacyTopicProjection, legacyTopicNotes, normalizeEntryText, planLegacyTopicEntries,
@@ -73,9 +75,50 @@ function entryView({ id, section, text, status, resolution, position }: StoredEn
   return { id, section, text, status, resolution, position }
 }
 
-function snapshot(s: ChatService, value: Row): TopicSnapshot {
+const unavailableTopic = { title: '话题来源不可用', summary: '来源已撤回或无法读取' }
+
+export function topicEntryVisibility(s: ChatService) {
+  const messages = new Map<string, boolean>()
+  const message = (messageId: string) => {
+    const cached = messages.get(messageId)
+    if (cached !== undefined) return cached
+    let readable = false
+    if (!isMessageRetracted(s, messageId) && !relationshipSourceSuppressed(s, messageId)) {
+      try {
+        s.projectedMessage(messageId)
+        readable = true
+      } catch { /* A missing or inaccessible chat source cannot support a visible entry. */ }
+    }
+    messages.set(messageId, readable)
+    return readable
+  }
+  const entry = (value: StoredEntry) => value.status !== 'revoked' &&
+    (value.source_kind !== 'message' || (!!value.source_id && message(value.source_id)))
+  return { message, entry }
+}
+
+function topicVisibility(s: ChatService, id: string) {
+  const current = topicRelationshipSourcesCurrent(s, id)
+  const readable = topicEntryVisibility(s)
+  const entries = current ? topicEntries(s.db, id) : []
+  const hidden = new Map(entries.filter(entry => !readable.entry(entry)).map(entry => [entry.id, entry]))
+  // Legacy note refs are untyped and can refer to objects other than messages.
+  const chatMessage = s.db.prepare('SELECT 1 FROM chat_messages WHERE id=?')
+  const notes = (values: AssistantTopicBody['notes']) => values.filter(note =>
+    note.sourceRefs.every(ref => !chatMessage.get(ref) || readable.message(ref)))
+  return { current, entries, hidden, notes }
+}
+
+type TopicVisibility = ReturnType<typeof topicVisibility>
+
+function snapshot(s: ChatService, value: Row, visibility?: TopicVisibility): TopicSnapshot {
   const state = value.state
-  const rows = topicEntries(s.db, value.id).filter(entry => entry.status !== 'revoked')
+  const unavailable = visibility?.current === false
+  const rows = (visibility?.entries ?? topicEntries(s.db, value.id))
+    .filter(entry => entry.status !== 'revoked' && !visibility?.hidden.has(entry.id))
+  const context = unavailable ? '' : value.context
+  const legacyNotes = unavailable ? [] : legacyTopicNotes(value.body_json)
+  const notes = visibility ? visibility.notes(legacyNotes) : legacyNotes
   const active = rows.filter(entry => entry.status === 'active')
   const resolved = rows.filter(entry => entry.status === 'resolved')
   const room = Math.max(0, 100 - active.length)
@@ -84,19 +127,23 @@ function snapshot(s: ChatService, value: Row): TopicSnapshot {
   return TopicSnapshot.parse({
     id: value.id,
     assistantId: value.assistant_id,
-    title: value.title,
+    title: unavailable ? unavailableTopic.title : value.title,
     titleStatus: value.title_status,
-    summary: value.summary,
-    context: value.context,
+    summary: unavailable ? unavailableTopic.summary : value.summary,
+    context,
     entries: visible.map(entryView),
-    body: legacyTopicProjection(value.context, rows, legacyTopicNotes(value.body_json)).body,
+    body: legacyTopicProjection(context, rows, notes).body,
     state,
     origin: value.origin,
     version: value.version,
     lastActiveAt: value.last_active_at,
     createdAt: value.created_at,
     updatedAt: value.updated_at,
-    allowedActions: state === 'closed' ? ['resume'] : state === 'paused' ? ['edit', 'close', 'resume'] : ['edit', 'close'],
+    allowedActions: [
+      ...(!unavailable && state !== 'closed' ? ['edit'] : []),
+      ...(state !== 'closed' ? ['close'] : []),
+      ...(state !== 'active' ? ['resume'] : []),
+    ],
   })
 }
 
@@ -112,13 +159,39 @@ function view(value: TopicSnapshot | AssistantTopicValue, includeEntries: boolea
   return { ...index, context: body.context, entries }
 }
 
-function indexView(value: Row): unknown {
+function visibleRevision(value: TopicSnapshot | AssistantTopicValue, visibility: TopicVisibility) {
+  const entryKey = (section: StoredEntry['section'], text: string) => `${section}\0${normalizeEntryText(text)}`
+  const historical = 'entries' in value ? value.entries : undefined
+  const entries = historical?.filter(entry => entry.status !== 'revoked' && !visibility.hidden.has(entry.id)) ?? []
+  const readableKeys = new Set(entries.map(entry => `${entry.status}\0${entryKey(entry.section, entry.text)}`))
+  const hiddenKeys = new Set(Array.from(visibility.hidden.values(), entry => entryKey(entry.section, entry.text)))
+  const restricted = visibility.hidden.size > 0 || (historical && entries.length !== historical.length)
+  const readable = (section: StoredEntry['section'], text: string, status = 'active') => {
+    const key = entryKey(section, text)
+    // Current snapshots carry stable ids. A capped body can include older decisions
+    // outside its entry array, so only expose assertions we can match when restricted.
+    // Earlier six-section snapshots can only be matched by their section and text.
+    return historical ? !restricted || readableKeys.has(`${status}\0${key}`) : !hiddenKeys.has(key)
+  }
+  const body = {
+    ...value.body,
+    decisions: value.body.decisions.filter(entry => readable('decision', entry.text, entry.status === 'superseded' ? 'resolved' : 'active')),
+    openQuestions: value.body.openQuestions.filter(text => readable('open_question', text)),
+    next: value.body.next.filter(text => readable('next', text)),
+    constraints: value.body.constraints.filter(text => readable('constraint', text)),
+    notes: visibility.notes(value.body.notes),
+  }
+  return 'entries' in value ? { ...value, body, entries, allowedActions: [] } : { ...value, body, allowedActions: [] }
+}
+
+function indexView(s: ChatService, value: Row): unknown {
+  const current = topicRelationshipSourcesCurrent(s, value.id)
   return AssistantTopicIndex.parse({
     id: value.id,
     assistantId: value.assistant_id,
-    title: value.title,
+    title: current ? value.title : unavailableTopic.title,
     titleStatus: value.title_status,
-    summary: value.summary,
+    summary: current ? value.summary : unavailableTopic.summary,
     state: value.state,
     origin: value.origin,
     version: value.version,
@@ -290,10 +363,10 @@ export function handleAssistantTopic(s: ChatService, name: string, req: ChatRequ
     const query = req.query as { assistantId: string; state?: string }
     const ids = s.db.prepare("SELECT id FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND (?='all' OR state=?) ORDER BY CASE state WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END,last_active_at DESC,id DESC")
       .all(s.c.actor.id, query.assistantId, query.state ?? 'all', query.state ?? 'all').map(value => String(value.id))
-    return s.page(name as keyof typeof assistantTopicRoutes, req.query, ids, id => indexView(row(s, id)))
+    return s.page(name as keyof typeof assistantTopicRoutes, req.query, ids, id => indexView(s, row(s, id)))
   }
   const includeEntries = req.query.view === 'entries'
-  const receipt = (topic: Row) => ({ data: view(snapshot(s, topic), includeEntries) })
+  const receipt = (topic: Row, visibility = topicVisibility(s, topic.id)) => ({ data: view(snapshot(s, topic, visibility), includeEntries) })
   if (name === 'assistantTopic') return receipt(row(s, req.params.id!))
   if (name === 'createAssistantTopic') {
     const input = AssistantTopicInput.parse(req.body)
@@ -301,7 +374,7 @@ export function handleAssistantTopic(s: ChatService, name: string, req: ChatRequ
   }
   if (name === 'updateAssistantTopic') {
     const current = row(s, req.params.id!), input = AssistantTopicUpdate.parse(req.body)
-    if (current.state === 'closed') fail('INVALID_STATE')
+    if (current.state === 'closed' || !topicRelationshipSourcesCurrent(s, current.id)) fail('INVALID_STATE')
     s.c.checkVersion(current.version, input.expectedVersion)
     assertAllowed('personal', 'memory', { owner: true }, 'write')
     if (input.body) return receipt(applyLegacyTopicUpdate(s, current, input, input.body))
@@ -323,10 +396,13 @@ export function handleAssistantTopic(s: ChatService, name: string, req: ChatRequ
     return receipt(writeState(s, current, { state: 'active', origin: 'owner' }))
   }
   if (name === 'assistantTopicHistory') {
-    const { data: topic } = receipt(row(s, req.params.id!))
+    const current = row(s, req.params.id!)
+    const visibility = topicVisibility(s, current.id)
+    const { data: topic } = receipt(current, visibility)
+    if (!visibility.current) return { data: { topic, revisions: [] } }
     const revisions = s.db.prepare('SELECT document FROM assistant_topic_revisions WHERE topic_id=? ORDER BY version DESC LIMIT 100').all(topic.id).reverse().flatMap(entry => {
       const parsed = TopicRevision.safeParse(JSON.parse(String(entry.document)))
-      return parsed.success ? [view({ ...parsed.data, allowedActions: [] }, includeEntries)] : []
+      return parsed.success ? [view(visibleRevision(parsed.data, visibility), includeEntries)] : []
     })
     return { data: { topic, revisions } }
   }
@@ -336,5 +412,6 @@ export function handleAssistantTopic(s: ChatService, name: string, req: ChatRequ
 export function assistantTopicReplay(s: ChatService, previous: unknown, req: ChatRequest): unknown {
   const value = previous as { data?: { id?: string } }
   if (!value.data?.id) return previous
-  return { data: view(snapshot(s, row(s, value.data.id)), req.query.view === 'entries') }
+  const topic = row(s, value.data.id)
+  return { data: view(snapshot(s, topic, topicVisibility(s, topic.id)), req.query.view === 'entries') }
 }

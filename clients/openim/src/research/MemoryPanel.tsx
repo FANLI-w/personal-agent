@@ -129,7 +129,11 @@ export function MemoryPanel(props: MemoryPanelProps) {
         />
       )}
       {topics ? (
-        <TopicPanel key={props.scopeId} assistantId={props.scopeId} />
+        <TopicPanel
+          key={props.scopeId}
+          assistantId={props.scopeId}
+          canViewEntries={availability.supports(66)}
+        />
       ) : (
         <MemoryPanelBody
           key={JSON.stringify([props.scope, props.scopeId, notes])}

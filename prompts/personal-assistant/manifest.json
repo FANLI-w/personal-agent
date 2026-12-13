@@ -1,0 +1,8 @@
+{
+  "id": "personal-assistant",
+  "version": 1,
+  "layers": [
+    { "id": "contract", "path": "prompts/personal-assistant/contract.md", "maxBytes": 1200 },
+    { "id": "owner", "path": "prompts/personal-assistant/modes/owner.md", "maxBytes": 600 }
+  ]
+}
