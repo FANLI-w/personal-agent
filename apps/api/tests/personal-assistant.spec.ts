@@ -8,7 +8,7 @@ import { join,resolve } from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {AssistantProjectWorker} from '../src/assistant-projects.js'
 import { afterEach, describe, expect, it } from 'vitest'
-import { routes,AgentTurn,type RouteName } from '@research-agent-platform/contracts'
+import { routes,AgentTurn,PLATFORM_WORK_RULE,type RouteName } from '@research-agent-platform/contracts'
 import { readConfig } from '../src/config.js'
 import { openDatabase, migrate } from '../src/database.js'
 import { createServer } from '../src/server.js'
@@ -32,11 +32,11 @@ const project=(text:string,sourceMessageId:string,overrides:Record<string,unknow
 const Legacy017Turn=AgentTurn.omit({assistantReceipt:true,memoryReceipt:true,followupReceipt:true})
 const cleanup:(()=>unknown|Promise<unknown>)[]=[]
 afterEach(async()=>{for(const fn of cleanup.splice(0).reverse())await fn()})
-export async function setup(models=true){
+export async function setup(models=true,{constitutionRules=false}={}){
   const evidence=process.env.PERSONAL_ASSISTANT_EVIDENCE_ROOT??join(tmpdir(),'rap-personal-assistant');mkdirSync(evidence,{recursive:true})
   const dir=mkdtempSync(join(evidence,'http-'));cleanup.push(()=>rmSync(dir,{recursive:true,force:true}))
   const master=join(dir,'synthetic-master.key');writeFileSync(master,randomBytes(32).toString('hex'),{mode:0o600})
-  const config=readConfig({NODE_ENV:'test',DATABASE_PATH:join(dir,'platform.sqlite'),BLOB_ROOT:join(dir,'blobs'),APP_ORIGIN:'http://127.0.0.1:4317',B3_AI_ENABLED:'1',LAB_CREDENTIAL_KEY_FILE:master})
+  const config=readConfig({NODE_ENV:'test',DATABASE_PATH:join(dir,'platform.sqlite'),BLOB_ROOT:join(dir,'blobs'),APP_ORIGIN:'http://127.0.0.1:4317',B3_AI_ENABLED:'1',LAB_CREDENTIAL_KEY_FILE:master,CONSTITUTION_RULES:constitutionRules?'1':'0'})
   mkdirSync(config.blobRoot);const db=openDatabase(config.databasePath,true);cleanup.push(()=>db.close());migrate(db)
   let app=createServer(config),url=await app.listen({host:'127.0.0.1',port:0});cleanup.push(()=>app.close())
   const clients:{cookie:string;csrf:string;id:string;username:string}[]=[]
@@ -65,29 +65,46 @@ export async function setup(models=true){
 }
 
 describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',{timeout:30000},()=>{
- it('records and completes the same personal to-do from the owner conversation',async()=>{
-  const s=await setup(),own=await s.own(),params={id:own.conversation.id}
-  const plan='明天先核对对照样本标签'
-  const prior=await s.send(params.id,plan)
-  await s.tick(async input=>{
+ it.each([false,true])('records and completes the same personal to-do from the owner desktop conversation (constitution rules: %s)',async constitutionRules=>{
+  const s=await setup(true,{constitutionRules}),own=await s.own(),params={id:own.conversation.id}
+  const send=async(text:string,key=randomUUID())=>{
+   const response=await s.call('agentChatMessage',{text},params,0,'',key,
+    {'X-AcceptCat-File-Delegation':'files-v1','X-AcceptCat-Workbench-Edit':'html-v1','X-AcceptCat-Personal-Todo':'todo-v1'})
+   expect(response.status,response.text).toBe(201)
+   return response.value.data
+  }
+  const todoScope=(input:Parameters<ModelCall>[0],messageId:string)=>{
    expect(input.system).toContain('A status report, general plan')
+   const prompt=JSON.parse(input.prompt)
+   expect(prompt.currentRequest.messageIds).toEqual([messageId])
+   if(constitutionRules){
+    expect(input.system).toContain(PLATFORM_WORK_RULE.content)
+    expect(input.system).toContain('Personal assistant contract')
+    expect(input.system.indexOf('Personal assistant contract')).toBeLessThan(input.system.indexOf('Personal to-dos:'))
+   }
+   expect(prompt.personalTodos.currentMessageIds).toEqual([messageId])
+   return prompt.personalTodos
+  }
+  const plan='明天先核对对照样本标签'
+  const prior=await send(plan)
+  await s.tick(async input=>{
+   todoScope(input,prior.message.id)
    return modelResult('先核对编号和原始记录。')
   })
   expect((await s.turn(prior.turn.id)).status).toBe('succeeded')
   expect(s.count('personal_work_tasks')).toBe(0)
   const instruction='帮我记下这个待办'
   const key=randomUUID()
-  const queued=await s.send(params.id,instruction,0,key)
+  const queued=await send(instruction,key)
   await s.tick(async input=>{
-   const scope=JSON.parse(input.prompt).personalTodos
-   expect(scope.currentMessageIds).toEqual([queued.message.id])
+   const scope=todoScope(input,queued.message.id)
    expect(scope.sources).toContainEqual({id:prior.message.id,text:plan})
    return modelResult(JSON.stringify({kind:'personal_todo',action:'add',authority:{messageId:queued.message.id,quote:instruction},content:{messageId:prior.message.id,quote:'核对对照样本标签'}}))
   })
   const saved=await s.turn(queued.turn.id)
   expect(saved).toMatchObject({status:'succeeded',assistantReceipt:{kind:'work_task',status:'ready'}})
   const id=saved.assistantReceipt.taskId
-  const replay=await s.send(params.id,instruction,0,key)
+  const replay=await send(instruction,key)
   expect(replay.turn.id).toBe(queued.turn.id)
   expect(s.count('personal_work_tasks')).toBe(1)
   const headers={'X-AcceptCat-Personal-Todo':'todo-v1','X-AcceptCat-Task-Files':'files-v1'}
@@ -100,9 +117,9 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
   expect(legacy.value.data).not.toHaveProperty('personalTodo')
   expect((await s.call('workbench',null,{},0,'?category=ongoing')).value.data).toEqual(expect.arrayContaining([expect.objectContaining({taskId:id,source:'personal_task'})]))
   const command='把刚才那条待办标为完成'
-  const completionKey=randomUUID(),done=await s.send(params.id,command,0,completionKey)
+  const completionKey=randomUUID(),done=await send(command,completionKey)
   await s.tick(async input=>{
-   const scope=JSON.parse(input.prompt).personalTodos
+   const scope=todoScope(input,done.message.id)
    expect(scope.recentTaskId).toBe(id)
    expect(scope.tasks).toContainEqual({id,title:'核对对照样本标签',status:'active',version:1})
    return modelResult(JSON.stringify({kind:'personal_todo',action:'complete',authority:{messageId:done.message.id,quote:command},taskId:id,reference:'recent'}))
@@ -111,7 +128,7 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
   expect(finish.status).toBe('succeeded')
   expect((await s.call('chatMessageDetails',null,{id:params.id,messageId:finish.outputMessageId})).value.data)
    .toMatchObject({message:{origin:'service',text:'“核对对照样本标签”已标为完成。'},replyTo:{messageId:saved.outputMessageId}})
-  expect((await s.send(params.id,command,0,completionKey)).turn.id).toBe(done.turn.id)
+  expect((await send(command,completionKey)).turn.id).toBe(done.turn.id)
   expect((await s.call('personalWorkTask',null,{id})).value.data).toMatchObject({id,version:2,status:'completed',result:null,allowedActions:[]})
   expect((await s.call('workbench',null,{},0,'?category=completed')).value.data).toEqual(expect.arrayContaining([expect.objectContaining({taskId:id,progress:{total:1,completed:1,label:'已完成'}})]))
   expect(s.count('personal_work_tasks')).toBe(1)
