@@ -6,7 +6,8 @@ export function validationMessage(issues: readonly ValidationIssue[]): string {
   if (field === "username")
     return "DeepChat 号需为 1–100 个字符，只能包含字母、数字、下划线和连字符。";
   if (field === "password") return "密码至少 8 个字符。";
-  if (field === "inviteCode") return "请填写完整的实验室邀请码，并检查是否复制正确。";
+  if (field === "inviteCode")
+    return "请粘贴一条完整的课题组邀请码。可以请负责人使用「复制邀请码」重新发送。";
   if (field === "displayName") return "请填写昵称，最多 200 个字符。";
   if (field === "filename") return "文件名需为 1–200 个字符，不能包含路径。";
   if (field === "mediaType") return "请使用含文字的 PDF、Word（.docx）、TXT、Markdown、CSV 或 HTML。";
@@ -100,6 +101,12 @@ export function serviceErrorMessage(
     return "服务器尚未启用此功能，请联系管理员完成服务更新。";
   if (code === "UNAUTHENTICATED" && route === "login")
     return "DeepChat 号或密码不正确，或账号已停用，请核对后重试。";
+  if (code === "INVITE_UNAVAILABLE") {
+    if (route === "previewLabCode" || route === "joinLab")
+      return "此邀请码无法使用。请让负责人从课题组页面点击「复制邀请码」重新发送，并核对有效期和剩余名额。也可以请负责人通过你的 DeepChat 号直接邀请。";
+    if (route === "register")
+      return "此邀请码无法使用。请让负责人从课题组页面点击「复制邀请码」重新发送，并核对有效期和剩余名额。已有账号可直接登录，在「我的 → 课题组」加入。";
+  }
   return (
     messages[code] ??
     (status >= 500

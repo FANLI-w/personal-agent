@@ -204,7 +204,7 @@ describe('invitation registration',()=>{
   const url='/api/v1/labs/lab_one/registration-invites',key=randomUUID(),body={expiresAt:new Date(Date.now()+86400000).toISOString(),maxUses:2}
   const request=(payload=body,requestKey=key,headers:Record<string,string>={})=>s.app.inject({method:'POST',url,headers:{origin:s.config.origin,cookie,'x-csrf-token':csrf,'idempotency-key':requestKey,...headers},payload})
   const first=await request();expect(first.statusCode).toBe(201)
-  const created=first.json().data;expect(created.code).toMatch(/^RAP-[A-Za-z0-9_-]{43}$/)
+  const created=first.json().data;expect(created.code).toMatch(/^RAP-[a-f0-9]{64}$/)
   expect((await request()).body).toBe(first.body)
   expect((await request({...body,maxUses:3})).json().error.code).toBe('IDEMPOTENCY_CONFLICT')
   expect((await request(body,randomUUID(),{'x-csrf-token':'wrong'})).statusCode).toBe(403)

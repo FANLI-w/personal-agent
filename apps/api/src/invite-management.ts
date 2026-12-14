@@ -31,20 +31,26 @@ export function managerInvites(db: DatabaseSync, actor: Actor, input: RequestFor
 }
 
 export function createManagerInvite(db: DatabaseSync, actor: Actor, input: RequestFor<'createManagerInvite'>): ResponseFor<'createManagerInvite'> {
- requireManager(db,actor,input.params.id)
+ const labId=input.params.id
+ requireManager(db,actor,labId)
  const key=input.headers['Idempotency-Key']!, {expiresAt,maxUses}=input.body
- const requestHash=createHmac('sha256',signingKey(db)).update(JSON.stringify({actorId:actor.id,labId:teamLabId(actor),expiresAt,maxUses})).digest('hex')
- const code='RAP-'+createHmac('sha256',signingKey(db)).update(`manager-invite:v1:${teamLabId(actor)}:${actor.id}:${key}`).digest('base64url')
+ const secret=signingKey(db)
+ const requestHash=createHmac('sha256',secret).update(JSON.stringify({actorId:actor.id,labId,expiresAt,maxUses})).digest('hex')
+ const codeScope=`${labId}:${actor.id}:${key}`
+ // Hex keeps the full digest and avoids Markdown emphasis markers in copied codes.
+ const code='RAP-'+createHmac('sha256',secret).update(`manager-invite:v2:${codeScope}`).digest('hex')
  const prior=db.prepare('SELECT * FROM registration_invites WHERE request_key=?').get(key)
  if (prior) {
-  if (prior.lab_id!==teamLabId(actor) || prior.created_by!==actor.id || prior.request_hash!==requestHash) fail('IDEMPOTENCY_CONFLICT')
-  if (prior.code_hash!==hash(code)) fail('INVITE_UNAVAILABLE')
-  return {data:{invite:inviteModel(prior),code}}
+  if (prior.lab_id!==labId || prior.created_by!==actor.id || prior.request_hash!==requestHash) fail('IDEMPOTENCY_CONFLICT')
+  if (prior.code_hash===hash(code)) return {data:{invite:inviteModel(prior),code}}
+  const legacyCode='RAP-'+createHmac('sha256',secret).update(`manager-invite:v1:${codeScope}`).digest('base64url')
+  if (prior.code_hash!==hash(legacyCode)) fail('INVITE_UNAVAILABLE')
+  return {data:{invite:inviteModel(prior),code:legacyCode}}
  }
  const expiry=Date.parse(expiresAt), now=Date.now()
  if (expiry<=now || expiry>now+30*86400000) fail('VALIDATION_ERROR')
  const id=randomUUID(),createdAt=new Date(now).toISOString()
- db.prepare('INSERT INTO registration_invites(id,lab_id,code_hash,expires_at,max_uses,created_at,created_by,request_key,request_hash) VALUES (?,?,?,?,?,?,?,?,?)').run(id,teamLabId(actor),hash(code),new Date(expiry).toISOString(),maxUses,createdAt,actor.id,key,requestHash)
+ db.prepare('INSERT INTO registration_invites(id,lab_id,code_hash,expires_at,max_uses,created_at,created_by,request_key,request_hash) VALUES (?,?,?,?,?,?,?,?,?)').run(id,labId,hash(code),new Date(expiry).toISOString(),maxUses,createdAt,actor.id,key,requestHash)
  const row=db.prepare('SELECT * FROM registration_invites WHERE id=?').get(id)!
  return {data:{invite:inviteModel(row),code}}
 }
