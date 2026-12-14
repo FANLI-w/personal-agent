@@ -2,19 +2,18 @@ export class FileFetchError extends Error {
   constructor(message: string, public readonly retryable = false) { super(message); }
 }
 export const maxAgentFileBytes = 10 * 1024 * 1024;
-
-/** A user-clicked SDK attachment only; never send cookies or follow redirects. */
-export async function firstPartyFile({
-  sourceUrl, filename, mediaType, expectedBytes, isCurrent,
-}: {
+type FileRequest = {
   sourceUrl: string;
   filename: string;
   mediaType: string;
   expectedBytes: number;
   isCurrent: () => boolean;
-}) {
+};
+
+/** A user-clicked SDK attachment only; never send cookies or follow redirects. */
+export async function firstPartyFile(request: FileRequest) {
   let url: URL;
-  try { url = new URL(sourceUrl, location.origin); }
+  try { url = new URL(request.sourceUrl, location.origin); }
   catch { throw new FileFetchError("文件地址不可用，请从本机选择这个文件阅读。"); }
   const configured = new URL(import.meta.env.VITE_RESEARCH_FILE_ORIGIN || "https://files.chat.acceptcat.com");
   const configuredOrigin = configured.username || configured.password || configured.pathname !== "/" || configured.search || configured.hash
@@ -22,6 +21,21 @@ export async function firstPartyFile({
   if (url.username || url.password || !["https:", "http:"].includes(url.protocol) ||
       ![location.origin, configuredOrigin].includes(url.origin))
     throw new FileFetchError("只读取本站或已配置文件服务中的附件，不读取其他网址或带身份信息的地址。");
+  return readBoundedFile(url, request);
+}
+
+/** Only a live object URL in this renderer's storage partition can be read. */
+export async function sameOriginObjectFile(request: FileRequest) {
+  const url = new URL(request.sourceUrl);
+  if (url.protocol !== "blob:" || url.origin === "null" || url.origin !== location.origin)
+    throw new FileFetchError("本机原图已不可用，请对方重新发送图片。");
+  return readBoundedFile(url, request);
+}
+
+async function readBoundedFile(
+  url: URL,
+  { filename, mediaType, expectedBytes, isCurrent }: FileRequest,
+) {
   if (expectedBytes > maxAgentFileBytes)
     throw new FileFetchError("文件超过 10 MiB，请拆分或减小文件后重新发送。");
   const controller = new AbortController();

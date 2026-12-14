@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import vm from "node:vm";
@@ -209,6 +210,119 @@ test("original-image transport rejects foreign origins and redirects, omits cred
     /跳转/,
   );
 });
+test("a live same-origin blob supplies original bytes without opening arbitrary URLs or files", async () => {
+  const origin = "http://127.0.0.1:4317";
+  const original = `blob:${origin}/7aec2157-d547-470f-bbde-b826d59972ef`;
+  const requests = [];
+  const transport = await load("../src/research/firstPartyFile.ts", {}, {
+    location: { origin }, AbortController, DOMException,
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    fetch: async (url, options) => {
+      requests.push({ url, options });
+      return new Response(webp);
+    },
+  });
+  const code = await imageReader(transport);
+  const read = (url, expectedBytes = webp.length) =>
+    code.readChatImage({ url, expectedBytes, filename: "原图.jpg" }, () => true);
+  for (const url of ["blob:https://foreign.test/image", "blob:null/local", "file:///C:/image.png"])
+    await assert.rejects(read(url), /原图/);
+  assert.equal(requests.length, 0);
+  const image = await read(original);
+  assert.equal(image.name, "原图.webp");
+  assert.deepEqual(new Uint8Array(await image.arrayBuffer()), webp);
+  assert.deepEqual(requests.map(({ url, options }) => [url, options.credentials, options.redirect]),
+    [[original, "omit", "error"]]);
+  await assert.rejects(read(original, webp.length + 1), /原图/);
+});
+
+test("desktop retrieves the original via the selected OpenIM gateway, accepting one configured media redirect", async () => {
+  const service = "https://chat.example.test/";
+  const gateway = `${service}im-api/object/original`;
+  const fileOrigin = "https://files.example.test";
+  const signed = `${fileOrigin}/bucket/original?signature=synthetic`;
+  const requests = [];
+  const followed = [];
+  let redirects = [signed];
+  let body = webp;
+  const { downloadChatImageOriginal: download } = await load(
+    "../electron/utils/chatImageOriginal.ts",
+    {
+      "./imagePasteLimits": limits,
+      electron: {
+        session: { fromPartition: () => "isolated" },
+        net: { request: (options) => {
+          requests.push(options);
+          const request = new EventEmitter();
+          const hops = redirects.slice();
+          let aborted = false;
+          const next = () => {
+            if (aborted) return;
+            const hop = hops.shift();
+            if (hop) return request.emit("redirect", 302, "GET", hop);
+            const response = new EventEmitter();
+            response.statusCode = 200;
+            response.headers = {};
+            request.emit("response", response);
+            response.emit("data", Buffer.from(body));
+            if (!aborted) response.emit("end");
+          };
+          request.abort = () => { aborted = true; };
+          request.end = next;
+          request.followRedirect = () => { followed.push(true); next(); };
+          return request;
+        } },
+      },
+    },
+    { setTimeout, clearTimeout },
+  );
+  const read = (url = gateway, expected = webp.length) => download(url, expected, service, fileOrigin);
+  for (const url of [
+    "https://outside.example.test/im-api/object/original",
+    `${service}im-api/other/original`,
+    `${service}im-api/object/%2e%2e%2fsecret`,
+    `${service}im-api/object/%252e%252e%252fsecret`,
+    "https://person:password@files.example.test/original",
+    "file:///C:/private.png",
+  ]) await assert.rejects(read(url), /原图/);
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await read(), webp);
+  assert.equal(requests[0].useSessionCookies, false);
+  assert.equal(requests[0].redirect, "manual");
+  assert.equal(requests[0].session, "isolated");
+  assert.equal(followed.length, 1);
+  redirects = ["https://outside.example.test/original"];
+  await assert.rejects(read(), /原图/);
+  await assert.rejects(read(signed), /原图/);
+  assert.equal(followed.length, 1);
+  redirects = [signed, `${fileOrigin}/other`];
+  await assert.rejects(read(), /原图/);
+  assert.equal(followed.length, 2);
+  redirects = [];
+  assert.deepEqual(await read(signed), webp);
+  await assert.rejects(read(signed, webp.length + 1), /大小/);
+  body = new Uint8Array(limits.imagePasteLimits.bytes + 1);
+  await assert.rejects(read(signed, 0), /超过 10 MB/);
+});
+
+test("renderer desktop original reader uses binary IPC and rejects length mismatches", async () => {
+  const requests = [];
+  const url = "https://chat.acceptcat.com/im-api/object/original";
+  const code = await imageReader({}, {
+    window: { electronAPI: {
+      readChatImageOriginal: async (...args) => {
+        requests.push(args);
+        return { bytes: webp };
+      },
+    } },
+  });
+  const source = { url, expectedBytes: webp.length, filename: "原图.png" };
+  const image = await code.readChatImage(source, () => true);
+  assert.equal(image.name, "原图.webp");
+  assert.deepEqual(new Uint8Array(await image.arrayBuffer()), webp);
+  assert.deepEqual(requests, [[url, webp.length]]);
+  await assert.rejects(code.readChatImage({ ...source, expectedBytes: 1 }, () => true), /大小/);
+});
 test("copy conversion draws full original pixels to PNG and closes its decoded bitmap", async () => {
   const calls = [];
   const code = await imageReader(
@@ -250,7 +364,7 @@ test("oversized decoded dimensions fail before canvas allocation and still relea
   assert.equal(closed, 1);
 });
 
-async function nativeBridge() {
+async function nativeBridge({ download = async () => png } = {}) {
   const handlers = {},
     writes = [],
     copies = [],
@@ -298,6 +412,8 @@ async function nativeBridge() {
       },
     },
     "../utils/imagePasteLimits": limits,
+    "../utils/chatImageOriginal": { downloadChatImageOriginal: download },
+    "./windowManage": { getResearchServiceStatus: () => ({ address: "https://chat.acceptcat.com/" }) },
     "../utils/imageOcrLayout": {
       validateImageSize: (w, h) => {
         assert.equal(w * h, 1);
@@ -389,10 +505,23 @@ test("preload exposes narrow image byte methods wired to their actual native han
     },
     { process },
   );
+  const result = await exposed.readChatImageOriginal("https://chat.acceptcat.com/im-api/object/original", png.length);
+  assert.deepEqual(result.bytes, png);
   await exposed.copyChatImage(png);
   assert.equal(f.copies.length, 1);
   assert.equal(await exposed.saveChatImage("图.png", png), false);
   assert.equal(f.writes.length, 0);
+});
+
+test("the original byte bridge rechecks window and verifies image bytes before returning them", async () => {
+  const invalid = await nativeBridge({ download: async () => new Uint8Array([1, 2, 3]) });
+  const url = "https://chat.acceptcat.com/im-api/object/original";
+  assert.match((await invalid.handlers["read-chat-image-original"]({}, url, 3)).error, /图片/);
+  const stale = await nativeBridge({ download: async () => {
+    stale.owner("other-window");
+    return png;
+  } });
+  await assert.rejects(stale.handlers["read-chat-image-original"]({}, url, png.length), /会话/);
 });
 
 function hooks() {
@@ -442,6 +571,7 @@ async function imageComponent() {
       },
       cancelChatImageOcr: async () => {},
     };
+  const objectUrls = [];
   let current = true;
   const code = await load(
     "../src/research/ChatImage.tsx",
@@ -485,6 +615,10 @@ async function imageComponent() {
       },
       crypto,
       setTimeout,
+      URL: {
+        createObjectURL: () => "blob:verified-preview",
+        revokeObjectURL: (url) => objectUrls.push(url),
+      },
     },
   );
   const props = {
@@ -509,11 +643,27 @@ async function imageComponent() {
     calls,
     toasts,
     api,
+    objectUrls,
     stale: () => {
       current = false;
     },
   };
 }
+test("desktop preview and all image actions share its verified original, released when preview closes", async () => {
+  const f = await imageComponent();
+  f.api.readChatImageOriginal = async () => { throw new Error("renderer stub owns the read"); };
+  const preview = () => f.render().props.children[0].props.children.props.children.props.preview;
+  preview().onVisibleChange(true);
+  await flush();
+  assert.equal(preview().src, "blob:verified-preview");
+  await f.action("copy");
+  await f.action("save");
+  await f.action("ocr");
+  assert.deepEqual(f.calls.map(([key]) => key), ["read", "copy", "save", "ocr"]);
+  assert.deepEqual(f.objectUrls, ["blob:verified-preview"]);
+  await f.action("copy");
+  assert.equal(f.calls.filter(([key]) => key === "read").length, 2);
+});
 test("image bubble and portal preview share image copy/save/OCR menus and stop the inherited text menu", async () => {
   const f = await imageComponent();
   const bubble = f.render().props.children[0];

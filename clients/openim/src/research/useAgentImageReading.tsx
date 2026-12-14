@@ -8,7 +8,7 @@ import { useResearchStore } from "./store";
 import { useAgentChatOperation } from "./useAgentChatOperation";
 import { useAgentFileReading } from "./useAgentFileReading";
 import type { SentFileContext } from "./useScopedFileSender";
-import { firstPartyFile } from "./firstPartyFile";
+import { readChatImage } from "./chat-image-actions";
 import { imagePasteLimits } from "@/types/imageClipboard";
 import { isVisitingPersonalAgent } from "./agent-consultation";
 
@@ -104,13 +104,11 @@ export function useAgentImageReading() {
       if (message && !file.size) {
         put({ key, context, message, phase: "downloading" });
         const source = message.pictureElem!.sourcePicture;
-        file = await firstPartyFile({
-          sourceUrl: source.url,
+        file = await readChatImage({
+          url: source.url,
           filename: file.name,
-          mediaType: "image/png",
           expectedBytes: source.size || 0,
-          isCurrent: current,
-        });
+        }, current);
       }
       if (!current()) return;
       put({ key, context: { ...context, file }, message, phase: "recognizing" });

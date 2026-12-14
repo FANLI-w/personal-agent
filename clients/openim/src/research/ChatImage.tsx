@@ -4,7 +4,7 @@ import {
   ScanOutlined,
   CommentOutlined,
 } from "@ant-design/icons";
-import { Button, Dropdown, Image, Input, Modal, Space } from "antd";
+import { Button, Dropdown, Image, Input, Modal, Space, Spin } from "antd";
 import type { MenuProps } from "antd";
 import {
   useEffect,
@@ -34,6 +34,12 @@ type Props = Omit<ComponentProps<typeof Image>, "preview"> & {
   messageMenu?: MenuProps;
 };
 
+type PreviewOriginal = {
+  scope: AgentChatOperation;
+  file: Promise<File>;
+  previewUrl?: string;
+};
+
 export default function ChatImage({
   source,
   originalUrl,
@@ -47,25 +53,72 @@ export default function ChatImage({
   const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewOriginal, setPreviewOriginal] = useState<string>();
+  const original = useRef<PreviewOriginal>();
   const [extracted, setExtracted] = useState<string>();
   const generation = useResearchStore((s) => s.generation);
   const conversationID = useConversationStore(
     (s) => s.currentConversation?.conversationID,
   );
+  const originalIdentity = "file" in source ? source.file : source.url;
+  const originalSize = "file" in source ? source.file.size : source.expectedBytes;
+  const clearOriginal = () => {
+    const entry = original.current;
+    original.current = undefined;
+    entry?.scope.dispose();
+    if (entry?.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+  };
   useEffect(() => {
     busyRef.current = false;
     setBusy(false);
     setPreview(false);
+    setPreviewLoading(false);
+    setPreviewOriginal(undefined);
     setExtracted(undefined);
     return () => {
       operation.current?.dispose();
+      clearOriginal();
     };
-  }, [imageProps.src, generation, conversationID]);
+  }, [originalIdentity, originalSize, generation, conversationID]);
+
+  const closePreview = () => {
+    setPreview(false);
+    setPreviewLoading(false);
+    setPreviewOriginal(undefined);
+    clearOriginal();
+  };
+
+  const openPreview = (visible: boolean) => {
+    if (!visible) return closePreview();
+    setPreview(true);
+    if ("file" in source || !source.url || /^blob:/i.test(source.url) ||
+      !window.electronAPI?.readChatImageOriginal || original.current)
+      return;
+    const scope = capture();
+    const entry: PreviewOriginal = {
+      scope,
+      file: readChatImage(source, scope.isCurrent),
+    };
+    original.current = entry;
+    setPreviewLoading(true);
+    void entry.file.then((file) => {
+      if (original.current !== entry || !scope.isCurrent()) return;
+      entry.previewUrl = URL.createObjectURL(file);
+      setPreviewOriginal(entry.previewUrl);
+      setPreviewLoading(false);
+    }, () => {
+      // Keep the existing display path available if the original cannot be verified.
+      if (original.current !== entry || !scope.isCurrent()) return;
+      clearOriginal();
+      setPreviewLoading(false);
+    });
+  };
 
   const act = async (action: string) => {
     if (disabled || busyRef.current) return;
     if (action === "reply") {
-      setPreview(false);
+      closePreview();
       onReply?.();
       return;
     }
@@ -80,7 +133,11 @@ export default function ChatImage({
     if (action === "ocr")
       scoped.signal.addEventListener("abort", cancel, { once: true });
     try {
-      const file = await readChatImage(source, scoped.isCurrent);
+      if (!scoped.isCurrent()) return;
+      const cached = original.current;
+      const file = await (cached?.scope.isCurrent()
+        ? cached.file
+        : readChatImage(source, scoped.isCurrent));
       if (!scoped.isCurrent()) return;
       if (action === "save") {
         if (window.electronAPI?.saveChatImage) {
@@ -115,7 +172,7 @@ export default function ChatImage({
           throw new Error("提取文字需要 Windows 桌面客户端。");
         const result = await window.electronAPI.recognizeChatImage(ocrID, bytes);
         if (scoped.isCurrent()) {
-          setPreview(false);
+          closePreview();
           setExtracted(result.text || "");
         }
       }
@@ -194,7 +251,7 @@ export default function ChatImage({
           if (["copy", "save", "ocr"].includes(info.key) || !messageMenu)
             void act(info.key);
           else {
-            setPreview(false);
+            closePreview();
             messageMenu.onClick?.(info);
           }
         },
@@ -211,10 +268,14 @@ export default function ChatImage({
         <Image
           {...imageProps}
           preview={{
-            src: originalUrl || imageProps.src,
+            src: previewOriginal || originalUrl || imageProps.src,
             visible: preview,
-            onVisibleChange: setPreview,
-            imageRender: (node) => menu(node),
+            onVisibleChange: openPreview,
+            imageRender: (node) => menu(previewLoading ? (
+              <div className="rounded-md bg-white p-5" role="status" aria-label="正在取回原图">
+                <Spin />
+              </div>
+            ) : node),
             toolbarRender: (node) => (
               <Space>
                 {node}
