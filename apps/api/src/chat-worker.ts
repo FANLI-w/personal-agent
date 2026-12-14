@@ -51,6 +51,7 @@ import { assistantFileDelegationChat, FileDelegationProposal, fileDelegationSyst
 import { isMessageRetracted, linkMessageReply } from './chat-message-actions.js'
 import { applyTodoOutput, explicitTodoDestination, PersonalTodoOutput, personalTodoCompactSystem, personalTodoSystem, prioritizeTodoInventory, todoInventory } from './assistant-todos.js'
 import { fitScopedChatMemory, scopedMemoryMessageRefs, scopedMemoryReferencesCurrent } from './scoped-memory-context.js'
+import { currentResumedTopic, resumedTopicSystem } from './assistant-continuation.js'
 
 // Local model protocol: validated JSON, no model-side tools or business authority.
 export const ChatModelOutput = z.strictObject({
@@ -80,7 +81,7 @@ export function reconcileChat(db: DatabaseSync, config: Config) {
 function topicMemoryTurn(input: TurnInput) {
   return input.dailyChat && !input.externalConsent && !input.fileSource && !input.skill &&
     !input.purpose && !input.scheduledFollowupId && !input.assistantMode &&
-    !input.projectExecution && !input.intakeOutputLimitRecovery && !input.delegatedByTurnId
+    !input.projectExecution && !input.intakeOutputLimitRecovery && !input.delegatedByTurnId && !input.assistantTopicResume
 }
 
 type LiteratureJob = {
@@ -208,7 +209,7 @@ export class ChatWorker {
       let shownProjectSpecialistIds:string[]=[],shownProjectHumanIds:string[]=[],shownTeamAgentIds:string[]=[]
       let projectSources=allProjectSources?minimalProjectEntrySources(allProjectSources,input):undefined
       const projectDecisionSuffix=()=> (input.assistantMode==='coordinate'||input.fileSource)&&projectSources?.projects.some(p=>p.commitments.some(c=>['blocked','waiting'].includes(c.status)))?'\n'+assistantProjectDecisionSystem:''
-      const ownerDialogue = !input.delegatedByTurnId && relationshipTurn(s, group, turn.agentContactId, input)
+      const ownerDialogue = !input.delegatedByTurnId && !input.assistantTopicResume && relationshipTurn(s, group, turn.agentContactId, input)
       const useScopedMemory = ownerDialogue && !workbenchRequest
       let system:string,prompt:string,assistantStickers=false,detailedPersona:string|undefined,expandedRoleProfile=false,ownerPrompt=false,todoOnly=false,todoProtocolRequired=false
       const external=input.externalAgent?externalForChat(s,turn.agentContactId):null
@@ -225,6 +226,13 @@ export class ChatWorker {
       } else if(input.projectExecution){
         system=projectExecutionSystem
         prompt=JSON.stringify(projectExecutionInput(s,input))
+      } else if(input.assistantTopicResume){
+        const topic=currentResumedTopic(s,turn,input.assistantTopicResume)
+        system=resumedTopicSystem+'\n'+conversationDialoguePolicy.owner+rulesSuffix
+        prompt=JSON.stringify({currentRequest:currentTurnText(s,turn.id),
+          ...(input.assistantTopicResume.requestMessageId!==turn.inputMessageId?
+            {continuationRequest:s.projectedMessage(input.assistantTopicResume.requestMessageId).text}:{}),currentTopic:topic})
+        input.relationshipTopicIds=[topic.id]
       } else if(input.delegatedByTurnId){
         system=delegatedAssistantSystem+rulesSuffix
         prompt=JSON.stringify(delegatedAssistantInput(s,turn,input))
@@ -656,6 +664,11 @@ export class ChatWorker {
             }
             const message=s.message(group.id,{senderContactId:turn.agentContactId,origin:'service',text,mentions:[],resources:[],actionIds:[],turnId:turn.id})
             turn.outputMessageId=message.id;turn.failure=null;s.saveTurn(turn)
+          } else if(job.input.assistantTopicResume){
+            const {answer}=z.strictObject({answer:Text}).parse(JSON.parse(result.text))
+            if(!answer.trim())throw new Error('INVALID_MODEL_OUTPUT')
+            const message=s.message(group.id,{senderContactId:turn.agentContactId,origin:'model',text:answer,mentions:[],resources:[],actionIds:[],turnId:turn.id})
+            turn.outputMessageId=message.id;turn.status='succeeded';turn.failure=null
           } else {
           const stickerReply = job.input.dailyChat && group.kind !== 'group' && !job.input.assistantMode && !job.externalEndpoint
             ? readAssistantStickerReply(result.text) : undefined
@@ -749,7 +762,8 @@ export class ChatWorker {
             if(p.commitments.some(c=>c.kind==='agent'&&(!c.contactId||c.contactId===turn.agentContactId))&&sources.specialistIds.length&&!p.coordinatorFallbackReason)throw new Error('INVALID_MODEL_OUTPUT')
             if(p.commitments.some(c=>c.contactId&&c.contactId!==turn.agentContactId&&!(c.kind==='agent'?sources.specialistIds:sources.humanIds).includes(c.contactId)))throw new Error('INVALID_MODEL_OUTPUT')
             outputStage='persistence'
-            const project=createAssistantProject(s,p,{turnId:turn.id,conversationId:group.id,messageId:turn.inputMessageId})
+            const project=createAssistantProject(s,p,{turnId:turn.id,conversationId:group.id,messageId:turn.inputMessageId,
+              ...(validMandate&&mandate.kind==='continuing_ownership'?{trackingMandate:mandate}:{})})
             turn.assistantReceipt={kind:'work_task',taskId:project.workTaskId,conversationId:group.id,status:'ready'}
             const assignments=projectAssignmentLines(project.commitments,turn.agentContactId,id=>s.contact(id).displayName)
             const pageOnlyMaterials = job.input.pageContext && (job.input.pageContext.evidence.length || ['research_file','research_collection','arxiv'].includes(job.input.pageContext.reference?.kind ?? ''))

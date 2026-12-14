@@ -385,11 +385,11 @@ describe('durable assistant project coordination; synthetic local inputs',()=>{
    expect(await t.tick()).toBe(true)
    await new ChatWorker(t.db,t.config,async input=>{
     const payload=JSON.parse(input.prompt)
-    expect(payload.phase).toBe('correction');expect(payload.instruction).toContain(text)
+    expect(payload.phase).toBe('correction');expect(payload.ownerContinuation).toEqual({messageId:decision.message.id,evidence:text})
     return {text:'本轮实验数量为 12。',failure:null,inputTokens:100,outputTokens:100,elapsedMs:10}
    }).tick()
    t.advance();await t.tick();await t.tick()
-   expect(assistantProject(t.s,project.id).commitments.map(c=>c.status)).toEqual(['ready','running','ready'])
+   expect(assistantProject(t.s,project.id).commitments.map(c=>c.status)).toEqual(['cancelled','running','ready'])
    let resumed=false
    await new ChatWorker(t.db,t.config,async input=>{
     const payload=JSON.parse(input.prompt)
