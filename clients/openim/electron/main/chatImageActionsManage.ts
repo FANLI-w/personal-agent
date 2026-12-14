@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+
 import { BrowserWindow, clipboard, dialog, ipcMain, nativeImage } from "electron";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -5,6 +7,8 @@ import { chatImageFilename, chatImageFormat } from "../utils/chatImageFormat";
 import { authority } from "./localFolderManage";
 import { imagePasteLimits } from "../utils/imagePasteLimits";
 import { validateImageSize } from "../utils/imageOcrLayout";
+import { downloadChatImageOriginal } from "../utils/chatImageOriginal";
+import { getResearchServiceStatus } from "./windowManage";
 
 function imageBytes(bytes: unknown) {
   if (
@@ -18,6 +22,28 @@ function imageBytes(bytes: unknown) {
 }
 
 export function registerChatImageActionsBridge() {
+  ipcMain.handle("read-chat-image-original", async (event, url: unknown, size: unknown) => {
+    const auth = authority(event);
+    if (typeof url !== "string" || url.length > 8192 ||
+      typeof size !== "number" || !Number.isSafeInteger(size) || size < 0)
+      return { error: "原图地址或大小不可用，请对方重新发送图片。" };
+    const service = getResearchServiceStatus().address;
+    let bytes: Uint8Array;
+    try {
+      bytes = await downloadChatImageOriginal(
+        url,
+        size,
+        service,
+        import.meta.env.VITE_RESEARCH_FILE_ORIGIN || "https://files.chat.acceptcat.com",
+      );
+      imageBytes(bytes);
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : "原图暂时无法取回，请重试。" };
+    }
+    if (authority(event).owner !== auth.owner || getResearchServiceStatus().address !== service)
+      throw new Error("当前会话已变化，请重新操作。");
+    return { bytes };
+  });
   ipcMain.handle("copy-chat-image", (event, bytes: Uint8Array) => {
     authority(event);
     const { buffer, format } = imageBytes(bytes);

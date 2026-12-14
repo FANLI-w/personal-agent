@@ -30,6 +30,9 @@ export interface IElectronAPI {
   captureChatScreens: () => Promise<import("./chatScreenshot").ChatScreenCapture[]>;
   saveChatFile: (filename: string, bytes: Uint8Array) => Promise<{ token: string } | null>;
   revealChatFile: (token: string) => Promise<void>;
+  readChatImageOriginal: (url: string, size: number) => Promise<
+    { bytes: Uint8Array<ArrayBuffer> } | { error: string }
+  >;
   copyChatImage: (bytes: Uint8Array) => Promise<void>;
   saveChatImage: (filename: string, bytes: Uint8Array) => Promise<boolean>;
   recognizeChatImage: (id: string, bytes: Uint8Array) => Promise<import("./imageClipboard").ImageOcrResult>;
