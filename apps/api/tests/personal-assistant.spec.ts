@@ -214,6 +214,40 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
   expect((await s.call('assistantWorkbenchJobs')).value.data).toEqual([])
  })
 
+ it('keeps the sample-cover to-do available with a tight owner-chat budget and completes the same item',async()=>{
+  const s=await setup(true,{constitutionRules:true}), own=await s.own()
+  const send=async(text:string)=>{
+   const response=await s.call('agentChatMessage',{text},{id:own.conversation.id},0,'',randomUUID(),{'X-AcceptCat-File-Delegation':'files-v1'})
+   expect(response.status,response.text).toBe(201)
+   const data=response.value.data
+   s.db.prepare("UPDATE chat_turns SET request_json=json_set(request_json,'$.budget.maxTokens',3200) WHERE id=?").run(data.turn.id)
+   return data
+  }
+  const goal='青桐样张1210这件事，我下一步要核对封面色样',command='帮我记下这个待办。'
+  const added=await send(`${goal}。${command}`)
+  await s.tick(async input=>{
+   const prompt=JSON.parse(input.prompt)
+   expect(prompt.personalTodos.currentMessageIds).toEqual([added.message.id])
+   expect(chatInputTokenBound(input.system,input.prompt)+input.maxTokens).toBeLessThanOrEqual(3200)
+   const messageId=added.message.id
+   return modelResult(JSON.stringify({kind:'personal_todo',action:'add',authority:{messageId,quote:command},content:{messageId,quote:goal}}))
+  })
+  const addedTurn=await s.turn(added.turn.id)
+  const diagnostic=JSON.parse(String(s.db.prepare('SELECT request_json FROM chat_turns WHERE id=?').get(added.turn.id)!.request_json))
+  expect(addedTurn,JSON.stringify({input:diagnostic.modelInputDiagnostic,output:diagnostic.modelOutputDiagnostic}))
+   .toMatchObject({status:'succeeded',assistantReceipt:{kind:'work_task'}})
+  const id=addedTurn.assistantReceipt.taskId
+  const completion='把刚才记下的待办标为完成。',done=await send(completion)
+  await s.tick(async input=>{
+   expect(JSON.parse(input.prompt).personalTodos).toMatchObject({recentTaskId:id,tasks:[{id,status:'active'}]})
+   return modelResult(JSON.stringify({kind:'personal_todo',action:'complete',authority:{messageId:done.message.id,quote:completion},taskId:id,reference:'recent'}))
+  })
+  expect((await s.call('personalWorkTask',null,{id})).value.data).toMatchObject({title:goal,status:'completed'})
+  expect(s.count('personal_work_tasks')).toBe(1)
+  expect(s.count('assistant_projects')).toBe(0)
+  expect(s.count('personal_memories')).toBe(0)
+ })
+
  it('honors a cancellation and invalidates clarification when the original request is withdrawn',async()=>{
   const s=await setup(),own=await s.own(),params={id:own.conversation.id}
   const sent=await s.send(params.id,'把核对实验夹标签加进我的待办')
@@ -593,6 +627,9 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
  })
  it('keeps simple chat simple, reuses an owned specialist and dispatches a real child with the same root remaining budget',async()=>{
   const s=await setup(),own=await s.own(),agent=(await s.call('createPersonalAgent',profile)).value.data
+  const specialistChat=(await s.call('createDirectConversation',{contactId:agent.id})).value.data
+  await s.send(specialistChat.id,'专用私聊内容 ONLY_THIS_CHAT')
+  await s.tick(async()=>modelResult('专用私聊回复 PRIVATE_SPECIALIST_ANSWER'))
   const ordinary=await s.send(own.conversation.id,'你能帮我修改论文吗？');await s.tick(async input=>{expect(input.system).toContain('natural private conversation');return modelResult('能讨论你提供的论文文字。')});expect((await s.turn(ordinary.turn.id)).assistantReceipt).toBeUndefined()
   const text='给我分析这份论文的结构',key=randomUUID(),sent=await s.send(own.conversation.id,text,0,key)
   let cap=0
@@ -602,9 +639,71 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
   expect(child.root_id).toBe(sent.turn.id);expect(JSON.parse(String(child.request_json))).toMatchObject({personalAssistant:true,delegatedByTurnId:sent.turn.id,budget:{maxTokens:3800,maxSeconds:89}})
   expect((await s.call('chatMessages',null,{id:receipt.conversationId})).value.data.at(-1)).toMatchObject({id:receipt.messageId,origin:'human',text,turnId:receipt.turnId})
   expect((await s.send(own.conversation.id,text,0,key)).turn.assistantReceipt).toEqual(receipt)
-  await s.tick(async input=>{expect(input.system).toContain('natural private conversation');expect(input.prompt).toContain(text);return modelResult('论文结构建议。')})
+  await s.tick(async input=>{
+   expect(input.system).toContain('using only this brief')
+   expect(input.prompt.split(text)).toHaveLength(2)
+   expect(input.prompt).not.toContain('ONLY_THIS_CHAT');expect(input.prompt).not.toContain('PRIVATE_SPECIALIST_ANSWER')
+   return modelResult('把研究问题放在引言末段。')
+  })
   expect(await s.turn(receipt.turnId)).toMatchObject({status:'succeeded',remainingBudget:{maxTokens:3600,maxSeconds:89}})
+  await new AssistantProjectWorker(s.db,s.config).tick()
+  const originalChat=(await s.call('chatMessages',null,{id:own.conversation.id})).value.data
+  const relayed=originalChat.filter((message:{text:string})=>message.text==='把研究问题放在引言末段。')
+  expect(relayed).toHaveLength(1)
+  const linked=(await s.call('chatMessageDetails',null,{id:own.conversation.id,messageId:relayed[0].id})).value.data
+  expect(linked.replyTo.messageId).toBe(sent.message.id)
+  expect(s.db.prepare('SELECT count(*) n FROM im_message_outbox WHERE message_id=?').get(relayed[0].id)?.n).toBe(1)
   expect(await s.tick(async()=>modelResult('不重复'))).toBe(false);expect(s.specialists()).toBe(1);s.legacyStored()
+ })
+ it.each(['ask','invalid blocked','cancel','revoked'] as const)('relays scoped specialist state exactly once: %s',async boundary=>{
+  const s=await setup(),own=await s.own(),agent=(await s.call('createPersonalAgent',profile)).value.data
+  const sent=await s.send(own.conversation.id,'帮我分析摘要的结构')
+  await s.tick(async()=>modelResult(JSON.stringify({kind:'delegate',contactId:agent.id,profile:null})))
+  const receipt=(await s.turn(sent.turn.id)).assistantReceipt
+  if(boundary==='ask'){
+   await s.tick(async()=>modelResult(JSON.stringify({kind:'blocked',question:'请把摘要正文发给我，可以吗？'})))
+   const work=s.db.prepare("SELECT id FROM personal_work_tasks WHERE json_extract(document,'$.turnId')=?").get(receipt.turnId)!
+   expect((await s.call('personalWorkTask',null,{id:String(work.id)})).value.data).toMatchObject({status:'blocked',result:null})
+  }else if(boundary==='invalid blocked'){
+   await s.tick(async()=>modelResult('{"kind":"blocked","question":'))
+   expect(await s.turn(receipt.turnId)).toMatchObject({status:'failed',failure:'INVALID_MODEL_OUTPUT',outputMessageId:null})
+  }else if(boundary==='cancel'){
+   const version=(await s.turn(receipt.turnId)).version
+   expect((await s.call('cancelChatTurn',{expectedVersion:version},{id:receipt.turnId})).status).toBe(200)
+  }else{
+   expect((await s.call('withdrawChatMessage',{expectedVersion:1},{id:own.conversation.id,messageId:sent.message.id})).status).toBe(200)
+   await s.tick(async()=>{throw Error('Withdrawn delegation must not run')})
+  }
+  for(let i=0;i<3;i++)await new AssistantProjectWorker(s.db,s.config).tick()
+  const state=s.db.prepare("SELECT response_json,http_status FROM idempotency_results WHERE command='assistantDelegateRelay' AND resource_id=?").get(sent.turn.id)!
+  expect(state.http_status).toBe(200)
+  const {messageId}=JSON.parse(String(state.response_json))
+  if(boundary==='revoked')expect(messageId).toBeUndefined()
+  else{
+   const message=(await s.call('chatMessageDetails',null,{id:own.conversation.id,messageId})).value.data.message
+   expect(message.text).toContain(boundary==='ask'?'请把摘要正文发给我，可以吗？':'没有交回结果')
+   expect(message.text).not.toMatch(/kind|完成|验收/)
+   expect(s.db.prepare('SELECT count(*) n FROM im_message_outbox WHERE message_id=?').get(messageId)?.n).toBe(1)
+  }
+ })
+ it('returns a new result after the owner retries an already reported specialist failure',async()=>{
+  const s=await setup(),own=await s.own(),agent=(await s.call('createPersonalAgent',profile)).value.data
+  const sent=await s.send(own.conversation.id,'帮我分析摘要应该怎么分段')
+  await s.tick(async()=>modelResult(JSON.stringify({kind:'delegate',contactId:agent.id,profile:null})))
+  const receipt=(await s.turn(sent.turn.id)).assistantReceipt
+  await s.tick(async()=>modelResult('',{failure:'MODEL_FAILED'}))
+  await new AssistantProjectWorker(s.db,s.config).tick()
+  const failed=await s.turn(receipt.turnId)
+  expect(failed.status).toBe('failed')
+  const first=s.db.prepare("SELECT response_json FROM idempotency_results WHERE command='assistantDelegateRelay' AND key=?").get(failed.id)!
+  expect(JSON.parse(String(first.response_json)).messageId).toBeTruthy()
+  const retry=await s.call('retryChatTurn',{expectedVersion:failed.version,budget:failed.remainingBudget},{id:failed.id})
+  expect(retry.status,retry.text).toBe(202)
+  await s.tick(async()=>modelResult('摘要分成研究问题、方法和主要发现三段。'))
+  for(let i=0;i<3;i++)await new AssistantProjectWorker(s.db,s.config).tick()
+  const messages=(await s.call('chatMessages',null,{id:own.conversation.id})).value.data
+  expect(messages.filter((message:{text:string})=>message.text==='摘要分成研究问题、方法和主要发现三段。')).toHaveLength(1)
+  expect(messages.filter((message:{text:string})=>message.text?.includes('没有交回结果'))).toHaveLength(1)
  })
  it('creates a canonical specialist only for current work and rolls back a failed handoff receipt atomically',async()=>{
   const s=await setup(),own=await s.own()
@@ -932,11 +1031,11 @@ describe('model-driven project entry from the actual personal chat',{timeout:300
   })
   now+=60_000
   expect(await worker.tick()).toBe(true)
-  expect(await worker.tick()).toBe(true)
-  await s.tick(async()=>modelResult(JSON.stringify({assessment:'ready',summary:'原稿已核对。',instructions:null,question:null})))
-  now+=60_000
-  expect(await worker.tick()).toBe(true)
   await worker.tick()
+  const commitments=s.db.prepare('SELECT document,status FROM assistant_project_commitments').all()
+  expect(commitments).toHaveLength(1)
+  expect(commitments[0]?.status).toBe('ready')
+  expect(JSON.parse(String(commitments[0]?.document)).phase).toBe('work')
   const task=(await s.call('personalWorkTask',null,{id:taskId})).value.data
   expect(task).toMatchObject({status:'awaiting_review',result:{summary:expect.stringContaining('组会稿：先说明已确认的对照方法')}})
   expect((await s.call('chatProjectNotice',null,{id:own.conversation.id,messageId:task.result.messageId})).value.data).toMatchObject({taskId,kind:'result'})
@@ -1025,6 +1124,96 @@ describe('model-driven project entry from the actual personal chat',{timeout:300
   }
   expect(s.count('assistant_projects')).toBe(0);expect(s.count('personal_work_tasks')).toBe(0)
  })
+ it('keeps a deadline and unclear goal conversational even when the model proposes a project or records a reply',async()=>{
+  const s=await setup(),own=await s.own()
+  for(const text of [
+   '组内要求我们周四汇报，现在目标还不太明确，我们应该怎么开展？',
+   '组内要求我们周四汇报。现在目标还不太明确。',
+   '这份报告不要交给你持续跟进。',
+  ]){
+   const sent=await s.send(own.conversation.id,text)
+   await s.tick(async input=>{
+    expect(input.system).toContain('dates alone')
+    return modelResult(JSON.stringify(project(text,sent.message.id,
+     text.startsWith('这份报告') ? {authorizationEvidence:'交给你持续跟进'} : {})))
+   })
+   const turn=await s.turn(sent.turn.id)
+   expect(turn).toMatchObject({status:'succeeded'})
+   expect(turn.assistantReceipt).toBeUndefined()
+   const reply=(await s.call('chatMessageDetails',null,{id:own.conversation.id,messageId:turn.outputMessageId})).value.data
+   expect(reply.message.text).toContain('先把目标')
+  }
+  const sent=await s.send(own.conversation.id,'帮我整理一下思路，周四要汇报，但目标还不明确，我们应该怎么开展？')
+  await s.tick(async()=>modelResult(JSON.stringify({kind:'reply',answer:'可以先确认听众和希望听众作出的决定。',recordWork:true,authorizationEvidence:sent.message.text})))
+  expect(await s.turn(sent.turn.id)).toMatchObject({status:'succeeded'})
+  expect((await s.turn(sent.turn.id)).assistantReceipt).toBeUndefined()
+  expect(s.count('assistant_projects')).toBe(0)
+  expect(s.count('assistant_project_commitments')).toBe(0)
+  expect(s.count('personal_work_tasks')).toBe(0)
+ })
+ it('leaves a draft discussion in chat when a model omits or cannot ground a save decision',async()=>{
+  const s=await setup(),own=await s.own()
+  const text='帮我看看这篇文章的观点，思路还没想清楚。'
+  const answer='可以先从核心观点和支持它的依据理清思路。'
+  for(const proposal of [
+   {},
+   {recordWork:true},
+   {recordWork:true,authorizationEvidence:'把这次结果保存为工作任务。'},
+  ]){
+   const sent=await s.send(own.conversation.id,text)
+   let modelRequest:unknown
+   await s.tick(async input=>{
+    modelRequest=JSON.parse(input.prompt).currentRequest
+    return modelResult(JSON.stringify({kind:'reply',answer,...proposal}))
+   })
+   const turn=await s.turn(sent.turn.id)
+   expect(modelRequest).toBe(text)
+   expect(turn).toMatchObject({status:'succeeded'})
+   expect(turn.assistantReceipt).toBeUndefined()
+   const reply=(await s.call('chatMessageDetails',null,{id:own.conversation.id,messageId:turn.outputMessageId})).value.data
+   expect(reply.message.text).toBe(answer)
+  }
+  expect(s.count('personal_work_tasks')).toBe(0)
+  expect(s.count('assistant_projects')).toBe(0)
+ })
+ it('validates a scoped project mandate outside the older wording and refuses unavailable capabilities',async()=>{
+  const s=await setup(),own=await s.own(),outcome='把三份样张的封面色差核对清楚',instruction='接下来每一轮都劳烦你照看'
+  const text=`${outcome}，${instruction}。`
+  const mandate={kind:'continuing_ownership',instruction,outcome}
+  const send=async(requiredCapability:'text'|'external')=>{
+   const sent=await s.send(own.conversation.id,text)
+   await s.tick(async()=>modelResult(JSON.stringify({...project(text,sent.message.id),mandate,requiredCapability})))
+   return s.turn(sent.turn.id)
+  }
+  const blocked=await send('external')
+  expect(blocked).toMatchObject({status:'succeeded'})
+  expect(blocked.assistantReceipt).toBeUndefined()
+  const reply=(await s.call('chatMessageDetails',null,{id:own.conversation.id,messageId:blocked.outputMessageId})).value.data
+  expect(reply.message.text).toContain('无法调用的工具或访问权限')
+  expect(s.count('assistant_projects')).toBe(0)
+  const accepted=await send('text')
+  expect(accepted).toMatchObject({status:'succeeded',assistantReceipt:{kind:'work_task'}})
+  expect(s.count('assistant_projects')).toBe(1)
+ })
+ it('accepts an explicit team proposal from ordinary owner chat without opening a group or sending invitations',async()=>{
+  const s=await setup(),own=await s.own()
+  const contact=(await s.call('chatContacts',null,{},0,`?scope=global&search=${s.clients[1]!.username}`)).value.data
+   .find((item:{identity:{kind:string}})=>item.identity.kind==='human')
+  const request=(await s.call('requestContact',{},{id:contact.id})).value.data.relationship
+  await s.call('decideContactRequest',{expectedVersion:request.version,decision:'accept'},{id:request.requestId},1)
+  const text=`请把第一轮样张试读交给${contact.displayName}，我等她回信。`
+  const sent=await s.send(own.conversation.id,text)
+  await s.tick(async input=>{
+   const prompt=JSON.parse(input.prompt)
+   expect(prompt.currentRequest).toEqual({messageIds:[sent.message.id]})
+   expect(prompt.projectEntrySources.humans).toContainEqual(expect.objectContaining({id:contact.id}))
+   return modelResult(JSON.stringify({kind:'team',title:'第一轮样张试读',contactIds:[contact.id],authorizationEvidence:text}))
+  })
+  expect(await s.turn(sent.turn.id)).toMatchObject({status:'succeeded',assistantReceipt:{kind:'work_task',status:'proposed'}})
+  expect(s.count('assistant_projects')).toBe(0)
+  expect(s.count('social_groups')).toBe(0)
+  expect(s.count('chat_actions')).toBe(0)
+ })
  it('assigns an unnamed delegated objective to an eligible specialist and dispatches that actual owner',async()=>{
   const s=await setup(),own=await s.own(),scope={displayName:'合成同事甲',introduction:'依据提供的研究记录撰写和修订供讨论的文稿。',capabilityDescription:'归纳论证、核对数字和解释方法选择；仅处理给定材料。',personality:'简洁、说明未知。'},specialist=(await s.call('createPersonalAgent',scope)).value.data
   const text='下周讨论时我要解释方案调整。记录和旧稿在这里，汇报稿交给你盯，准备好给我看。',sent=await s.send(own.conversation.id,text)
@@ -1102,6 +1291,8 @@ describe('model-driven project entry from the actual personal chat',{timeout:300
    base.project.commitments=Array.from({length:10},(_,i)=>({...base.project.commitments[0]!,title:`第${i}项`+'可核对交付'.repeat(25)}))
    await s.tick(async()=>modelResult(JSON.stringify(base)))
    expect((await s.turn(sent.turn.id)).status).toBe('succeeded')
+   const stored=s.db.prepare('SELECT c.document FROM assistant_project_commitments c JOIN assistant_projects p ON p.id=c.project_id WHERE p.source_turn_id=? ORDER BY c.position').all(sent.turn.id)
+   expect(stored.map(row=>JSON.parse(String(row.document)))).toEqual(base.project.commitments.map(item=>expect.objectContaining({title:item.title,instructions:item.instructions,acceptanceCriteria:item.acceptanceCriteria})))
   }
   const sent=await s.send(own.conversation.id,'今天只聊一下这段文字的意思。')
   await s.tick(async input=>{const p=JSON.parse(input.prompt);expect(p.projectEntrySources.projects.length).toBeLessThan(6);expect(chatInputTokenBound(input.system,input.prompt)+input.maxTokens).toBeLessThanOrEqual(sent.turn.budget.maxTokens);return modelResult('好，我们就看这段文字。')})
@@ -1170,8 +1361,7 @@ describe('model-driven project entry from the actual personal chat',{timeout:300
     now+=31000
     await new AssistantProjectWorker(s.db,s.config,()=>now).tick()
     prepareQueued();await new ChatWorker(s.db,s.config,traced).tick()
-    const pending=Number(s.db.prepare("SELECT count(*) n FROM assistant_project_commitments WHERE status IN ('pending','running','waiting')").get()!.n)
-    if(!pending&&['blocked','awaiting_review'].includes(String(s.db.prepare('SELECT status FROM assistant_projects').get()?.status)))break
+    if(['blocked','awaiting_review'].includes(String(s.db.prepare('SELECT status FROM assistant_projects').get()?.status)))break
    }
    const projectRow=s.db.prepare('SELECT * FROM assistant_projects').get()!,commitments=s.db.prepare('SELECT * FROM assistant_project_commitments ORDER BY position').all(),messages=(await s.call('chatMessages',null,{id:own.conversation.id})).value.data
    expect(messages.filter((m:{origin:string})=>m.origin==='human')).toHaveLength(1)
@@ -1187,8 +1377,10 @@ describe('model-driven project entry from the actual personal chat',{timeout:300
    if(projectRow.status==='awaiting_review'){
     const ready=published.filter(e=>String(e.event_key).startsWith('ready:')).at(-1)
     expect(ready).toBeDefined();const final=messageFor(ready!.message_id)
-    expect(work).toMatchObject({status:'awaiting_review',result:{messageId:final.id,summary:final.text,accepted:false}})
-    expect(final.text).toMatch(/24/);expect(final.text).toMatch(/(?<!\d)2(?!\d)/);expect(final.text).toContain('批次漂移')
+    expect(work).toMatchObject({status:'awaiting_review',result:{messageId:final.id,accepted:false}})
+    expect(work.result.summary).toMatch(/24/);expect(work.result.summary).toMatch(/(?<!\d)2(?!\d)/);expect(work.result.summary).toContain('批次漂移')
+    expect(final.text).toMatch(/24|(?<!\d)2(?!\d)|批次漂移/)
+    expect(final.text.length).toBeLessThan(700)
     expect(commitments.every(c=>c.status==='ready')).toBe(true)
     const checked=events.filter(e=>e.kind==='assessment'&&JSON.parse(String(e.document)).assessment==='ready')
     expect(checked.length).toBeGreaterThan(0)
@@ -1198,17 +1390,21 @@ describe('model-driven project entry from the actual personal chat',{timeout:300
      const original=JSON.parse(String(s.db.prepare('SELECT document FROM chat_messages WHERE id=?').get(parent.output_message_id!)!.document))
      expect(original.origin).toBe('model');expect((await s.turn(original.turnId)).outputMessageId).toBe(original.id)
      expect(calls.map(call=>call.result.text)).toContain(original.text)
-     expect(final.text).toContain(original.text)
+     expect(work.result.summary).toContain(original.text.slice(0,120))
     }
    }else{
     // Only a grounded review question counts as reaching the owner. Transport,
     // provider, malformed review, deadline or correction-limit failures do not.
-    const decision=published.find(e=>String(e.event_key).startsWith('review-decision:'))
-    expect(decision).toBeDefined();const item=commitments.find(c=>c.id===decision!.commitment_id)!
+    const item=commitments.find(c=>c.failure==='OWNER_DECISION')!
     expect(item).toMatchObject({status:'blocked',failure:'OWNER_DECISION'})
+    const decision=published.find(e=>JSON.parse(String(e.document)).blockerIds?.includes(item.id))
+    expect(decision).toBeDefined()
     const assessment=events.find(e=>e.kind==='assessment'&&e.commitment_id===item.id)!,review=JSON.parse(String(assessment.document))
     expect(review.assessment).toBe('decision');expect(typeof review.question).toBe('string');expect(review.question.trim().length).toBeGreaterThan(10)
-    expect(messageFor(decision!.message_id).text).toContain(review.question.trim())
+    const question=review.question.trim().match(/[^。！？.!?\r\n]+[？?]$/u)?.[0].trim()??review.question.trim(),notice=messageFor(decision!.message_id).text
+    expect(notice).toContain(question)
+    expect(notice).not.toMatch(/BUDGET_EXCEEDED|OWNER_DECISION|<untrusted_result>/)
+    expect(notice.length).toBeLessThan(900)
     expect(commitments.filter(c=>c.status==='blocked').every(c=>c.failure==='OWNER_DECISION')).toBe(true)
    }
    expect(calls.length).toBeGreaterThanOrEqual(3)
@@ -1248,7 +1444,7 @@ describe('assistant task workspace setup over the regular private chat route',{t
   expect(turn.status).toBe('succeeded')
   expect(turn).not.toHaveProperty('fileRead')
   expect((await s.call('chatMessageDetails',null,{id,messageId:turn.outputMessageId})).value.data.message.text)
-   .toBe('我来改这份网页，改好后把修订稿发在这里。')
+   .toBe('这份网页已排队，改好后把修订稿发在这里。')
   expect((await s.call('personalWorkTask',null,{id:taskId})).value.data).toMatchObject({goal:text,sourceMessageId:message.id})
   const stored=JSON.parse(String(s.db.prepare('SELECT document FROM personal_work_tasks WHERE id=?').get(taskId)!.document))
   expect(stored.workspaceSetup).toMatchObject({chatOriginal:{messageId:message.id,sha256:htmlSha256,html:true},automaticEdit:{authorityMessageIds:[message.id]}})
@@ -1323,7 +1519,7 @@ describe('assistant task workspace setup over the regular private chat route',{t
   expect(sent.status,sent.text).toBe(201)
   const {message,turn}=sent.value.data,taskId=turn.assistantReceipt.taskId
   expect((await s.call('chatMessageDetails',null,{id,messageId:turn.outputMessageId})).value.data.message.text)
-   .toBe('修改要求和原件已记下。请在「我的 → 模型设置」启用默认模型，启用后我会接着改。')
+   .toBe('修改要求和原件已记下。请先在「我的 → 模型设置」启用默认模型。')
   expect((await s.call('createPersonalModel',{name:'本人合成模型',provider:'deepseek',model:'deepseek-flash',enabled:true,apiKey:'synthetic-owner-only'})).status).toBe(201)
   expect((await s.call('assistantWorkbenchJobs',null,{},0,'?edit=html-v1')).value.data)
    .toContainEqual({taskId,requestId:expect.any(String)})
@@ -1959,6 +2155,7 @@ describe('personal file delegation from private chat', () => {
   expect(first.status,first.text).toBe(201)
   const {turn,message}=first.value.data,taskId=turn.assistantReceipt.taskId
   expect(turn.status).toBe('succeeded')
+  expect(await answer(s,id,turn.outputMessageId)).toBe('这份「冬日星图交流会.docx」已排队，做好后发在这里。')
   expect((await getTask(s,taskId)).value.data).toMatchObject({goal:docRequest,title:'冬日星图交流会.docx',sourceMessageId:message.id,
    workbenchJob:{delegation:true,status:'pending_device',format:'docx',instructions:docRequest,outputFilename:'冬日星图交流会.docx'},result:null})
   expect((await send(s,id,docRequest,{continuous:true},key)).value.data.turn.assistantReceipt.taskId).toBe(taskId)
@@ -1968,6 +2165,25 @@ describe('personal file delegation from private chat', () => {
   expect((await s.call('assistantWorkbenchJobs',null,{},0,'?edit=files-v1')).value.data).toEqual([{taskId,requestId:(await getTask(s,taskId)).value.data.workbenchJob.requestId}])
   expect((await s.call('assistantWorkbenchJobs',null,{},0,'?edit=html-v1')).value.data).toEqual([])
   expect((await s.call('personalWorkTask',null,{id:taskId},0,'',randomUUID(),{'x-acceptcat-workbench-jobs':'jobs-v1','x-acceptcat-workbench-edit':'html-v1'})).value.data).not.toHaveProperty('workbenchJob')
+ })
+
+ it.each(['missing','corrupted'] as const)('asks for an available original without dispatch when the source is %s',async boundary=>{
+  const s=await setup(),{conversation:{id}}=await s.own()
+  const request='把缺失原稿.txt 的内容做成 Word 文件。'
+  let replyToMessageId:string|undefined
+  if(boundary==='corrupted'){
+   const bytes=Buffer.from('合成的已授权原稿。')
+   const upload=(await s.call('agentFileMessage',{filename:'缺失原稿.txt',mediaType:'text/plain',contentBase64:bytes.toString('base64')},{id},0,'',randomUUID(),headers)).value.data
+   replyToMessageId=upload.message.id
+   const record=s.db.prepare('SELECT blob_key FROM assistant_chat_originals WHERE message_id=?').get(replyToMessageId!)!
+   // The metadata and byte length still match. The digest does not.
+   writeFileSync(join(s.config.blobRoot,String(record.blob_key)),Buffer.alloc(bytes.length,65))
+  }
+  const sent=(await send(s,id,request,{replyToMessageId})).value.data.turn
+  expect(sent).not.toHaveProperty('assistantReceipt')
+  expect(await answer(s,id,sent.outputMessageId)).toContain('原件')
+  expect(s.count('personal_work_tasks')).toBe(0)
+  expect((await s.call('assistantWorkbenchJobs',null,{},0,'?edit=files-v1')).value.data).toEqual([])
  })
 
  it('uses semantic intent for an alternate phrasing while only the current owner can authorize a job',async()=>{

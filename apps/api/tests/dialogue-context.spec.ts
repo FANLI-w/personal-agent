@@ -146,8 +146,9 @@ describe('layered dialogue context: actual HTTP/durable SQLite, synthetic provid
  })
 
  it('feeds canonical task progress and acceptance and fences a concurrent human acceptance',async()=>{
-  const s=await setup(),work=await s.send('帮我制定一份三阶段演示计划。')
-  await s.tick(async()=>model(JSON.stringify({kind:'reply',answer:'第一阶段准备，第二阶段试用，第三阶段总结。'})))
+  const s=await setup(),authorizationEvidence='把结果保存为工作任务供我验收。'
+  const work=await s.send(`帮我制定一份三阶段演示计划，并${authorizationEvidence}`)
+  await s.tick(async()=>model(JSON.stringify({kind:'reply',answer:'第一阶段准备，第二阶段试用，第三阶段总结。',recordWork:true,authorizationEvidence})))
   const receipt=(await s.turn(work.turn.id)).assistantReceipt,task=await s.ok('personalWorkTask',null,receipt.taskId)
   expect(task.status).toBe('awaiting_review');expect(task.result.accepted).toBe(false)
   const sent=await s.send('刚才那个演示任务的真实进度是什么？')

@@ -321,8 +321,6 @@ describe('durable assistant project coordination; synthetic local inputs',()=>{
    return {text:'核对材料、起草并记录两项交付，统一整理成这份安排。',failure:null,inputTokens:100,outputTokens:100,elapsedMs:10}
   }).tick()
   t.advance();await t.tick();await t.tick()
-  await model(JSON.stringify({assessment:'ready',summary:'已按本人修改意见完成并核对。',instructions:null,question:null}))
-  t.advance();await t.tick();await t.tick()
   const final=(await t.call('personalWorkTask',null,{id:project.workTaskId})).value.data
   expect(final.status).toBe('awaiting_review');expect(final.result.messageId).not.toBe(first.result.messageId)
   expect(final.result.summary).toContain('统一整理成这份安排')
@@ -333,6 +331,73 @@ describe('durable assistant project coordination; synthetic local inputs',()=>{
   expect((await t.call('chatProjectNotice',null,{id:t.own.conversation.id,messageId:final.result.messageId})).value.data.kind).toBe('result')
   expect(final.result.accepted).toBe(false)
   expect(t.db.prepare("SELECT count(*) n FROM assistant_project_events WHERE project_id=? AND kind='owner_revision'").get(project.id)!.n).toBe(1)
+  expect(assistantProject(t.s,project.id).commitments.filter(c=>c.phase==='review')).toHaveLength(2)
+ })
+
+ it('consolidates repeated coordinator scope and delivers a brief result with the full authorized draft in its task',async()=>{
+  const t=await fixture(),commitment={...t.input.commitments[0]!,contactId:t.own.agent.id}
+  t.input.commitments=[commitment,commitment,{...commitment,title:'补全说明',instructions:'根据原文补上原因。',acceptanceCriteria:'保留真正的修改原因。'}]
+  const project=t.create()
+  expect(project.commitments).toHaveLength(1)
+  expect(project.commitments[0]?.acceptanceCriteria).toContain('保留真正的修改原因')
+  expect(await t.tick()).toBe(true)
+  const output='原稿采用方法 B，因为它能分辨观察周期内的早期变化。\n\n'+('原稿详细段落和核对记录。'.repeat(120))
+  await new ChatWorker(t.db,t.config,async call=>{
+   const {instruction}=JSON.parse(call.prompt)
+   expect(instruction).toContain(commitment.instructions);expect(instruction).toContain('根据原文补上原因')
+   return {text:output,failure:null,inputTokens:100,outputTokens:100,elapsedMs:10}
+  }).tick()
+  t.advance();await t.tick();await t.tick()
+  const task=(await t.call('personalWorkTask',null,{id:project.workTaskId})).value.data
+  expect(task).toMatchObject({status:'awaiting_review',result:{summary:output,accepted:false}})
+  const reply=t.s.projectedMessage(task.result.messageId).text!
+  expect(reply).toContain('方法 B，因为它能分辨观察周期内的早期变化')
+  expect(reply.length).toBeLessThan(300)
+  expect(reply).not.toContain('原稿详细段落')
+  expect(assistantProject(t.s,project.id).commitments).toHaveLength(1)
+  expect((await t.call('withdrawChatMessage',{expectedVersion:1},{id:t.own.conversation.id,messageId:t.source.message.id})).status).toBe(200)
+  expect((await t.call('personalWorkTask',null,{id:project.workTaskId})).value.data.result).toBeNull()
+ })
+
+ it.each(['budget','missing_input'] as const)('reports a coordinator %s blocker once and waits before dispatching downstream work',async failure=>{
+  const t=await fixture()
+  t.input.dueAt=new Date(t.now()+20_000).toISOString()
+  t.input.commitments=[{...t.input.commitments[0]!,contactId:t.own.agent.id,title:'整理材料'}, {...t.input.commitments[0]!,title:'写最终说明',instructions:'根据整理的材料写最终说明。'}]
+  const project=t.create();expect(await t.tick()).toBe(true)
+  await new ChatWorker(t.db,t.config,async()=>failure==='budget'
+   ? {text:'',failure:'OUTPUT_LIMIT',finishReason:'max-tokens',inputTokens:100,outputTokens:4096,elapsedMs:10}
+   : {text:JSON.stringify({kind:'blocked',question:'之前我已经做完了实验。请补充本轮实验数量？'}),failure:null,inputTokens:100,outputTokens:100,elapsedMs:10}).tick()
+  t.advance();await t.tick();await t.tick();t.advance();await t.tick()
+  const projectState=assistantProject(t.s,project.id)
+  expect(projectState.status).toBe('blocked')
+  expect(projectState.commitments.map(c=>c.status)).toEqual(['blocked','pending'])
+  expect(projectState.commitments[0]?.failure).toBe(failure==='budget'?'BUDGET_EXCEEDED':'OWNER_DECISION')
+  const notices=t.db.prepare("SELECT message_id FROM assistant_project_events WHERE project_id=? AND kind='decision'").all(project.id)
+  expect(notices).toHaveLength(1)
+  const reply=t.s.projectedMessage(String(notices[0]!.message_id)).text!
+  expect(reply).toContain(failure==='budget'?'运行限额':'请补充本轮实验数量？')
+  expect(reply).not.toMatch(/BUDGET_EXCEEDED|OUTPUT_LIMIT|已经做完了实验|写最终说明/)
+  expect((await t.call('personalWorkTask',null,{id:project.workTaskId})).value.data.result).toBeNull()
+  if(failure==='missing_input'){
+   const text='本轮实验数量是 12。',decision=(await t.call('agentChatMessage',{text},{id:t.own.conversation.id})).value.data
+   await new ChatWorker(t.db,t.config,async()=>({text:'收到实验数量。',failure:null,inputTokens:100,outputTokens:100,elapsedMs:10})).tick()
+   transaction(t.db,()=>resolveAssistantProjectDecision(t.s,project.id,{turnId:decision.turn.id,messageId:decision.message.id},{commitmentId:projectState.commitments[0]!.id,instructions:'使用负责人给出的 12。',authorizationEvidence:text},t.now()))
+   expect(await t.tick()).toBe(true)
+   await new ChatWorker(t.db,t.config,async input=>{
+    const payload=JSON.parse(input.prompt)
+    expect(payload.phase).toBe('correction');expect(payload.instruction).toContain(text)
+    return {text:'本轮实验数量为 12。',failure:null,inputTokens:100,outputTokens:100,elapsedMs:10}
+   }).tick()
+   t.advance();await t.tick();await t.tick()
+   expect(assistantProject(t.s,project.id).commitments.map(c=>c.status)).toEqual(['ready','running','ready'])
+   let resumed=false
+   await new ChatWorker(t.db,t.config,async input=>{
+    const payload=JSON.parse(input.prompt)
+    expect(payload.phase).toBe('work');expect(payload.instruction).toContain('本轮实验数量为 12。');resumed=true
+    return {text:'本轮安排按 12 个实验记录。',failure:null,inputTokens:100,outputTokens:100,elapsedMs:10}
+   }).tick()
+   expect(resumed).toBe(true)
+  }
  })
 
  it('settles a deleted running specialist once and keeps another project dispatchable',async()=>{
