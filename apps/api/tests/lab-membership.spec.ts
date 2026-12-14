@@ -1,5 +1,5 @@
 import { rewindCompanionMigrations } from './helpers/legacy-companion-migrations.js'
-import {randomUUID,randomBytes} from 'node:crypto'
+import {createHmac,randomUUID,randomBytes} from 'node:crypto'
 import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -7,7 +7,7 @@ import {afterEach,describe,it,expect} from 'vitest'
 import {routes,type RouteName} from '@research-agent-platform/contracts'
 import {readConfig} from '../src/config.js'
 import {migrate,openDatabase} from '../src/database.js'
-import {passwordHash,authenticate,hash} from '../src/auth.js'
+import {passwordHash,authenticate,hash,signingKey} from '../src/auth.js'
 import {createServer} from '../src/server.js'
 import {serviceFor} from '../src/execution-worker.js'
 import {personalModelRuntime} from '../src/personal-models.js'
@@ -83,16 +83,42 @@ describe('research group membership: real HTTP and isolated SQLite, synthetic ac
  })
  it('shares a code between current-account joining and new-account registration, enforcing capacity atomically',async()=>{
   const s=await setup(),lab=await s.create(),issued=await s.codes(lab.id)
-  expect(await s.ok('previewLabCode',{inviteCode:issued.code},{},'B')).toMatchObject({labId:lab.id,name:lab.name})
-  const key=randomUUID(),joined=await s.ok('joinLab',{inviteCode:issued.code},{},'B',key)
+  expect(issued.code).toMatch(/^RAP-[a-f0-9]{64}$/)
+  const pastedCode=`\u3000${issued.code}\n`
+  expect(await s.ok('previewLabCode',{inviteCode:pastedCode},{},'B')).toMatchObject({labId:lab.id,name:lab.name})
+  const key=randomUUID(),joined=await s.ok('joinLab',{inviteCode:pastedCode},{},'B',key)
   expect(joined.id).toBe(lab.id);expect((await s.ok('joinLab',{inviteCode:issued.code},{},'B',key)).id).toBe(lab.id)
   expect((await s.call('joinLab',{inviteCode:issued.code},{},'C')).value.error.code).toBe('INVITE_UNAVAILABLE')
   expect(s.db.prepare('SELECT used_count FROM registration_invites WHERE id=?').get(issued.invite.id)!.used_count).toBe(1)
-  const second=await s.codes(lab.id)
+  const second=await s.codes(lab.id,2)
+  expect(await s.ok('joinLab',{inviteCode:second.code},{},'B')).toMatchObject({id:lab.id,role:'member'})
+  expect(s.db.prepare('SELECT used_count FROM registration_invites WHERE id=?').get(second.invite.id)!.used_count).toBe(0)
   expect((await s.call('register',{username:'synthetic_new_member',displayName:'Synthetic new member',password,inviteCode:second.code},{},'anonymous')).status).toBe(201)
+  expect(s.db.prepare('SELECT used_count FROM registration_invites WHERE id=?').get(second.invite.id)!.used_count).toBe(1)
   expect(s.db.prepare('SELECT count(*) n FROM effective_lab_memberships WHERE lab_id=?').get(lab.id)!.n).toBe(3)
   const third=await s.codes(lab.id);await s.ok('revokeManagerInvite',{}, {id:lab.id,inviteId:third.invite.id})
   expect((await s.call('previewLabCode',{inviteCode:third.code},{},'C')).value.error.code).toBe('INVITE_UNAVAILABLE')
+ })
+ it('replays and accepts a legacy manager code with underscores exactly as issued',async()=>{
+  const s=await setup(),lab=await s.create(),issuedAt=new Date().toISOString()
+  const body={expiresAt:new Date(Date.now()+3600000).toISOString(),maxUses:2},secret=signingKey(s.db)
+  const legacyCode=(key:string)=>`RAP-${createHmac('sha256',secret).update(`manager-invite:v1:${lab.id}:A:${key}`).digest('base64url')}`
+  let key=randomUUID()
+  while(!/_[^_]+_/.test(legacyCode(key)))key=randomUUID()
+  const code=legacyCode(key),id=randomUUID()
+  const requestHash=createHmac('sha256',secret).update(JSON.stringify({actorId:'A',labId:lab.id,...body})).digest('hex')
+  s.db.prepare('INSERT INTO registration_invites(id,lab_id,code_hash,expires_at,max_uses,created_at,created_by,request_key,request_hash) VALUES (?,?,?,?,?,?,?,?,?)')
+   .run(id,lab.id,hash(code),body.expiresAt,body.maxUses,issuedAt,'A',key,requestHash)
+
+  expect(await s.ok('createManagerInvite',body,{id:lab.id},'A',key)).toMatchObject({invite:{id},code})
+  expect((await s.call('createManagerInvite',{...body,maxUses:3},{id:lab.id},'A',key)).value.error.code).toBe('IDEMPOTENCY_CONFLICT')
+  const shortened=code.replace(/_([^_]+)_/,'$1')
+  expect((await s.call('previewLabCode',{inviteCode:shortened},{},'B')).value.error.code).toBe('INVITE_UNAVAILABLE')
+  expect(await s.ok('previewLabCode',{inviteCode:code},{},'B')).toMatchObject({labId:lab.id,name:lab.name})
+  expect(await s.ok('joinLab',{inviteCode:code},{},'B')).toMatchObject({id:lab.id})
+  const registration=await s.call('register',{username:'synthetic_legacy_invited',displayName:'Synthetic legacy invite recipient',password,inviteCode:code},{},'anonymous')
+  expect(registration.status).toBe(201)
+  expect(s.db.prepare('SELECT used_count FROM registration_invites WHERE id=?').get(id)!.used_count).toBe(2)
  })
  it('preserves private material until its owner explicitly shares and revokes it when the owner leaves',async()=>{
   const s=await setup(),lab=await s.create();await s.invite(lab.id)
