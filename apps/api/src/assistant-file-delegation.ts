@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentTurn, ChatMessage, WorkbenchJob } from '@research-agent-platform/contracts'
 import { z } from 'zod'
+import { workbenchHtmlEditMaxBytes } from '@research-agent-platform/contracts'
 import type { ChatService, TurnInput } from './chat.js'
 import { isMessageRetracted } from './chat-message-actions.js'
 import { scopedMemoryMessageRefs, scopedMemoryReferencesCurrent } from './scoped-memory-context.js'
-import { assistantChatOriginal, assistantEditChatUploads, assistantEditNamesFile, isRecentAssistantChatMessage } from './assistant-chat-originals.js'
+import { assistantChatOriginal, assistantEditChatUploads, assistantEditNamesFile, isRecentAssistantChatMessage, readAssistantChatOriginal } from './assistant-chat-originals.js'
 import { assistantDeliveredOriginal, precedingOwnerMessage, reviewedChatUpload, type AssistantWorkspaceSetup } from './assistant-workspace-setup.js'
 import { assistantHtmlEditCancelled, assistantHtmlEditSelection, assistantWorkspaceNamesLibraryOriginal, assistantWorkspaceOriginalName,
   delegationFormatName, delegationOutputFilename, personalFileDelegationRequest } from './assistant-workbench-intent.js'
@@ -12,6 +13,7 @@ import { pageNumbersFromQuestion } from './agent-files.js'
 import { planningModelRuntime } from './planning-model.js'
 import { ResearchLibraryService } from './research-library.js'
 import { createActiveAssistantWork } from './workspace.js'
+import { ApiError } from './errors.js'
 
 export const FileDelegationProposal = z.strictObject({
   kind: z.literal('file_delegation'),
@@ -152,7 +154,8 @@ export function assistantFileDelegationChat(s: ChatService, message: ChatMessage
   // A current upload can only be looked up after its chat turn has indexed it.
   if (input.attached) begin()
   const currentOriginal = directId && assistantChatOriginal(s, message.conversationId, directId)?.metadata
-  if (directId && !currentOriginal) { clear(); return say('我没有拿到这份文件的可读原件。请发来可读的 Word（.docx）、PDF、文本或 HTML，或者引用我之前交回的文件。') }
+  const unavailableOriginal = '我没有拿到这份文件的可读原件。请发来可读的 Word（.docx）、PDF、文本或 HTML，或者引用我之前交回的文件。'
+  if (directId && !currentOriginal) return ask(unavailableOriginal)
   const choices = directId || namesLibrary ? [] : uploads.flatMap(upload => {
     const original = assistantChatOriginal(s, message.conversationId, upload.messageId)?.metadata
     return original ? [original] : []
@@ -161,10 +164,10 @@ export function assistantFileDelegationChat(s: ChatService, message: ChatMessage
     : !directId && uploads.length === 1 ? choices[0] : undefined
   const selectedPrior = deliveryChoices.length === 1 ? deliveryChoices[0] : undefined
   const exactLibraryName = fileAnswer ?? (material?.namedFiles?.length === 1 ? material.namedFiles[0] : undefined)
-  const library = namesLibrary && exactLibraryName ? new ResearchLibraryService(s.db, s.c.actor) : undefined
+  const library = namesLibrary && exactLibraryName ? new ResearchLibraryService(s.db, s.c.actor, s.config.blobRoot) : undefined
   const libraryGrant = library && exactLibraryName ? library.namedAgentOriginal(agentId, exactLibraryName) : undefined
-  const libraryName = libraryGrant && library?.pageSource(libraryGrant.id, libraryGrant.version).metadata.filename
-  const filename = chatOriginal?.filename ?? selectedPrior?.filename ?? libraryName
+  const libraryOriginal = libraryGrant && library?.pageSource(libraryGrant.id, libraryGrant.version).metadata
+  const filename = chatOriginal?.filename ?? selectedPrior?.filename ?? libraryOriginal?.filename
   const sourceFormat = filename ? allowableInputFormat(filename) : undefined
   if (!format && edit && !syntax?.competingFormats) format = sourceFormat ?? (edit.target === 'html' ? 'html' : undefined)
   if (syntax?.overwriteOriginal || syntax?.preserveOriginal && format !== 'html')
@@ -174,7 +177,7 @@ export function assistantFileDelegationChat(s: ChatService, message: ChatMessage
     (reply.senderContactId === message.senderContactId || reply.senderContactId === agentId)
   const textContext = !filename && !named && !directId && !uploads.length && !deliveryChoices.length && (usesPrior || replyIsText || currentContext)
     ? replyIsText ? reply : reply ? undefined : currentContext ?? recentDialogueTarget(s, message, agentId, recent) : undefined
-  const needsInput = !!(syntax?.needsInput || proposal && proposal.source !== 'none' || explicitSelection || reply?.files?.length)
+  const needsInput = !!(syntax?.needsInput || named || namesLibrary || proposal && proposal.source !== 'none' || explicitSelection || reply?.files?.length)
   const reusableText = textContext && textContext.id !== requestMessage.id && !!textContext.text?.trim()
   if (syntax?.unsupportedInput) { clear(); return say('我现在读不了这种原件。请发来可读的 Word（.docx）、PDF、文本或 HTML，或引用这段聊天中我已经交回的文件。') }
   if (directId && !chatOriginal || uploads.length > 1 || deliveryChoices.length > 1) {
@@ -182,6 +185,7 @@ export function assistantFileDelegationChat(s: ChatService, message: ChatMessage
     return ask(names.length === 2 ? `这次用「${names[0]}」还是「${names[1]}」？` : '这次要用哪份文件？请直接引用对应那一版。')
   }
   if (needsInput && !filename && !reusableText) return ask(usesPrior ? '你指的是哪一条回复或哪版成果？请直接引用它。'
+    : named ? `请发来「${named}」的可读原件，或直接引用已经交回的那一版。`
     : '这次要用哪份文件？请把可读的原件发来，或引用我已经交回的文件。')
   if (format === 'html' && sourceFormat !== 'html') return say('我可以修改已有 HTML 文件。请发来 HTML 原件，或引用之前交回的 HTML。')
   if (!format) return ask('你想收到 Word、PPT、Excel、PDF 还是 TeX 文件？')
@@ -189,6 +193,22 @@ export function assistantFileDelegationChat(s: ChatService, message: ChatMessage
   if (outputFilename === null) return ask(`请给我一个不带路径、以 .${format} 结尾的文件名。`, true)
   const chatPageNumbers = input.selectedPages ?? pageNumbersFromQuestion(originalText)
   if (sourceFormat === 'docx' && chatPageNumbers.length) return say('我能读取这份 Word 的正文，但无法按排版页码定位。请告诉我要改的段落标题或开头。')
+  const originalSize = chatOriginal?.byteLength ?? selectedPrior?.byteLength ?? libraryOriginal?.byteLength ?? 0
+  if (format === 'html' && originalSize > workbenchHtmlEditMaxBytes)
+    return ask('这份网页超过了自动修改的大小限制。请发较小的 HTML 文件，或先把要修改的部分单独保存。')
+  try {
+    if (chatOriginal) {
+      const original = assistantChatOriginal(s, message.conversationId, chatOriginal.messageId)
+      if (!original) return ask(unavailableOriginal)
+      readAssistantChatOriginal(original)
+    } else {
+      const source = selectedPrior ?? libraryGrant
+      if (source) new ResearchLibraryService(s.db, s.c.actor, s.config.blobRoot).content(source.id, source.version)
+    }
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error
+    return ask(unavailableOriginal)
+  }
   clear()
   const authority = [...new Set([requestMessage.id, message.id])]
   const criteria = choice && requestMessage.id !== message.id && !input.attached?.withoutText ? `${originalText}\n\n${current}` : originalText
@@ -211,7 +231,7 @@ export function assistantFileDelegationChat(s: ChatService, message: ChatMessage
   const label = outputFilename ? `「${outputFilename}」` : format === 'docx' ? 'Word 文件' : format === 'pptx' ? 'PPT 文件'
     : format === 'xlsx' ? 'Excel 文件' : `${format.toUpperCase()} 文件`
   const response = planningModelRuntime(s.db, s.c.actor, s.config).enabled
-    ? `我来${edit || selectedPrior ? '修改' : '做'}这份${label}，完成后发在这里。`
-    : `这份${label}的要求已记下。请在「我的 → 模型设置」启用默认模型，启用后我会接着处理。`
+    ? `这份${label}已排队，做好后发在这里。`
+    : `这份${label}的要求已记下。请先在「我的 → 模型设置」启用默认模型。`
   return { taskId: task.id, turn: intake, response }
 }

@@ -203,12 +203,14 @@ describe('continuous local chat: actual HTTP/SQLite, synthetic ModelCall only',{
 
  it('keeps the coordinate response protocol on an explicit deliverable with rules enabled', async () => {
   const s=await setup({ownerPrompt:true,desktopFiles:true})
-  const sent=await s.send('帮我制定一份三阶段合成演示计划。')
+  const authorizationEvidence='把结果保存为工作任务供我验收。'
+  const text=`帮我制定一份三阶段合成演示计划，并${authorizationEvidence}`
+  const sent=await s.send(text)
   expect(await s.tick(async input=>{
    expect(input.system).toContain('recordWork:boolean')
    expect(input.system).not.toContain('Personal assistant contract')
-   expect(JSON.parse(input.prompt).currentRequest).toBe('帮我制定一份三阶段合成演示计划。')
-   return result(JSON.stringify({kind:'reply',answer:'第一阶段准备，第二阶段试用，第三阶段总结。',recordWork:true}))
+   expect(JSON.parse(input.prompt).currentRequest).toBe(text)
+   return result(JSON.stringify({kind:'reply',answer:'第一阶段准备，第二阶段试用，第三阶段总结。',recordWork:true,authorizationEvidence}))
   })).toBe(true)
   expect(await s.turn(sent.turn.id)).toMatchObject({status:'succeeded',assistantReceipt:{kind:'work_task'}})
   expect(s.count('personal_work_tasks')).toBe(1)

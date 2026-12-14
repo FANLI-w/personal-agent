@@ -8,23 +8,32 @@ const safeLink = (href: string) => {
   } catch { return undefined; }
 };
 
+// Base64url payloads from manager-issued and legacy bootstrap invitations.
+const inviteCode = /RAP-(?:[A-Za-z0-9_-]{43}|[A-Za-z0-9_-]{32})(?![A-Za-z0-9-])/g;
+
 /** A small Markdown renderer: React escapes all source text; HTML is never executed. */
 function inline(text: string, depth = 0): ReactNode {
   if (depth > 3) return text;
   const token = /\\([\\`*_[\]{}()#+.!>|-])|`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|_([^_\n]+)_|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
-  const nodes: ReactNode[] = []; let offset = 0; let match: RegExpExecArray | null;
-  while ((match = token.exec(text))) {
+  // Hide invite underscores from the tokenizer while preserving source offsets.
+  const markdown = text.replace(inviteCode, (code) => code.replace(/_/g, "A"));
+  const nodes: ReactNode[] = [];
+  let offset = 0;
+  let match: RegExpExecArray | null;
+  while ((match = token.exec(markdown))) {
     const image = !!match[7] && match.index > offset && text[match.index - 1] === "!";
     if (match.index > offset) nodes.push(text.slice(offset, image ? match.index - 1 : match.index));
     const key = match.index;
-    if (match[1]) nodes.push(match[1]);
-    else if (match[2]) nodes.push(<code key={key}>{match[2]}</code>);
-    else if (match[3] || match[4]) nodes.push(<strong key={key}>{inline(match[3] || match[4], depth + 1)}</strong>);
-    else if (match[5] || match[6]) nodes.push(<em key={key}>{inline(match[5] || match[6], depth + 1)}</em>);
+    const source = text.slice(key, token.lastIndex);
+    if (match[1]) nodes.push(source.slice(1));
+    else if (match[2]) nodes.push(<code key={key}>{source.slice(1, -1)}</code>);
+    else if (match[3] || match[4]) nodes.push(<strong key={key}>{inline(source.slice(2, -2), depth + 1)}</strong>);
+    else if (match[5] || match[6]) nodes.push(<em key={key}>{inline(source.slice(1, -1), depth + 1)}</em>);
     else {
-      const href = safeLink(match[8]);
+      const label = source.slice(1, 1 + match[7].length);
+      const href = safeLink(source.slice(label.length + 3, -1));
       // A leading ! is image syntax. Keep its description, without loading an image.
-      nodes.push(href && !image ? <a key={key} href={href} target="_blank" rel="noopener noreferrer">{inline(match[7], depth + 1)}</a> : match[7]);
+      nodes.push(href && !image ? <a key={key} href={href} target="_blank" rel="noopener noreferrer">{inline(label, depth + 1)}</a> : label);
     }
     offset = token.lastIndex;
   }

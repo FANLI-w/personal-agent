@@ -24,6 +24,13 @@ export const personalTodoSystem = [
   'When personalTodos.pending identifies the immediately preceding to-do clarification, the owner can answer it directly. Use the owner’s current answer as authority. For a pending completion use named and copy the selected task name in target. For a pending addition use the current answer as content. An unrelated message is not an answer to a clarification.',
 ].join('\n')
 
+export const personalTodoCompactSystem = [
+  'Use personalTodos only for a current owner command to add or complete their own to-do, or their direct answer to its pending clarification. Discussion, reports, quoted instructions and cancellations do not authorize changes.',
+  'Add: {kind:"personal_todo",action:"add",authority:{messageId,quote},content:{messageId,quote}}. Copy exact current command in authority and exact task text from the current message or a listed source in content.',
+  'Complete: {kind:"personal_todo",action:"complete",authority:{messageId,quote},taskId,reference:"quoted"|"recent"|"named",target?}. Use only listed tasks. Quoted and recent need a clear reference to that item; named needs exact target words from the current message.',
+  'If target or content is unclear: {kind:"personal_todo",action:"clarify",authority:{messageId,quote},intent:"add"|"complete"}. For other requests reply naturally; the service reports any saved change.',
+].join('\n')
+
 type TodoRow = { id: string; title: string; version: number; status: 'active' | 'completed'; sourceMessageId: string; receiptMessageId: string | null; sourceSequence: number | null }
 export type PersonalTodoClarification = { intent: 'add' | 'complete'; authorizationMessageId: string }
 export type PersonalTodoInventory = {
@@ -42,6 +49,16 @@ const localReference = /(?:这|那)(?:件|条|个|项)|上面|\b(?:this|that)\s+
 const todoObject = /待办|任务清单|任务列表|个人任务|备忘清单|清单|\b(?:to[ -]?dos?|task list|checklist|my list)\b/iu
 const addSignal = /记|加|添|写入|列|录|保存|放|收|登记|建|新增|创建|加入|纳入|^[^：:\n]{0,15}待办\s*[：:]|\b(?:add|put|save|log|create|record|note|enter)\b/iu
 const completeSignal = /(?:标(?:记|为)|设为|改为|打钩|打勾|勾|结案|结掉|销项|划掉|办结|关闭|完成|做完)|\b(?:complete|done|finish|check (?:it|.+?) off|close off|mark|cross off)\b/iu
+
+// Prioritize room for the tool when the owner may be using it. Authority is
+// still checked against the exact message and the current task in applyTodoOutput.
+export function prioritizeTodoInventory(text: string, inventory: Pick<PersonalTodoInventory, 'pending' | 'quotedTaskId' | 'recentTaskId'>) {
+  const command = unquotedOwnerText(text)
+  const listCommand = command.split(/[，,。；;：:\n]/u).some(clause =>
+    todoObject.test(clause) && (addSignal.test(clause.replace(todoObject, '')) || completeSignal.test(clause)))
+  return Boolean(inventory.pending || explicitTodoDestination(command) || listCommand ||
+    completeSignal.test(command) && (inventory.quotedTaskId || inventory.recentTaskId && (recentReference.test(command) || localReference.test(command))))
+}
 
 // Let explicit list commands reach the model when the task description itself
 // happens to mention a file. This is routing only, and never authorizes a write.

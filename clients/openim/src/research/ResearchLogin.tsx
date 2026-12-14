@@ -13,11 +13,14 @@ import { routes } from "@research-agent-platform/contracts";
 import { validationMessage } from "./api-errors";
 import { contactReturnState } from "./contactDestination";
 import { PersonalAssistantPanel } from "./PersonalAssistantPanel";
+import { InviteCodeInput } from "./InviteCodeInput";
+import { normalizeInviteCode } from "./invite-code";
 
 const authRule = (field: "username" | "password" | "inviteCode") => ({
   validator: async (_rule: unknown, value: unknown) => {
-    const input =
-      typeof value === "string" && field !== "password" ? value.trim() : value;
+    const input = typeof value !== "string" || field === "password"
+      ? value
+      : field === "inviteCode" ? normalizeInviteCode(value) : value.trim();
     const parsed = routes.register.request.shape.body.shape[field].safeParse(
       field === "inviteCode" && !input ? undefined : input,
     );
@@ -134,13 +137,12 @@ export default function ResearchLogin() {
     setError("");
     try {
       if (registering) {
+        const inviteCode = normalizeInviteCode(values.inviteCode ?? "");
         await researchApi("register", {
           body: {
             username: values.username,
             password: values.password,
-            ...(values.inviteCode?.trim()
-              ? { inviteCode: values.inviteCode.trim() }
-              : {}),
+            ...(inviteCode ? { inviteCode } : {}),
             displayName: values.displayName!,
           },
         });
@@ -356,7 +358,7 @@ export default function ResearchLogin() {
                       name="inviteCode"
                       rules={[authRule("inviteCode")]}
                     >
-                      <Input autoComplete="off" placeholder="加入已有团队时填写" />
+                      <InviteCodeInput placeholder="粘贴负责人发来的邀请码" />
                     </Form.Item>
                   </details>
                 )}

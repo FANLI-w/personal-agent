@@ -178,7 +178,8 @@ async function fixture(advertiseScopedMemory = true, renderWord?: (title: string
     './teamLibraryManage': { teamLibraryContext: () => { throw Error('No Git library requested') } },
     '../utils/localLibrary': { localLibraryPaths: async () => [], personalLibraryPaths: async () => [] },
   }, timers)
-  const connection = () => ({ account, session: {}, origin: 'http://127.0.0.1:9', workbenchReady: relay.workbenchReady() })
+  let workbenchEnabled = true
+  const connection = () => ({ account, session: {}, origin: 'http://127.0.0.1:9', workbenchReady: workbenchEnabled && relay.workbenchReady() })
   const hooks = bridge.registerTaskDshBridge(async () => connection(), async (id: string) => { selected.push(id) })
   cleanup.push(() => timers.forEach(clearInterval))
   const event = { sender: { getURL: () => 'http://renderer.invalid/' + route } }
@@ -213,7 +214,7 @@ async function fixture(advertiseScopedMemory = true, renderWord?: (title: string
     return preStep(sessionId)
   }
   return { root, db, call, target, account, ipc, htmlSource, hooks, relay, poll, events, prompts, tools, toolGuard: (input: unknown) => toolGuard(input), rpcCalls, businessCalls, selected, preStep, assembleTools, feedback, registrations, warnings, conversation, message, work, material, sessions,
-    set: (value: { route?: string; running?: boolean; valid?: boolean; actor?: number; picker?: string[] }) => { if (value.route !== undefined) route = value.route; if (value.running !== undefined) running = value.running; if (value.valid !== undefined) valid = value.valid; if (value.actor !== undefined) currentActor = value.actor; if (value.picker) picker = value.picker },
+    set: (value: { route?: string; running?: boolean; valid?: boolean; actor?: number; picker?: string[]; workbenchEnabled?: boolean }) => { if (value.route !== undefined) route = value.route; if (value.running !== undefined) running = value.running; if (value.valid !== undefined) valid = value.valid; if (value.actor !== undefined) currentActor = value.actor; if (value.picker) picker = value.picker; if (value.workbenchEnabled !== undefined) workbenchEnabled = value.workbenchEnabled },
   }
 }
 
@@ -234,7 +235,10 @@ it.skipIf(!existsSync(officeArchive))('delivers the title and exact body from th
   await expect.poll(() => f.relay.workbenchReady()).toBe(true)
   await Promise.all([f.poll(), f.poll()])
   expect(f.prompts).toHaveLength(1)
-  expect(f.prompts[0].content[0].text).toContain('只需要标题和正文时使用 body')
+  const modelInput = f.prompts[0].content[0].text
+  expect(modelInput).toContain('只需要标题和正文时使用 body')
+  expect(modelInput.split(text)).toHaveLength(2)
+  expect(modelInput).not.toContain('"kind":"task"')
   const { sessionId } = f.prompts[0]
   const agent = { session: { id: sessionId } }, signal = new AbortController().signal
   await f.preStep(sessionId)
@@ -297,12 +301,21 @@ it('returns an edited Word attachment to its private chat with the same native s
   expect((await f.call('me/workbench-jobs?edit=html-v1')).json().data).toEqual([])
   expect((await f.call('me/workbench-jobs?edit=files-v1', undefined, 1)).json().data).toEqual([])
   f.target.taskId = taskId
-  f.set({ route: '#/chat' })
+  f.set({ route: '#/chat', workbenchEnabled: false })
   await expect.poll(() => f.relay.workbenchReady()).toBe(true)
+  await f.poll()
+  expect(f.prompts).toHaveLength(0)
+  expect(f.db.prepare("SELECT json_type(document,'$.workspaceSetup.lease') lease FROM personal_work_tasks WHERE id=?").get(taskId)?.lease).toBeNull()
+  const waiting = (await f.call('work/tasks/' + taskId, undefined, 0, delegationHeaders)).json().data
+  expect(waiting).toMatchObject({workbenchJob:{status:'pending_device'},result:null})
+  f.set({ workbenchEnabled: true })
   await Promise.all([f.poll(), f.poll()])
   expect(f.prompts, JSON.stringify(f.businessCalls.map(({ url, status }) => ({ url, status })))).toHaveLength(1)
   expect(f.selected).toEqual([])
-  expect(f.prompts[0].content[0].text).toContain(instructions)
+  const modelInput = f.prompts[0].content[0].text
+  expect(modelInput.split(instructions)).toHaveLength(2)
+  expect(modelInput).toContain('acceptcat_workbench_sources')
+  expect(modelInput).toContain('验收要求')
   const { sessionId } = f.prompts[0]
   const agent = { session: { id: sessionId } }, signal = new AbortController().signal
   await f.preStep(sessionId)
@@ -321,7 +334,7 @@ it('returns an edited Word attachment to its private chat with the same native s
     { type: 'tool/result', seq: 4, data: { message: { toolCallId: 'write-word', isError: false } } },
     { type: 'assistant/message', seq: 5, data: { message: { content: [{ type: 'text', text: '仅在工作台看到这条执行说明。' }] } } },
     { type: 'turn/end', seq: 6, data: { turn: 1, reason: { kind: 'completed' } } })
-  f.set({ running: false })
+  f.set({ running: false, workbenchEnabled: false })
   await expect.poll(async () => (await f.call('work-execution/personal/' + taskId)).json().data.execution.phase,
     { interval: 250, timeout: 7500 }).toBe('finished')
   await f.poll()
@@ -361,6 +374,7 @@ it('returns an edited Word attachment to its private chat with the same native s
   expect(nextTaskId).not.toBe(taskId)
   const nextTask = (await f.call('work/tasks/' + nextTaskId, undefined, 0, delegationHeaders)).json().data
   expect(nextTask.workbenchJob).toMatchObject({ format: 'docx', sourceFiles: [{ id: fileId, version: 1 }] })
+  f.set({ workbenchEnabled: true })
   await f.poll()
   expect(f.prompts).toHaveLength(2)
   const nextSession = f.prompts[1].sessionId

@@ -8,22 +8,40 @@ import type {
   RequestFor,
   RouteName,
 } from "@research-agent-platform/contracts";
+import { RegistrationCode } from "@research-agent-platform/contracts";
 import { researchApi, ResearchApiError } from "./api";
+import { validationMessage } from "./api-errors";
+import { InviteCodeInput } from "./InviteCodeInput";
+import { normalizeInviteCode } from "./invite-code";
 import { SettingsDisclosure } from "./SettingsDisclosure";
 import { useResearchRead } from "./useResearchRead";
 import { useResearchStore } from "./store";
 import { usePersonalOperation } from "./usePersonalOperation";
 import "./lab-workspace.scss";
 
+const inviteDateTime = new Intl.DateTimeFormat("zh-CN", {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+type LabCode = ResponseFor<"createManagerInvite">["data"]["invite"];
+const inviteRemaining = (invite: LabCode) => Math.max(0, invite.maxUses - invite.usedCount);
+const inviteStatus = (invite: LabCode) => {
+  if (invite.revokedAt) return "已撤销";
+  if (Date.parse(invite.expiresAt) <= Date.now()) return "已过期";
+  if (!inviteRemaining(invite)) return "名额已满";
+  return "可用";
+};
+
 export function LabWorkspace() {
   const actor = useResearchStore((s) => s.actor),
     operation = usePersonalOperation(true, "lab-membership");
-  const { modal } = App.useApp();
+  const { modal, message: toast } = App.useApp();
   const [name, setName] = useState(""),
     [username, setUsername] = useState(""),
     [code, setCode] = useState("");
   const [feedback, setFeedback] = useState(""),
     [failure, setFailure] = useState(""),
+    [inviteFailure, setInviteFailure] = useState(""),
     [busy, setBusy] = useState(false);
   const [issued, setIssued] = useState<ResponseFor<"createManagerInvite">["data"]>();
   const lock = useRef(false),
@@ -95,6 +113,10 @@ export function LabWorkspace() {
     "lab-codes:" + current?.id,
     current?.role === "manager",
   );
+  const issuedInvite = issued && issued.invite.labId === current?.id
+    ? invites.data?.data.invites.find((invite) => invite.id === issued.invite.id) ??
+      issued.invite
+    : undefined;
   async function run<K extends RouteName>(
     command: K,
     options: { body?: RequestFor<K>["body"]; params?: RequestFor<K>["params"] },
@@ -108,6 +130,8 @@ export function LabWorkspace() {
     setBusy(true);
     setFailure("");
     setFeedback("");
+    const codeRequest = command === "previewLabCode" || command === "joinLab";
+    if (codeRequest) setInviteFailure("");
     const signature = JSON.stringify([command, options]);
     let key = keys.current.get(signature);
     if (!key) {
@@ -120,22 +144,29 @@ export function LabWorkspace() {
       acknowledged = true;
       keys.current.delete(signature);
       if (!isCurrent()) return;
-      setFeedback(message);
       if (context) {
+        if (command === "joinLab") setCode("");
+        // The new space remounts this panel. Keep the write acknowledgment visible.
+        void toast.success(message);
         await useResearchStore.getState().refreshActor();
         return result;
       }
+      if (command === "previewLabCode") return result;
+      setFeedback(message);
       await Promise.all([labs.refresh(), detail.refresh(), invites.refresh()]);
       return isCurrent() ? result : undefined;
     } catch (error) {
-      if (isCurrent())
-        setFailure(
-          acknowledged
-            ? "操作已保存，但当前空间刷新未完成。请点击下方刷新课题组。"
-            : error instanceof Error
-            ? error.message
-            : "操作未完成，请重试。",
-        );
+      if (error instanceof ResearchApiError && error.status > 0 && error.status < 500)
+        keys.current.delete(signature);
+      if (isCurrent()) {
+        if (acknowledged) {
+          setFailure("操作已保存。请点击「刷新课题组」重新读取当前空间。");
+        } else {
+          const reason = error instanceof Error ? error.message : "操作未完成，请重试。";
+          if (codeRequest) setInviteFailure(reason);
+          else setFailure(reason);
+        }
+      }
     } finally {
       lock.current = false;
       if (isCurrent()) setBusy(false);
@@ -145,12 +176,13 @@ export function LabWorkspace() {
     title: string,
     content: ReactNode,
     action: () => Promise<unknown>,
+    okText = "确认",
   ) => {
     const { isCurrent } = operation.capture();
     confirmation.current = modal.confirm({
       title,
       content,
-      okText: "确认",
+      okText,
       cancelText: "取消",
       onOk: async () => {
         if (isCurrent()) await action();
@@ -158,14 +190,31 @@ export function LabWorkspace() {
     });
   };
   const preview = async () => {
-    const inviteCode = code.trim();
+    const parsed = RegistrationCode.safeParse(normalizeInviteCode(code));
+    if (!parsed.success) {
+      setInviteFailure(validationMessage([{ path: ["inviteCode"] }]));
+      return;
+    }
+    const inviteCode = parsed.data;
     const result = await run("previewLabCode", { body: { inviteCode } }, "");
-    if (result)
+    if (result) {
+      const { labId, name, expiresAt } = result.data;
+      const alreadyJoined = labs.data?.data.groups.some((group) => group.id === labId);
+      const acknowledgment = alreadyJoined ? `已切换到「${name}」。` : `已加入「${name}」。`;
       confirm(
-        `加入「${result.data.name}」？`,
-        "加入后可访问该组共享的资料和任务。",
-        () => run("joinLab", { body: { inviteCode } }, "已加入课题组。", true),
+        alreadyJoined ? `切换到「${name}」？` : `加入「${name}」？`,
+        <div>
+          <p>邀请码有效至 {inviteDateTime.format(new Date(expiresAt))}</p>
+          <p>
+            {alreadyJoined
+              ? "你已是该课题组成员。"
+              : "确认后将进入该课题组空间，可访问该组共享的资料和任务。"}
+          </p>
+        </div>,
+        () => run("joinLab", { body: { inviteCode } }, acknowledgment, true),
+        alreadyJoined ? "确认切换" : "确认加入",
       );
+    }
   };
   const pending = (invite: { status: string; expiresAt: string }) =>
     invite.status === "pending" && new Date(invite.expiresAt).getTime() > Date.now();
@@ -506,8 +555,13 @@ export function LabWorkspace() {
               >
                 生成邀请码（7天，20人）
               </Button>
-              {issued && (
+              {issued && issuedInvite && (
                 <div className="lab-issued-code">
+                  <strong>发给要加入「{current.name}」的成员</strong>
+                  <p>
+                    有效至 {inviteDateTime.format(new Date(issuedInvite.expiresAt))} · 剩余名额{" "}
+                    {inviteRemaining(issuedInvite)} · {inviteStatus(issuedInvite)}
+                  </p>
                   <Input.TextArea
                     aria-label="已生成的邀请码"
                     readOnly
@@ -515,9 +569,11 @@ export function LabWorkspace() {
                     value={issued.code}
                   />
                   <Button
+                    disabled={busy || inviteStatus(issuedInvite) !== "可用"}
                     onClick={async () => {
                       try {
                         await navigator.clipboard.writeText(issued.code);
+                        setFailure("");
                         setFeedback("邀请码已复制。");
                       } catch {
                         setFailure("复制未完成，请选中上方邀请码手动复制。");
@@ -526,7 +582,7 @@ export function LabWorkspace() {
                   >
                     复制邀请码
                   </Button>
-                  <p>离开此页前请复制，之后无法再次查看此码。</p>
+                  <p>邀请码只在生成后显示，请复制并直接发给受邀人。</p>
                 </div>
               )}
               {invites.error && (
@@ -539,13 +595,8 @@ export function LabWorkspace() {
               {invites.data?.data.invites.map((i) => (
                 <div className="lab-member-row" key={i.id}>
                   <span>
-                    {new Date(i.createdAt).toLocaleDateString()}创建 · 已使用
-                    {i.usedCount}/{i.maxUses} ·{" "}
-                    {i.revokedAt
-                      ? "已撤销"
-                      : new Date(i.expiresAt).getTime() <= Date.now()
-                      ? "已过期"
-                      : `有效至${new Date(i.expiresAt).toLocaleDateString()}`}
+                    {new Date(i.createdAt).toLocaleDateString()}创建 · {inviteStatus(i)} · 剩余名额{" "}
+                    {inviteRemaining(i)}/{i.maxUses} · 有效至 {inviteDateTime.format(new Date(i.expiresAt))}
                   </span>
                   {!i.revokedAt && new Date(i.expiresAt).getTime() > Date.now() && (
                     <Button
@@ -577,16 +628,28 @@ export function LabWorkspace() {
             if (!busy && code.trim()) void preview();
           }}
         >
-          <Input
+          <InviteCodeInput
             aria-label="课题组邀请码"
+            aria-invalid={Boolean(inviteFailure)}
+            aria-describedby={inviteFailure ? "lab-invite-error" : undefined}
+            status={inviteFailure ? "error" : undefined}
             placeholder="粘贴负责人发来的邀请码"
             value={code}
-            onChange={(e) => setCode(e.target.value)}
+            disabled={busy}
+            onChange={(value) => {
+              setCode(value);
+              setInviteFailure("");
+            }}
           />
           <Button htmlType="submit" disabled={busy || !code.trim()}>
             查看并加入
           </Button>
         </form>
+        {inviteFailure && (
+          <div id="lab-invite-error" className="lab-invite-error">
+            <Alert type="error" message={inviteFailure} showIcon />
+          </div>
+        )}
       </section>
       {!labs.data.data.groups.some((g) => g.role === "manager") && (
         <section aria-label="创建课题组">
