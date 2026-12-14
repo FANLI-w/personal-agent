@@ -3,7 +3,7 @@ import type { SQLOutputValue } from 'node:sqlite'
 import type { PersonalAssistantProjectInput, AssistantPagePromptContext, WorkbenchJob } from '@research-agent-platform/contracts'
 import type { ChatService } from './chat.js'
 import { isMessageRetracted } from './chat-message-actions.js'
-import { fail } from './errors.js'
+import { ApiError, fail } from './errors.js'
 import { ResearchLibraryService } from './research-library.js'
 import { sendProjectDecision } from './assistant-project-actions.js'
 import { workbenchRequestedMaterials } from './assistant-workbench-intent.js'
@@ -21,9 +21,9 @@ export function initializeAssistantWorkbench(s:ChatService, input:PersonalAssist
  // owner's active assistant bindings. Never interpret input paths or excerpts.
  const material=workbenchRequestedMaterials(ownerText),{coordinator,reference,chatAttachment}=source
  const hasChatAttachment=Boolean(chatAttachment||input.sourceFileMessageIds.length)
- const requiresSource=Boolean(material.selectedFiles||material.groupTemplate||hasChatAttachment)
+ const requiresSource=Boolean(material.selectedFiles||material.groupTemplate||material.includesInputPath||hasChatAttachment)
  if(!material.groupTemplate&&!material.includesInputPath&&material.selectedFiles==='one'&&!hasChatAttachment){
-  const library=new ResearchLibraryService(s.db,s.c.actor),filename=material.namedFiles?.[0]
+  const library=new ResearchLibraryService(s.db,s.c.actor,s.config.blobRoot),filename=material.namedFiles?.[0]
   if(reference?.kind==='research_file'){
    const {metadata}=library.pageSource(reference.id,reference.version!)
    const normalized=(name:string)=>name.normalize('NFC').toLowerCase()
@@ -33,6 +33,10 @@ export function initializeAssistantWorkbench(s:ChatService, input:PersonalAssist
   }else if(!reference&&filename){
    const file=library.namedAgentOriginal(coordinator,filename)
    if(file){workbenchRun.sourceFiles=[file];workbenchRun.boundAgentId=coordinator}
+  }
+  try{for(const file of workbenchRun.sourceFiles??[])library.content(file.id,file.version)}catch(error){
+   if(!(error instanceof ApiError))throw error
+   delete workbenchRun.sourceFiles;delete workbenchRun.boundAgentId
   }
  }
  if(!workbenchRun.sourceFiles&&requiresSource){

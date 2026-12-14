@@ -141,7 +141,12 @@ describe('social workspace actual HTTP/SQLite; model and IM transport deliberate
   const solo=await s.ok('agentChatMessage',{text:'帮我修改论文摘要'},{id:own.conversation.id});await s.tick(async()=>model(JSON.stringify({kind:'delegate',contactId:agent.id,profile:null})));const receipt=(await s.ok('chatTurn',null,{id:solo.turn.id})).assistantReceipt
   const cards=await s.ok('workbench');const work=cards.find((v:{source:string;conversationId:string})=>v.source==='personal_task'&&v.conversationId===receipt.conversationId);expect(work.status).toBe('running')
   await s.tick(async()=>model('真实合成修改结果'));const w=await s.ok('personalWorkTask',null,{id:work.taskId});expect(w.status).toBe('awaiting_review');expect(w.result.accepted).toBe(false)
-  const directAnswer=await s.ok('agentChatMessage',{text:'请分析这两行合成文字'},{id:own.conversation.id});await s.tick(async()=>model(JSON.stringify({kind:'reply',answer:'本条真实合成分析结果'})));const answered=await s.ok('chatTurn',null,{id:directAnswer.turn.id});expect(answered.assistantReceipt.kind).toBe('work_task');expect(await s.ok('personalWorkTask',null,{id:answered.assistantReceipt.taskId})).toMatchObject({status:'awaiting_review',result:{summary:'本条真实合成分析结果',accepted:false}})
+  const authorizationEvidence='把分析结果保存为工作任务供我验收。'
+  const directAnswer=await s.ok('agentChatMessage',{text:`请分析这两行合成文字，并${authorizationEvidence}`},{id:own.conversation.id})
+  await s.tick(async()=>model(JSON.stringify({kind:'reply',answer:'本条真实合成分析结果',recordWork:true,authorizationEvidence})))
+  const answered=await s.ok('chatTurn',null,{id:directAnswer.turn.id})
+  expect(answered.assistantReceipt.kind).toBe('work_task')
+  expect(await s.ok('personalWorkTask',null,{id:answered.assistantReceipt.taskId})).toMatchObject({status:'awaiting_review',result:{summary:'本条真实合成分析结果',accepted:false}})
  })
  it('cancels late task output atomically and preserves actual usage; foreign participants cannot cancel or add arbitrary peers',async()=>{
   const s=await setup(),agent=await s.ok('createPersonalAgent',profile),task=await s.ok('createPersonalWorkTask',{title:'迟到输出',goal:'当前要求',contactIds:[agent.id]}),active=await s.ok('activatePersonalWorkTask',{expectedVersion:task.version},{id:task.id});const current=await s.ok('personalWorkTask',null,{id:task.id}),run=await s.ok('runPersonalWorkTask',{expectedVersion:current.version,agentContactId:agent.id},{id:task.id})

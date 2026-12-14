@@ -29,10 +29,12 @@ import { externalForChat } from './agent-connections.js'
 import { callExternalAgent, externalAgentSystem, type ExternalAgentCall } from './external-agent-client.js'
 import { currentTurnText,registerChatCall,saveChatDelta } from './continuous-chat.js'
 import { personalMemoryContext } from './personal-memories.js'
-import { personalAssistantSystem,PersonalAssistantOutput,assistantPeople,assistantTeamAgents,rankedAssistantCandidates,assistantComplexRequest,delegateWork,AssistantBudgetError,assistantProjectSystem,assistantProjectCompactSystem,assistantProjectDecisionSystem,assistantProjectEntrySources,minimalProjectEntrySources,admitProjectEntrySources } from './personal-assistant.js'
+import { personalAssistantSystem,PersonalAssistantOutput,assistantPeople,assistantTeamAgents,rankedAssistantCandidates,assistantComplexRequest,personalWorkRequest,delegateWork,AssistantBudgetError,assistantProjectSystem,assistantProjectCompactSystem,assistantProjectDecisionSystem,assistantProjectEntrySources,minimalProjectEntrySources,admitProjectEntrySources } from './personal-assistant.js'
+import { assistantTeamProposalSystem, legacyProjectMandate, ownerIntakeEvidence, projectAssignmentLines } from './assistant-intake.js'
 import { ownerAssistantSystem } from './personal-assistant-prompt.js'
 import {createAssistantProject,resolveAssistantProjectDecision} from './assistant-projects.js'
-import {projectExecutionInput,projectExecutionSystem} from './assistant-project-actions.js'
+import {ProjectCapabilityError,projectExecutionInput,projectExecutionSystem} from './assistant-project-actions.js'
+import {delegatedAssistantInput,delegatedAssistantResponse,delegatedAssistantSystem,planDelegatedAssistantRelay,recordDelegatedAssistantBlock,settleDelegatedAssistantTurn} from './assistant-delegated-work.js'
 import {intakeRecoverySystem,queueIntakeOutputRecovery} from './intake-output-recovery.js'
 import { assistantStickerSystem, readAssistantStickerReply } from './assistant-sticker.js'
 import {createWork,recordAssistantAnswerWork} from './workspace.js'
@@ -47,7 +49,7 @@ import { recordLiteratureRecommendations, resolveLiteratureDirections } from './
 import { assistantWorkbenchProjectSystem, permitsFileDelegationProposal, usesFileCollaborationPath, workbenchArtifactRequest } from './assistant-workbench-intent.js'
 import { assistantFileDelegationChat, FileDelegationProposal, fileDelegationSystem } from './assistant-file-delegation.js'
 import { isMessageRetracted, linkMessageReply } from './chat-message-actions.js'
-import { applyTodoOutput, explicitTodoDestination, PersonalTodoOutput, personalTodoSystem, todoInventory } from './assistant-todos.js'
+import { applyTodoOutput, explicitTodoDestination, PersonalTodoOutput, personalTodoCompactSystem, personalTodoSystem, prioritizeTodoInventory, todoInventory } from './assistant-todos.js'
 import { fitScopedChatMemory, scopedMemoryMessageRefs, scopedMemoryReferencesCurrent } from './scoped-memory-context.js'
 
 // Local model protocol: validated JSON, no model-side tools or business authority.
@@ -78,7 +80,7 @@ export function reconcileChat(db: DatabaseSync, config: Config) {
 function topicMemoryTurn(input: TurnInput) {
   return input.dailyChat && !input.externalConsent && !input.fileSource && !input.skill &&
     !input.purpose && !input.scheduledFollowupId && !input.assistantMode &&
-    !input.projectExecution && !input.intakeOutputLimitRecovery
+    !input.projectExecution && !input.intakeOutputLimitRecovery && !input.delegatedByTurnId
 }
 
 type LiteratureJob = {
@@ -203,12 +205,12 @@ export class ChatWorker {
       const rulesSuffix=conversationRules?.text?`\n${conversationRules.text}`:''
       if(conversationRules?.text)console.log(`CHAT_RULES conversation=${group.id} kind=${group.kind} scope=${conversationRules.ruleScope} bytes=${conversationRules.bytes} rules=${conversationRules.ruleIds.join(',')} layers=${layerCounts(conversationRules.rules)} omitted=${conversationRules.omitted.length}`)
       const allProjectSources=input.assistantProjectEntry?assistantProjectEntrySources(s,turn,input):undefined
-      let shownProjectSpecialistIds:string[]=[],shownProjectHumanIds:string[]=[]
+      let shownProjectSpecialistIds:string[]=[],shownProjectHumanIds:string[]=[],shownTeamAgentIds:string[]=[]
       let projectSources=allProjectSources?minimalProjectEntrySources(allProjectSources,input):undefined
       const projectDecisionSuffix=()=> (input.assistantMode==='coordinate'||input.fileSource)&&projectSources?.projects.some(p=>p.commitments.some(c=>['blocked','waiting'].includes(c.status)))?'\n'+assistantProjectDecisionSystem:''
-      const ownerDialogue = relationshipTurn(s, group, turn.agentContactId, input)
+      const ownerDialogue = !input.delegatedByTurnId && relationshipTurn(s, group, turn.agentContactId, input)
       const useScopedMemory = ownerDialogue && !workbenchRequest
-      let system:string,prompt:string,assistantStickers=false,detailedPersona:string|undefined,expandedRoleProfile=false,ownerPrompt=false
+      let system:string,prompt:string,assistantStickers=false,detailedPersona:string|undefined,expandedRoleProfile=false,ownerPrompt=false,todoOnly=false,todoProtocolRequired=false
       const external=input.externalAgent?externalForChat(s,turn.agentContactId):null
       if(input.externalAgent&&!external)throw new ApiError('FORBIDDEN')
       if(external){
@@ -223,6 +225,9 @@ export class ChatWorker {
       } else if(input.projectExecution){
         system=projectExecutionSystem
         prompt=JSON.stringify(projectExecutionInput(s,input))
+      } else if(input.delegatedByTurnId){
+        system=delegatedAssistantSystem+rulesSuffix
+        prompt=JSON.stringify(delegatedAssistantInput(s,turn,input))
       } else if(input.intakeOutputLimitRecovery){
         // Retry only the typed interpretation, with current input lossless and
         // no optional old transcript competing with the residual root budget.
@@ -252,14 +257,16 @@ export class ChatWorker {
         if(personal.records.length||agentContext.memories.length)console.log(`CHAT_MEMORY conversation=${group.id} ${lifecycleReceipt({preference:personal.records.length+agentContext.memories.length,turn:1})} omitted=${personal.omitted}`)
         const required=new Set(input.continuous?.messageIds??[turn.inputMessageId]),recent=recentDialogue(s,group.id,input.inputSequence,[...required]),notes=olderDialogue(s,group.id,input.inputSequence,recent,current),tasks=dialogueTaskState(s,group,current)
         let layers:DialogueLayers={messages:[],notes:{method:'source_quotes',scope:'current_conversation',summary:[],recalled:[]},tasks:[]}
-        system=personalAssistantSystem+'\n'+conversationDialoguePolicy.owner+(complex?'\nComplex work: JSON {kind:"team",title:string,contactIds:[listed_ID]}. Save only a proposal. Owner confirms group creation; humans and Agent owners accept independently. No automatic execution or material sharing.':'')
-        if(input.assistantProjectEntry)system+='\n'+assistantProjectCompactSystem
+        system=personalAssistantSystem+'\n'+conversationDialoguePolicy.owner
+        if(input.assistantProjectEntry)system+='\n'+assistantProjectCompactSystem+(complex?'\n'+assistantTeamProposalSystem:'')
         system+=rulesSuffix
         const baseSystem=system,contextSystem=(selection:DialogueLayers)=>baseSystem+projectDecisionSuffix()+(selection.notes.summary.length||selection.notes.recalled.length||selection.tasks.length?'\n'+dialogueContextSystem:'\nAnswer currentRequest only; forwarded names may differ from the sender.')
         system=contextSystem(layers)
         const candidates=rankedAssistantCandidates(s,current),shown:typeof candidates=[]
+        const collaboratingAgents=complex?assistantTeamAgents(s):[]
+        shownTeamAgentIds=collaboratingAgents.map(agent=>agent.id)
         const profile=modelAgentProfile(agentContext.agent,true)
-        const serialize=(selection=layers)=>JSON.stringify({currentRequest:current,...(input.assistantProjectEntry?{projectEntrySources:projectSources}:{}),requestedAgent:{id:agentContext.agent.id,displayName:agentContext.agent.displayName,profile:Object.fromEntries(Object.entries(profile).filter(([key,value])=>key!=='version'&&value!==''))},...(personal.records.length?{personalMemories:personal.records}:{}),...(personal.omitted?{personalMemoriesOmitted:true}:{}),...(agentContext.memories.length?{memories:agentContext.memories}:{}),localSpecialists:shown,...(shown.length<candidates.length?{specialistsOmitted:true}:{}),...(complex?{labId:s.c.actor.labId,collaboratingHumans:assistantPeople(s),collaboratingAgents:assistantTeamAgents(s)}:{}),...(selection.messages.some(m=>!required.has(m.id))?{recentDialogue:selection.messages.filter(m=>!required.has(m.id))}:{}),...(selection.notes.summary.length||selection.notes.recalled.length?{dialogueContext:selection.notes}:{}),...(selection.tasks.length?{taskState:selection.tasks.map(t=>t.value)}:{})})
+        const serialize=(selection=layers)=>JSON.stringify({currentRequest:current,...(input.assistantProjectEntry?{projectEntrySources:projectSources}:{}),requestedAgent:{id:agentContext.agent.id,displayName:agentContext.agent.displayName,profile:Object.fromEntries(Object.entries(profile).filter(([key,value])=>key!=='version'&&value!==''))},...(personal.records.length?{personalMemories:personal.records}:{}),...(personal.omitted?{personalMemoriesOmitted:true}:{}),...(agentContext.memories.length?{memories:agentContext.memories}:{}),localSpecialists:shown,...(shown.length<candidates.length?{specialistsOmitted:true}:{}),...(complex?{labId:s.c.actor.labId,collaboratingHumans:assistantPeople(s),collaboratingAgents}:{}),...(selection.messages.some(m=>!required.has(m.id))?{recentDialogue:selection.messages.filter(m=>!required.has(m.id))}:{}),...(selection.notes.summary.length||selection.notes.recalled.length?{dialogueContext:selection.notes}:{}),...(selection.tasks.length?{taskState:selection.tasks.map(t=>t.value)}:{})})
         prompt=serialize()
         const replyReserve=chatReplyTokenReserve(system,prompt,input.budget.maxTokens)
         for(const candidate of candidates){if(shown.length>=3)break;shown.push(candidate);const trial=serialize();if(input.budget.maxTokens-chatInputTokenBound(system,trial)>=replyReserve)prompt=trial;else shown.pop()}
@@ -319,7 +326,7 @@ export class ChatWorker {
       // ordinary desktop send can still carry the project intake protocol.
       system=''
       if(input.scheduledFollowupId)system+='\nThe latest service message is an explicitly owner-authorized scheduled instruction. Execute that instruction within the provided conversation text only, and return the result conversationally. It does not grant web browsing, tools, filesystem access, business mutations, contact creation, or further scheduling. State any missing inputs/access plainly; never claim to have performed actions outside this scope.'
-      if(input.assistantProjectEntry)system+='\n'+(input.fileSource?assistantProjectCompactSystem:assistantProjectSystem)
+      if(input.assistantProjectEntry)system+='\n'+(input.fileSource?assistantProjectCompactSystem:assistantProjectSystem)+'\n'+assistantTeamProposalSystem
       if(input.personalFileDelegation&&!input.continuous?.structuredSuppressed&&!workbenchRequest)system+='\n'+fileDelegationSystem
       if(workbenchRequest)system+='\n'+assistantWorkbenchProjectSystem
       const selectedSkill=input.skill?skillContext(s,input.skill,turn.agentContactId):undefined
@@ -484,18 +491,41 @@ export class ChatWorker {
       }
       delete input.personalTodos
       if(input.assistantProjectEntry && input.dailyChat){
-        const todos=todoInventory(s,group,turn,input,currentTurnText(s,turn.id))
+        const currentText=currentTurnText(s,turn.id)
+        const todos=todoInventory(s,group,turn,input,currentText)
         if(todos){
-          const todoSystem=system+'\n'+personalTodoSystem
           const currentMessageIds=input.continuous?.messageIds??[turn.inputMessageId]
           const {tasks,sources,...references}=todos
           const inventory: typeof todos & {currentMessageIds:string[]}={currentMessageIds,tasks:[],sources:[],...references}
-          const serialize=()=>JSON.stringify({...JSON.parse(prompt),personalTodos:inventory})
-          const reserve=chatReplyTokenReserve(system,prompt,input.budget.maxTokens)
+          const prioritized=prioritizeTodoInventory(currentText,todos)
+          todoProtocolRequired=prioritized
+          let context=JSON.parse(prompt),todoSystem=system+'\n'+personalTodoSystem
+          const serialize=()=>JSON.stringify({...context,personalTodos:inventory})
+          const replyReserve=chatReplyTokenReserve(system,prompt,input.budget.maxTokens)
+          const reserve=prioritized?512:replyReserve
           const fits=()=>input.budget.maxTokens-chatInputTokenBound(todoSystem,serialize())>=reserve
-          if(fits()){
+          const addInventory=()=>{
             for(const task of tasks){inventory.tasks.push(task);if(!fits())inventory.tasks.pop()}
             for(const source of sources){inventory.sources.push(source);if(!fits())inventory.sources.pop()}
+          }
+          if(fits())addInventory()
+          if(prioritized&&(!fits()||tasks.length>0&&!inventory.tasks.length)){
+            const currentMessages=recentDialogue(s,group.id,input.inputSequence,currentMessageIds).filter(message=>currentMessageIds.includes(message.id))
+            const previous={context,todoSystem,tasks:inventory.tasks,sources:inventory.sources}
+            context={currentRequest:{messageIds:currentMessageIds},currentMessages:currentMessages.map(({id,text})=>({id,text}))}
+            todoSystem=personalTodoCompactSystem+rulesSuffix
+            inventory.tasks=[];inventory.sources=[]
+            if(currentMessages.length===currentMessageIds.length&&fits()){
+              addInventory()
+              todoOnly=true;assistantStickers=false;detailedPersona=undefined
+              delete input.projectEntryInventory;delete input.librarySnapshot;delete input.libraryRead;delete input.memoryContextSources
+              delete input.scopedMemoryRefs;delete input.relationshipMemorySources;delete input.relationshipTopicIds
+              saveDialogueSelection(s,turn.id,input,{messages:currentMessages,notes:{method:'source_quotes',scope:'current_conversation',summary:[],recalled:[]},tasks:[]},currentMessages.length<input.inputSequence)
+            }else{
+              context=previous.context;todoSystem=previous.todoSystem;inventory.tasks=previous.tasks;inventory.sources=previous.sources
+            }
+          }
+          if(fits()){
             if(!inventory.tasks.some(task=>task.id===inventory.recentTaskId))delete inventory.recentTaskId
             if(!inventory.tasks.some(task=>task.id===inventory.quotedTaskId))delete inventory.quotedTaskId
             prompt=serialize();system=todoSystem
@@ -517,7 +547,7 @@ export class ChatWorker {
       }
       // Conversation guidance can use spare room after the current request,
       // its selected sources, the response protocol and ordinary reply reserve.
-      if(!ownerPrompt&&!external&&input.dailyChat&&!input.scheduledFollowupId&&!input.projectExecution&&!input.intakeOutputLimitRecovery&&!turn.purpose){
+      if(!todoOnly&&!ownerPrompt&&!external&&input.dailyChat&&!input.scheduledFollowupId&&!input.projectExecution&&!input.intakeOutputLimitRecovery&&!input.delegatedByTurnId&&!turn.purpose){
         const styledSystem=system+'\n'+conversationDialogueStyle
         const replyReserve=chatReplyTokenReserve(system,prompt,input.budget.maxTokens)
         if(input.budget.maxTokens-chatInputTokenBound(styledSystem,prompt)>=replyReserve)system=styledSystem
@@ -535,7 +565,8 @@ export class ChatWorker {
         }
       }
       const inputTokenBound=chatInputTokenBound(system,prompt),remainingOutput=input.budget.maxTokens-inputTokenBound
-      const admitted=prompt.length <= (input.skill?256000:100000) && remainingOutput>=(input.intakeOutputLimitRecovery?1024:64)
+      const missingTodoProtocol=todoProtocolRequired&&!input.personalTodos
+      const admitted=!missingTodoProtocol && prompt.length <= (input.skill?256000:100000) && remainingOutput>=(input.intakeOutputLimitRecovery?1024:64)
       // Counts only, private to the requester-side runtime. Never copy prompt,
       // quoted text, model output, keys or other members' private receipts.
       input.modelInputDiagnostic={budgetMaxTokens:input.budget.maxTokens,inputTokenBound,maxOutputTokens:admitted?Math.min(4096,remainingOutput):0,admitted}
@@ -557,7 +588,7 @@ export class ChatWorker {
       this.db.prepare('INSERT INTO chat_attempts VALUES (?,?,?,NULL)').run(turn.id, row.root_id!, instant())
       // Bounded file/project text work needs visible output: provider-default
       // reasoning can otherwise consume the entire 4096-token output cap.
-      return { kind: 'model' as const, id: turn.id, ownerId: String(row.owner_id), fence, input,assistantStickers,workbenchRequest,externalEndpoint:external?.endpoint, modelInput: { provider:selected.provider,...(selected.provider==='deepseek'&&input.dailyChat&&(input.fileSource||input.projectExecution||input.intakeOutputLimitRecovery||workbenchRequest)?{reasoningEffort:'off' as const}:{}),system, prompt, model:external?.model??selected.model, maxTokens: Math.min(4096,remainingOutput), timeoutMs: input.budget.maxSeconds * 1000 }, credential: { apiKey } }
+      return { kind: 'model' as const, id: turn.id, ownerId: String(row.owner_id), fence, input,assistantStickers,workbenchRequest,shownTeamAgentIds,todoOnly,externalEndpoint:external?.endpoint, modelInput: { provider:selected.provider,...(selected.provider==='deepseek'&&input.dailyChat&&(input.fileSource||input.projectExecution||input.intakeOutputLimitRecovery||workbenchRequest||todoOnly)?{reasoningEffort:'off' as const}:{}),system, prompt, model:external?.model??selected.model, maxTokens: Math.min(4096,remainingOutput), timeoutMs: input.budget.maxSeconds * 1000 }, credential: { apiKey } }
     }))
     if (!job) return false
     if (job.kind === 'literature') return this.completeLiteratureJob(job)
@@ -568,7 +599,7 @@ export class ChatWorker {
     let draft='',lastPublished=0
     // Plain local daily replies only. JSON workflows, tools and provider
     // reasoning never enter this provisional channel, even if malformed.
-    const onDelta=job.input.continuous&&job.input.dailyChat&&!job.input.purpose&&!job.input.assistantMode&&!job.input.externalAgent&&!job.workbenchRequest?(text:string)=>{
+    const onDelta=job.input.continuous&&job.input.dailyChat&&!job.input.purpose&&!job.input.assistantMode&&!job.input.externalAgent&&!job.input.delegatedByTurnId&&!job.workbenchRequest&&!job.todoOnly?(text:string)=>{
       if(controller.signal.aborted||typeof text!=='string')return
       draft+=text
       if(draft.length>8000||/^[\s]*[\[{`]/.test(draft)||Date.now()-lastPublished<80)return
@@ -601,6 +632,11 @@ export class ChatWorker {
       }
       const s = service(this.db, job.ownerId, this.config,job.id), { turn, group } = s.checkTurnInput(job.id)
       let handledTodo = false
+      let intakeReply = false
+      const saveIntakeReply = (text:string) => {
+        const message=s.message(group.id,{senderContactId:turn.agentContactId,origin:'service',text,mentions:[],resources:[],actionIds:[],turnId:turn.id})
+        intakeReply=true;turn.status='succeeded';turn.outputMessageId=message.id;turn.failure=null
+      }
       turn.usage = usage
       if (result.failure) { turn.status = 'failed'; turn.failure = result.failure==='OUTPUT_LIMIT'?'BUDGET_EXCEEDED':'MODEL_FAILED';diagnostic(result.failure==='OUTPUT_LIMIT'?'output_limit':'provider_error') }
       else if (result.inputTokens===null||result.outputTokens===null) { turn.status='failed';turn.failure='MODEL_FAILED';diagnostic('usage_missing') }
@@ -627,14 +663,22 @@ export class ChatWorker {
           const stickerText = stickerReply && (stickerReply.answer ?? (stickerId
             ? assistantStickerFallback(stickerId) : '这张大肥鱼表情暂时发不了。'))
           let projectOutput: {kind?: string} | null = null
-          const acceptsFileProposal = !!(job.input.personalFileDelegation && !job.workbenchRequest && !job.input.continuous?.structuredSuppressed &&
+          const acceptsFileProposal = !!(job.input.personalFileDelegation && !job.todoOnly && !job.workbenchRequest && !job.input.continuous?.structuredSuppressed &&
             group.kind === 'personal' && group.ownerMemberId === s.c.actor.id)
           if (!stickerReply && (job.input.assistantProjectEntry || acceptsFileProposal) && /^\s*\{/.test(result.text)) {
             try { projectOutput = JSON.parse(result.text) } catch { /* Ordinary replies can contain literal braces. */ }
           }
           const fileProposal = acceptsFileProposal && projectOutput?.kind === 'file_delegation'
           const todoProposal = projectOutput?.kind === 'personal_todo'
-          const coordinated=!fileProposal&&!todoProposal&&(['project','project_decision','reply'].includes(projectOutput?.kind??'')||job.input.assistantMode==='coordinate')?PersonalAssistantOutput.parse(JSON.parse(result.text)):null
+          const coordinated=!fileProposal&&!todoProposal&&(['project','project_decision','reply','team','collaborate','delegate'].includes(projectOutput?.kind??'')||job.input.assistantMode==='coordinate'&&!job.todoOnly)?PersonalAssistantOutput.parse(JSON.parse(result.text)):null
+          const authorizes=(evidence:string,provenanceOnly=false)=>!job.todoOnly&&ownerIntakeEvidence(s,group,turn,job.input,evidence,provenanceOnly)
+          const ownerText=()=>currentTurnText(s,turn.id)
+          const legacyTeam=()=>job.input.assistantMode==='coordinate'&&assistantComplexRequest(ownerText())&&authorizes(ownerText())
+          const delegationAuthority=(evidence?:string)=>evidence ? authorizes(evidence) :
+            (job.input.continuous?.messageIds??[turn.inputMessageId]).some(id=>{
+              const text=s.projectedMessage(id).text??''
+              return personalWorkRequest(text)&&authorizes(text)
+            })
           const artifact = coordinated?.kind === 'project' ? coordinated.project.workbench : undefined
           if (artifact && job.workbenchRequest?.format !== artifact.format) throw new Error('INVALID_MODEL_OUTPUT')
           if (todoProposal && job.input.personalTodos) {
@@ -670,7 +714,9 @@ export class ChatWorker {
             const response = answer?.response ?? '你希望我交回一份文件，还是在这里讨论做法？'
             const message = s.message(group.id, { senderContactId: turn.agentContactId, origin: 'service', text: response, mentions: [], resources: [], actionIds: [], turnId: turn.id })
             turn.status = 'succeeded'; turn.outputMessageId = message.id; turn.failure = null
-          } else if (job.workbenchRequest && !artifact) {
+          } else if (projectOutput?.kind === 'file_delegation') {
+            throw new Error('INVALID_MODEL_OUTPUT')
+          } else if (job.workbenchRequest && !artifact && coordinated?.kind !== 'team') {
             const text = job.workbenchRequest.format
               ? `这次还没有建立 ${job.workbenchRequest.format.toUpperCase()} 文件任务。你可以补充要交付的内容，以及必须使用的资料或模板。`
               : '工作台可生成 PPTX、DOCX、XLSX、PDF 和 TeX 文件。你要哪种格式？'
@@ -678,16 +724,25 @@ export class ChatWorker {
             turn.status = 'succeeded'; turn.outputMessageId = message.id; turn.failure = null
           } else
           if(coordinated?.kind==='project_decision'){
-            const sources=job.input.projectEntryInventory!,p=sources.projects.find(p=>p.id===coordinated.projectId)
-            if(!job.input.assistantProjectEntry||!currentTurnText(s,turn.id).includes(coordinated.authorizationEvidence)||!p?.commitmentIds.includes(coordinated.commitmentId))throw new Error('INVALID_MODEL_OUTPUT')
+            const p=job.input.projectEntryInventory?.projects.find(p=>p.id===coordinated.projectId)
+            if(!authorizes(coordinated.authorizationEvidence)||!p?.commitmentIds.includes(coordinated.commitmentId))throw new Error('INVALID_MODEL_OUTPUT')
             outputStage='persistence'
             const project=resolveAssistantProjectDecision(s,coordinated.projectId,{turnId:turn.id,messageId:turn.inputMessageId},coordinated)
             turn.assistantReceipt={kind:'work_task',taskId:project.workTaskId,conversationId:group.id,status:'ready'}
             const message=s.message(group.id,{senderContactId:turn.agentContactId,origin:'service',text:`已将这次决定记入“${project.title}”，按你的补充继续推进；后续实际结果会回到这段聊天。`,mentions:[],resources:[],actionIds:[],turnId:turn.id})
             turn.status='succeeded';turn.outputMessageId=message.id;turn.failure=null
           }else if(coordinated?.kind==='project'){
-            const p=coordinated.project,sources=job.input.projectEntryInventory!,current=currentTurnText(s,turn.id)
-            if(!job.input.assistantProjectEntry||!current.includes(p.authorizationEvidence)||p.sourceMessageIds.some(id=>!sources.messageIds.includes(id))||p.sourceFileMessageIds.some(id=>!sources.fileMessageIds.includes(id))||p.existingTaskIds.some(id=>!sources.taskIds.includes(id))||p.commitments.some(c=>c.existingTaskId&&!sources.taskIds.includes(c.existingTaskId)))throw new Error('INVALID_MODEL_OUTPUT')
+            const p=coordinated.project,sources=job.input.projectEntryInventory,mandate=coordinated.mandate
+            const validMandate=mandate && mandate.instruction!==mandate.outcome &&
+              p.authorizationEvidence.includes(mandate.instruction) && p.authorizationEvidence.includes(mandate.outcome) &&
+              authorizes(mandate.instruction) && authorizes(mandate.outcome)
+            if(!sources||!authorizes(p.authorizationEvidence,true)||
+                p.sourceMessageIds.some(id=>!sources.messageIds.includes(id))||p.sourceFileMessageIds.some(id=>!sources.fileMessageIds.includes(id))||p.existingTaskIds.some(id=>!sources.taskIds.includes(id))||p.commitments.some(c=>c.existingTaskId&&!sources.taskIds.includes(c.existingTaskId)))throw new Error('INVALID_MODEL_OUTPUT')
+            if(!artifact&&(!authorizes(p.authorizationEvidence)||!(mandate ? validMandate : legacyProjectMandate(p.authorizationEvidence)))){
+              saveIntakeReply('目前可以先把目标和要交付的结果理清。你希望我先帮你梳理思路，还是接手持续跟进一项明确的工作？')
+            }else if(coordinated.requiredCapability==='external'||!artifact&&(coordinated.requiredCapability==='workbench'||mandate&&!coordinated.requiredCapability)){
+              saveIntakeReply('这项工作需要当前会话无法调用的工具或访问权限。请告诉我可以使用的资料，以及你希望我在这里先处理的部分。')
+            }else{
             // Choosing self while eligible options were shown needs a model
             // explanation of the scope mismatch or the owner's explicit choice.
             // The server never guesses specialty from names or keyword lists.
@@ -696,20 +751,21 @@ export class ChatWorker {
             outputStage='persistence'
             const project=createAssistantProject(s,p,{turnId:turn.id,conversationId:group.id,messageId:turn.inputMessageId})
             turn.assistantReceipt={kind:'work_task',taskId:project.workTaskId,conversationId:group.id,status:'ready'}
-            const assignments=project.commitments.map(c=>`${s.contact(c.contactId??turn.agentContactId).displayName}：${c.title}${c.dueDate?`（${c.dueDate}）`:c.dueAt?`（${c.dueAt}）`:''}`).join('\n')
+            const assignments=projectAssignmentLines(project.commitments,turn.agentContactId,id=>s.contact(id).displayName)
             const pageOnlyMaterials = job.input.pageContext && (job.input.pageContext.evidence.length || ['research_file','research_collection','arxiv'].includes(job.input.pageContext.reference?.kind ?? ''))
             const desktopJob = project.workbenchJob
             if (artifact && !desktopJob) throw new Error('Missing workbench job')
             const reply = desktopJob
-              ? `已建立“${p.title}”的 ${desktopJob.format.toUpperCase()} 文件任务。${desktopJob.failure === 'missing_input' ? '资料或模板还没确认，执行尚未开始。打开任务详情可以查看待补项。' : '可在任务详情查看工作台进度。文件生成后会回到这段聊天供你验收。'}`
-              : `已记录“${p.title}”的目标和分工，并开始持续跟进。${project.dueDate?`日期为 ${project.dueDate}（${project.timeZone}），按当天结束检查进度，具体时刻未指定。`:project.dueAt?`约定时间为 ${project.dueAt}。`:'尚未指定日期。'}\n${assignments}\n实际结果与需要你决定的事项会回到这段聊天。${p.commitments.some(c=>c.kind==='human')?'真人分工尚未代表对方接受，未向他人发送消息。':''}${pageOnlyMaterials?' 如需执行时使用本页资料，请把实际文件加入任务工作区或在聊天中附上。':''}`
+              ? `已建立“${p.title}”的 ${desktopJob.format.toUpperCase()} 文件任务。${desktopJob.failure === 'missing_input' ? '资料或模板还没确认，执行尚未开始。打开任务详情可以查看待补项。' : '可在任务详情查看工作台状态。'}`
+              : `已建立“${project.title}”。${project.dueDate?`日期为 ${project.dueDate}（${project.timeZone}），按当天结束检查进度，具体时刻未指定。`:project.dueAt?`约定时间为 ${project.dueAt}。`:'尚未指定日期。'}${assignments.length?'\n'+assignments.join('\n'):''}\n可在任务详情查看当前状态。${p.commitments.some(c=>c.kind==='human')?'真人分工待本人接受，未向他人发送消息。':''}${pageOnlyMaterials?' 如需执行时使用本页资料，请把实际文件加入任务工作区或在聊天中附上。':''}`
             const message=s.message(group.id,{senderContactId:turn.agentContactId,origin:'service',text:reply,mentions:[],resources:[],actionIds:[],turnId:turn.id})
             turn.status='succeeded';turn.outputMessageId=message.id;turn.failure=null
+            }
           }else{
-          if(coordinated?.kind==='collaborate'&&!assistantComplexRequest(s.projectedMessage(turn.inputMessageId).text??''))throw new Error('INVALID_MODEL_OUTPUT')
+          if(coordinated?.kind==='collaborate'&&!(coordinated.authorizationEvidence?authorizes(coordinated.authorizationEvidence):legacyTeam()))throw new Error('INVALID_MODEL_OUTPUT')
           if(coordinated?.kind==='team'){
-            if(!assistantComplexRequest(currentTurnText(s,turn.id)))throw new Error('INVALID_MODEL_OUTPUT')
-            const allowed=[...assistantPeople(s),...assistantTeamAgents(s)].map(c=>c.id)
+            if(!(coordinated.authorizationEvidence?authorizes(coordinated.authorizationEvidence):legacyTeam()))throw new Error('INVALID_MODEL_OUTPUT')
+            const allowed=[...(job.input.projectEntryInventory?.humanIds??[]),...job.shownTeamAgentIds]
             if(coordinated.contactIds.some(id=>!allowed.includes(id)))throw new Error('INVALID_MODEL_OUTPUT')
             outputStage='persistence'
             const work=createWork(s,{title:coordinated.title,goal:currentTurnText(s,turn.id),contactIds:coordinated.contactIds,agentContactId:null},{turnId:turn.id,conversationId:group.id,messageId:turn.inputMessageId})
@@ -717,14 +773,21 @@ export class ChatWorker {
             const message=s.message(group.id,{senderContactId:turn.agentContactId,origin:'service',text:`已保存“${work.title}”协作任务建议。确认后才会创建群并直接加入所选成员；任务承接仍需各自接受，尚未执行或完成。`,mentions:[],resources:[],actionIds:[],turnId:turn.id})
             turn.status='succeeded';turn.outputMessageId=message.id;turn.failure=null
           }else if(coordinated?.kind==='delegate'){
+            if(job.input.assistantMode!=='coordinate'||!delegationAuthority(coordinated.authorizationEvidence))throw new Error('INVALID_MODEL_OUTPUT')
+            if(coordinated.requiredCapability&&coordinated.requiredCapability!=='text'){
+              saveIntakeReply('这项委托需要当前专属助理没有的工具或访问权限。你可以补充可用资料，我可以处理其中能在聊天里完成的部分。')
+            }else{
             outputStage='persistence'
             turn.assistantReceipt=delegateWork(s,turn,job.input,coordinated,{tokens:result.inputTokens!+result.outputTokens!,seconds:result.elapsedMs/1000})
             const receipt=turn.assistantReceipt
+            planDelegatedAssistantRelay(s,receipt.turnId)
             const message=s.message(group.id,{senderContactId:turn.agentContactId,origin:'service',text:`已将本条需求提交到你的“${receipt.displayName}”专属聊天。${receipt.status==='queued'?'请求已排队，实际回复和交付尚未完成。':'当前模型不可用，可打开同一聊天查看状态。'}`,mentions:[],resources:[],actionIds:[],turnId:turn.id})
             turn.outputMessageId=message.id;turn.failure=null
+            }
           }else{
+          const delegated=job.input.delegatedByTurnId?delegatedAssistantResponse(result.text):undefined
           const groupOutput=group.kind==='group'?GroupAssistantOutput.parse(JSON.parse(result.text)):null
-          const output = groupOutput?{answer:groupOutput.answer,waitingInput:false,group:null,actions:[]}:coordinated?.kind==='reply'?{answer:coordinated.answer,waitingInput:false,group:null,actions:[]}:coordinated?.kind==='collaborate'?{answer:coordinated.answer,waitingInput:false,group:coordinated.group,actions:[]}:job.input.dailyChat?{answer:Text.parse(stickerText??(job.input.assistantProjectEntry?assistantReplyText(result.text):result.text)),waitingInput:false,group:null,actions:[]}:ChatModelOutput.parse(JSON.parse(result.text))
+          const output = groupOutput?{answer:groupOutput.answer,waitingInput:false,group:null,actions:[]}:coordinated?.kind==='reply'?{answer:coordinated.answer,waitingInput:false,group:null,actions:[]}:coordinated?.kind==='collaborate'?{answer:coordinated.answer,waitingInput:false,group:coordinated.group,actions:[]}:job.input.dailyChat?{answer:Text.parse(delegated?.text??stickerText??(job.input.assistantProjectEntry?assistantReplyText(result.text):result.text)),waitingInput:false,group:null,actions:[]}:ChatModelOutput.parse(JSON.parse(result.text))
           if(job.input.dailyChat&&!output.answer.trim())throw new Error('INVALID_MODEL_OUTPUT')
           if(job.input.libraryRead){
             const allowed=new Set(job.input.libraryRead.sources.map(source=>source.label))
@@ -750,25 +813,36 @@ export class ChatWorker {
           if(groupOutput)for(const request of groupOutput.requests)queueGroupNotice(s,group.id,turn.inputMessageId,turn.agentContactId,request)
           outputStage='persistence'
           const message = s.message(group.id, { senderContactId: turn.agentContactId, origin: 'model', text: output.answer, mentions: [], resources: [], actionIds: [], turnId: turn.id })
+          if(delegated?.blocked)recordDelegatedAssistantBlock(s,turn.id,message.id)
           // Keep the transport metadata private and bound to this exact canonical message.
           if (stickerId) this.db.prepare("UPDATE chat_turns SET request_json=json_set(request_json,'$.assistantSticker',json(?)) WHERE id=?")
             .run(JSON.stringify({ messageId: message.id, id: stickerId }), turn.id)
           const actions = payloads.map(payload => s.addAction(turn, message.id, payload)); message.actionIds = actions.map(a => a.id)
           this.db.prepare('UPDATE chat_messages SET document=? WHERE id=?').run(JSON.stringify(message), message.id)
           turn.status = output.waitingInput ? 'waiting_input' : 'succeeded'; turn.outputMessageId = message.id; turn.failure = null
-          // New replies classify deliverables. Pre-classifier outputs preserve the
-          // original explicit-work route; ordinary chat is never in that route.
-          if(coordinated?.kind==='reply'&&job.input.assistantMode==='coordinate'&&(coordinated.recordWork??true))turn.assistantReceipt=recordAssistantAnswerWork(s,turn.id,group.id,turn.agentContactId,currentTurnText(s,turn.id),message.id)
+          if(coordinated?.kind==='reply'&&job.input.assistantMode==='coordinate'&&
+              coordinated.recordWork===true&&coordinated.authorizationEvidence&&
+              authorizes(coordinated.authorizationEvidence))turn.assistantReceipt=recordAssistantAnswerWork(s,turn.id,group.id,turn.agentContactId,ownerText(),message.id)
           if(coordinated?.kind==='collaborate'){const payload=payloads.find(p=>p.kind==='create_group')!;if(payload.kind==='create_group')turn.assistantReceipt={kind:'collaborate',planId:payload.plan.id,actionIds:actions.map(a=>a.id)}}
           }
           }
           }
           this.db.exec('RELEASE chat_model_output')
-        } catch(error) { this.db.exec('ROLLBACK TO chat_model_output; RELEASE chat_model_output');diagnostic(outputStage,error instanceof z.ZodError?'schema':error instanceof ApiError?'business':(error as {code?:unknown})?.code==='ERR_SQLITE_ERROR'?'sqlite':'unknown'); turn.status = 'failed'; turn.failure = error instanceof ApiError&&(error.code==='GROUP_NOTICE_LIMIT'||error.code==='GROUP_ASSIGN_NOT_AVAILABLE')?error.code:error instanceof AssistantBudgetError?'BUDGET_EXCEEDED':(job.input.purpose==='create_agent'||job.input.assistantMode==='coordinate')&&error instanceof ApiError&&error.code==='RATE_LIMITED'?'AGENT_LIMIT_REACHED':outputStage==='persistence'?'MODEL_FAILED':'INVALID_MODEL_OUTPUT'; turn.outputMessageId = null;delete turn.assistantReceipt;if(job.input.purpose==='create_agent')turn.createdAgent=null }
+        } catch(error) {
+          this.db.exec('ROLLBACK TO chat_model_output; RELEASE chat_model_output')
+          delete turn.assistantReceipt
+          if(error instanceof ProjectCapabilityError)saveIntakeReply(error.reply)
+          else {
+            diagnostic(outputStage,error instanceof z.ZodError?'schema':error instanceof ApiError?'business':(error as {code?:unknown})?.code==='ERR_SQLITE_ERROR'?'sqlite':'unknown')
+            turn.status = 'failed'; turn.failure = error instanceof ApiError&&(error.code==='GROUP_NOTICE_LIMIT'||error.code==='GROUP_ASSIGN_NOT_AVAILABLE')?error.code:error instanceof AssistantBudgetError?'BUDGET_EXCEEDED':(job.input.purpose==='create_agent'||job.input.assistantMode==='coordinate')&&error instanceof ApiError&&error.code==='RATE_LIMITED'?'AGENT_LIMIT_REACHED':outputStage==='persistence'?'MODEL_FAILED':'INVALID_MODEL_OUTPUT'
+            turn.outputMessageId = null;if(job.input.purpose==='create_agent')turn.createdAgent=null
+          }
+        }
       }
       turn.version++; turn.updatedAt = instant(); s.saveTurn(turn)
       this.db.prepare('UPDATE chat_turns SET lease_owner=NULL,lease_until=NULL WHERE id=?').run(turn.id)
-      if (turn.status === 'succeeded' && !handledTodo && !job.externalEndpoint && topicMemoryTurn(job.input) &&
+      if(job.input.delegatedByTurnId)settleDelegatedAssistantTurn(s,turn.id)
+      if (turn.status === 'succeeded' && !handledTodo && !intakeReply && !job.externalEndpoint && topicMemoryTurn(job.input) &&
           (!job.input.pageContext || job.input.relationshipLearningVersion !== undefined)) {
         try {
           const c = s.contact(turn.agentContactId)

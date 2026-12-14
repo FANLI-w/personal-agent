@@ -102,10 +102,12 @@ describe('project actions: actual HTTP/SQLite and model turns, synthetic model c
    if(i<3){t.advance();expect(await t.projectTick()).toBe(true)}
   }
   expect(phase).toBe(4)
+  await t.projectTick()
   const messages=t.db.prepare('SELECT document FROM chat_messages WHERE conversation_id=? ORDER BY sequence').all(t.own.conversation.id).map(row=>JSON.parse(String(row.document)))
-  const decision=messages.find(message=>String(message.text).startsWith('方案改动原因已经补齐。本轮实验数量具体是多少？'))
+  const decision=messages.find(message=>String(message.text).includes('本轮实验数量具体是多少？'))
   expect(decision).toBeTruthy()
-  expect(decision.text).toContain('方法A无法识别观察周期内的早期变化，因此本次改用方法B。')
+  expect(decision.text).toContain('已有 1 项稿件')
+  expect(decision.text).not.toContain('方法A无法识别观察周期内的早期变化，因此本次改用方法B。')
   expect(messages.filter(message=>String(message.text).includes('要继续吗'))).toHaveLength(0)
   const internal=t.db.prepare("SELECT id FROM chat_conversations WHERE scope_key LIKE 'assistant-project-execution:%'").all().map(row=>row.id)
   const directory=(await t.call('chatConversations')).value.data
@@ -183,5 +185,15 @@ describe('project actions: actual HTTP/SQLite and model turns, synthetic model c
   expect(JSON.parse(String(row.document)).outputMessageId).toBeNull()
   expect(['failed','cancelled','interrupted']).toContain(row.status)
   expect(t.db.prepare("SELECT count(*) n FROM chat_messages WHERE json_extract(document,'$.text')='This reply must not be committed after revocation.'").get()?.n).toBe(0)
+ })
+
+ it.each(['model unavailable','source withdrawn'] as const)('makes no execution turn when capability changes before dispatch: %s',async boundary=>{
+  const t=await setup(),file=await t.file('input.txt','合成材料'),{project}=await t.create([file.id])
+  const context=t.context(project.id),commitment=t.commitment(project.id)
+  if(boundary==='model unavailable')t.db.prepare('UPDATE personal_model_configurations SET enabled=0 WHERE member_id=?').run(t.s.c.actor.id)
+  else transaction(t.db,()=>retractMessage(t.s,t.own.conversation.id,file.id))
+  expect(()=>transaction(t.db,()=>dispatchProjectAgent(t.s,context,commitment))).toThrow(boundary==='model unavailable'?'MODEL_UNAVAILABLE':'FORBIDDEN')
+  expect(t.db.prepare("SELECT count(*) n FROM chat_turns WHERE json_extract(request_json,'$.projectExecution.projectId')=?").get(project.id)?.n).toBe(0)
+  expect(t.db.prepare("SELECT count(*) n FROM chat_conversations WHERE scope_key LIKE 'assistant-project-execution:%'").get()?.n).toBe(0)
  })
 })
