@@ -126,6 +126,17 @@ export function topicReference(s: ChatService, assistantId: string, conversation
   return reference.topic || reference.index ? reference : undefined
 }
 
+/** Explicit continuation can select a paused topic and uses current entry visibility. */
+export function resumeTopicContext(s: ChatService, assistantId: string, topicId: string): TopicContext | undefined {
+  if (!personalAgent(s, assistantId)) return undefined
+  const row = s.db.prepare(`SELECT id,version,title,summary,context,last_active_at FROM assistant_topics
+    WHERE id=? AND owner_id=? AND assistant_id=? AND state IN ('active','paused')`)
+    .get(topicId, s.c.actor.id, assistantId) as ActiveRow | undefined
+  if (!row || !topicRelationshipSourcesCurrent(s, row.id)) return undefined
+  const entries = topicEntries(s.db, row.id).filter(topicEntryVisibility(s).entry)
+  return contextOf(row, entries, true, false)
+}
+
 /** The index is optional reference: it must fit its own cap and leave the reply reserve. */
 export function fitTopicIndex(system: string, prompt: string, index: { entries: TopicIndexEntry[]; omitted: number }, maxTokens: number, legacyInstructions = true) {
   const instructions = legacyInstructions ? system + '\n' + topicIndexSystem : system

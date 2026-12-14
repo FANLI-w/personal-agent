@@ -19,7 +19,7 @@ type Originals = RequestFor<'updateAssistantWorkbenchSetup'>['query']['originals
 export type AssistantWorkspaceSetup = {
   kind: 'document' | 'paper'
   requestId: string
-  original?: Original & { messageId: string; resultTaskId?: string }
+  original?: Original & { messageId: string; resultTaskId?: string; continuation?: true }
   chatOriginal?: Pick<ChatOriginal, 'messageId' | 'sha256'> & { html?: true }
   lease?: { deviceId: string; token: string; until: number; htmlOriginals?: true }
   workspaceReady?: boolean
@@ -57,7 +57,7 @@ function originalGrant(s: ChatService, doc: StoredWork, group: Conversation): (O
     const message = s.projectedMessage(original.messageId)
     if (message.conversationId !== group.id || isMessageRetracted(s, message.id)) return undefined
     if (original.resultTaskId) {
-      const result = assistantDeliveredOriginal(s, group.id, message.id, doc.agentContactId!)
+      const result = assistantDeliveredOriginal(s, group.id, message.id, doc.agentContactId!, original.continuation)
       if (!result || original.id !== result.id || original.version !== result.version || original.sha256 !== result.sha256 || original.resultTaskId !== result.resultTaskId) return undefined
       return result
     }
@@ -116,11 +116,11 @@ export function automaticEditTask(s: ChatService, id: string) {
 
 // A service message is a usable original only if it identifies a submitted
 // revision in this conversation, with a currently readable exact file version.
-export function assistantDeliveredOriginal(s: ChatService, conversationId: string, messageId: string, agentId: string) {
+export function assistantDeliveredOriginal(s: ChatService, conversationId: string, messageId: string, agentId: string, continuation?: true) {
   const message = s.projectedMessage(messageId)
   if (message.conversationId !== conversationId || message.origin !== 'service' || message.senderContactId !== agentId ||
       isMessageRetracted(s, messageId)) return undefined
-  const task = s.db.prepare(`SELECT w.id, json_extract(i.response_json,'$.data.result.sources') sources
+  const task = s.db.prepare(`SELECT w.id, w.document, json_extract(i.response_json,'$.data.result.sources') sources
     FROM idempotency_results i JOIN personal_work_tasks w ON w.id=i.resource_id AND w.owner_id=i.actor_id
     WHERE i.actor_id=? AND i.command='submitPersonalWorkResult' AND w.conversation_id=?
     AND json_extract(w.document,'$.sourceConversationId')=? AND json_extract(w.document,'$.agentContactId')=?
@@ -130,6 +130,13 @@ export function assistantDeliveredOriginal(s: ChatService, conversationId: strin
   if (!task || !sources.success || sources.data.length !== 1) return undefined
   const [, id, version, sha256] = sources.data[0]!.locator.split(':')
   try {
+    if (continuation) {
+      const doc = read(task), setup = doc.workspaceSetup
+      const source = doc.sourceMessageId && s.projectedMessage(doc.sourceMessageId)
+      if (!setup || !source || source.conversationId !== conversationId || source.sequence >= message.sequence ||
+          source.origin !== 'human' || source.senderContactId !== s.human().id || isMessageRetracted(s, source.id)) return undefined
+      checkAutomaticEditInstructions(s, setup, s.conversation(conversationId, false))
+    }
     const library = new ResearchLibraryService(s.db, s.c.actor)
     const { row, metadata } = library.pageSource(id!, Number(version!.slice(1)))
     const collection = library.collection(String(row.collection_id))
