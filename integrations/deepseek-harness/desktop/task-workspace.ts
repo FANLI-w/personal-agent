@@ -1,5 +1,5 @@
 import { localDeviceId } from './device-identity';
-import { packAssistantHtmlContext, packWorkContext, validateHandoff, type WorkInputs, type ContextReceipt, type Handoff, type HandoffInput } from './work-memory';
+import { packAssistantWorkbenchContext, packWorkContext, validateHandoff, type WorkInputs, type ContextReceipt, type Handoff, type HandoffInput } from './work-memory';
 import { createHash, randomUUID } from "node:crypto";
 import {
   mkdir,
@@ -733,23 +733,20 @@ export class DshTaskWorkspace {
         b.contextFingerprint=inputs.fingerprint;
       }
       await this.ensureSession(b,context);
-      const materialGuide = beforeDispatch
-        ? '本轮只使用助理工作台资料工具返回的获准片段。使用指定成果工具写入一份文件，交付与验收以实际任务记录为准。'
-        : '本机工作文件夹是主要材料来源。先列出目录并按需读取用户指定文件；资料清单和记忆不是文件正文。共享资料是选定版本的本地副本，保留出处；生成成果留在本机，由用户选择提交或归档，不自行上传或声明已验收。';
+      const materialGuide = '本机工作文件夹是主要材料来源。先列出目录并按需读取用户指定文件；资料清单和记忆不是文件正文。共享资料是选定版本的本地副本，保留出处；生成成果留在本机，由用户选择提交或归档，不自行上传或声明已验收。';
       const workspaceSources = beforeDispatch ? [] : [
         ...b.sources.map(s=>({id:s.id,version:s.version,kind:'source' as const,title:s.filename,content:JSON.stringify(s)})),
         ...(b.localMaterials||[]).map(s=>({id:s.sha256,version:1,kind:'source' as const,title:s.filename,content:JSON.stringify({...s,origin:'local',note:'仅本机素材，sha256为选入时校验；读取当前内容后再作结论。'})})),
       ];
-      const managedHtml=beforeDispatch&&b.sessionId.startsWith('acceptcat-job-html-');
-      const packed=inputs&&(managedHtml ? packAssistantHtmlContext(text,inputs)
+      const packed=inputs&&(beforeDispatch ? packAssistantWorkbenchContext(text,inputs)
         : packWorkContext(text,inputs,{id:context.taskId,version:context.version,kind:'task',title:context.title,content:context.goal+'\n'+materialGuide},
-          beforeDispatch ? undefined : b.handoffs?.at(-1), workspaceSources));
+          b.handoffs?.at(-1), workspaceSources));
       const legacyMessage = `任务：${context.title}\n任务 ID：${
         context.taskId
       }（版本 ${context.version}）\n目标：${
         context.goal
       }\n${materialGuide}\n本机素材：${JSON.stringify(b.localMaterials||[])}\n本任务资料清单：${JSON.stringify(b.sources)}\n\n本次要求：\n${text}`;
-      const message=packed?.content??legacyMessage;
+      const message=packed?.content??(beforeDispatch ? text : legacyMessage);
       if(packed&&!b.pending)b.contextReceipt=packed.receipt;
       if (!b.pending) {
         b.agentId = context.agentId;

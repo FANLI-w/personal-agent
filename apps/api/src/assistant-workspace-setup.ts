@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { SQLOutputValue } from 'node:sqlite'
-import { WorkbenchResultReceipt, type AgentTurn, type ChatMessage, type Conversation, type RequestFor, type WorkbenchJob, type WorkbenchSetupGrant } from '@research-agent-platform/contracts'
+import { WorkbenchResultReceipt, workbenchHtmlEditMaxBytes, type AgentTurn, type ChatMessage, type Conversation, type RequestFor, type WorkbenchJob, type WorkbenchSetupGrant } from '@research-agent-platform/contracts'
 import type { ChatService, TurnInput } from './chat.js'
 import { isMessageRetracted, linkMessageReply } from './chat-message-actions.js'
 import { ApiError, fail } from './errors.js'
@@ -19,7 +19,7 @@ type Originals = RequestFor<'updateAssistantWorkbenchSetup'>['query']['originals
 export type AssistantWorkspaceSetup = {
   kind: 'document' | 'paper'
   requestId: string
-  original?: Original & { messageId: string; resultTaskId?: string }
+  original?: Original & { messageId: string; resultTaskId?: string; continuation?: true }
   chatOriginal?: Pick<ChatOriginal, 'messageId' | 'sha256'> & { html?: true }
   lease?: { deviceId: string; token: string; until: number; htmlOriginals?: true }
   workspaceReady?: boolean
@@ -57,7 +57,7 @@ function originalGrant(s: ChatService, doc: StoredWork, group: Conversation): (O
     const message = s.projectedMessage(original.messageId)
     if (message.conversationId !== group.id || isMessageRetracted(s, message.id)) return undefined
     if (original.resultTaskId) {
-      const result = assistantDeliveredOriginal(s, group.id, message.id, doc.agentContactId!)
+      const result = assistantDeliveredOriginal(s, group.id, message.id, doc.agentContactId!, original.continuation)
       if (!result || original.id !== result.id || original.version !== result.version || original.sha256 !== result.sha256 || original.resultTaskId !== result.resultTaskId) return undefined
       return result
     }
@@ -116,11 +116,11 @@ export function automaticEditTask(s: ChatService, id: string) {
 
 // A service message is a usable original only if it identifies a submitted
 // revision in this conversation, with a currently readable exact file version.
-export function assistantDeliveredOriginal(s: ChatService, conversationId: string, messageId: string, agentId: string) {
+export function assistantDeliveredOriginal(s: ChatService, conversationId: string, messageId: string, agentId: string, continuation?: true) {
   const message = s.projectedMessage(messageId)
   if (message.conversationId !== conversationId || message.origin !== 'service' || message.senderContactId !== agentId ||
       isMessageRetracted(s, messageId)) return undefined
-  const task = s.db.prepare(`SELECT w.id, json_extract(i.response_json,'$.data.result.sources') sources
+  const task = s.db.prepare(`SELECT w.id, w.document, json_extract(i.response_json,'$.data.result.sources') sources
     FROM idempotency_results i JOIN personal_work_tasks w ON w.id=i.resource_id AND w.owner_id=i.actor_id
     WHERE i.actor_id=? AND i.command='submitPersonalWorkResult' AND w.conversation_id=?
     AND json_extract(w.document,'$.sourceConversationId')=? AND json_extract(w.document,'$.agentContactId')=?
@@ -130,6 +130,13 @@ export function assistantDeliveredOriginal(s: ChatService, conversationId: strin
   if (!task || !sources.success || sources.data.length !== 1) return undefined
   const [, id, version, sha256] = sources.data[0]!.locator.split(':')
   try {
+    if (continuation) {
+      const doc = read(task), setup = doc.workspaceSetup
+      const source = doc.sourceMessageId && s.projectedMessage(doc.sourceMessageId)
+      if (!setup || !source || source.conversationId !== conversationId || source.sequence >= message.sequence ||
+          source.origin !== 'human' || source.senderContactId !== s.human().id || isMessageRetracted(s, source.id)) return undefined
+      checkAutomaticEditInstructions(s, setup, s.conversation(conversationId, false))
+    }
     const library = new ResearchLibraryService(s.db, s.c.actor)
     const { row, metadata } = library.pageSource(id!, Number(version!.slice(1)))
     const collection = library.collection(String(row.collection_id))
@@ -474,15 +481,29 @@ export function assistantPrivateHtmlEditChat(s: ChatService, message: ChatMessag
     : !selectedId && htmlUploads.length === 1 && (request?.target !== 'file' || uploads.length === 1) ? choices[0] : undefined
 
   clear()
-  if (!original) {
+  const askForOriginal = (response: string) => {
     s.db.prepare("UPDATE chat_turns SET request_json=json_set(request_json,'$.pendingHtmlEdit',json(?)) WHERE id=?")
       .run(JSON.stringify({ sourceMessageId: source.id }), turn.id)
+    return { taskId: undefined, turn, response }
+  }
+  if (!original) {
     const names = [...new Set(choices.map(option => option.filename))]
     const response = choices.length === 2 && names.length === 2
       ? `你想改「${names[0]}」还是「${names[1]}」？`
       : choices.length > 1 ? '你想改哪一版网页？可以直接引用对应的原文件。'
         : '你想改哪份网页？请发来 HTML 文件，或引用聊天里的原文件。'
-    return { taskId: undefined, turn, response }
+    return askForOriginal(response)
+  }
+
+  if (original.byteLength > workbenchHtmlEditMaxBytes)
+    return askForOriginal('这份网页超过了自动修改的大小限制。请发较小的 HTML 文件，或先把要修改的部分单独保存。')
+  try {
+    const upload = assistantChatOriginal(s, message.conversationId, original.messageId)
+    if (!upload) fail('NOT_FOUND')
+    readAssistantChatOriginal(upload)
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error
+    return askForOriginal('这份网页原件目前无法读取。请重新发送 HTML 文件。')
   }
 
   const setup: AssistantWorkspaceSetup = {
@@ -495,8 +516,8 @@ export function assistantPrivateHtmlEditChat(s: ChatService, message: ChatMessag
     contactIds: [agentId], agentContactId: agentId,
   }, { turnId: turn.id, conversationId: source.conversationId, messageId: source.id }, setup)
   const response = planningModelRuntime(s.db, s.c.actor, s.config).enabled
-    ? '我来改这份网页，改好后把修订稿发在这里。'
-    : '修改要求和原件已记下。请在「我的 → 模型设置」启用默认模型，启用后我会接着改。'
+    ? '这份网页已排队，改好后把修订稿发在这里。'
+    : '修改要求和原件已记下。请先在「我的 → 模型设置」启用默认模型。'
   return { taskId: task.id, turn, response }
 }
 

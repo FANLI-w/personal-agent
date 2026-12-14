@@ -9,7 +9,7 @@ import {hash} from './auth.js'
 import {followup} from './personal-followups.js'
 import {ResearchLibraryService} from './research-library.js'
 import {abortChatCall} from './continuous-chat.js'
-import {requestAssistantProjectRevision} from './assistant-projects.js'
+import {assistantProjectResultText,requestAssistantProjectRevision} from './assistant-projects.js'
 import {assistantWorkbenchJob,assistantWorkbenchJobs,blockAssistantWorkbenchJob,recordAssistantWorkbenchResult,recordManualWorkbenchResult} from './assistant-workbench.js'
 import {assistantWorkspaceChatSource,assistantWorkspaceSetupLabel,canDeliverAssistantWorkspace,pendingAssistantWorkspaceSetups,recordAssistantWorkspaceResult,updateAssistantWorkspaceSetup,type AssistantWorkspaceSetup} from './assistant-workspace-setup.js'
 import {automaticEditJob,automaticEditJobs,recordAutomaticEditOutcome,recordAutomaticEditResult} from './assistant-automatic-edit.js'
@@ -99,16 +99,21 @@ export function personalWork(s:ChatService,id:string):PersonalWorkTask{
   }catch{return []}
  })
  const turn=full?latestTurn(s,doc):null
+ const delegatedBlocked=!!(turn?.outputMessageId&&s.db.prepare("SELECT 1 FROM chat_turns WHERE id=? AND json_extract(request_json,'$.delegatedBlockMessageId')=?").get(turn.id,turn.outputMessageId))
  let result:PersonalWorkTask['result']=null
  // Older feedback records cleared result/turn pointers after returning a result.
  // Recover only that detached review; any new message, run or submission wins.
  const returnedId=!doc.resultMessageId&&!doc.messageId&&!doc.turnId&&!doc.acceptedMessageId&&doc.resultReview&&!doc.resultReview.decision?doc.resultReview.messageId:null
- const resultId=doc.resultMessageId??turn?.outputMessageId??returnedId
- if(full&&resultId){try{const message=s.projectedMessage(resultId);if(message.conversationId===row.conversation_id&&message.text)result={messageId:message.id,deliverableId:null,summary:message.text,accepted:doc.acceptedMessageId===message.id,changesRequested:doc.resultReview?.messageId===message.id&&(doc.resultReview.decision==='request_changes'||returnedId===message.id),sources:doc.resultSources?.messageId===message.id?doc.resultSources.sources:[],reviewComment:doc.resultReview?.messageId===message.id?doc.resultReview.comment:null}}catch{/* revoke never discloses a cached result */}}
+ const resultId=doc.resultMessageId??(delegatedBlocked?null:turn?.outputMessageId)??returnedId
+ if(full&&resultId){try{
+  const message=s.projectedMessage(resultId),projectText=viewer==='owner'?assistantProjectResultText(s,id,resultId):undefined
+  const summary=projectText===undefined?message.text:projectText
+  if(message.conversationId===row.conversation_id&&summary)result={messageId:message.id,deliverableId:null,summary,accepted:doc.acceptedMessageId===message.id,changesRequested:doc.resultReview?.messageId===message.id&&(doc.resultReview.decision==='request_changes'||returnedId===message.id),sources:doc.resultSources?.messageId===message.id?doc.resultSources.sources:[],reviewComment:doc.resultReview?.messageId===message.id?doc.resultReview.comment:null}
+ }catch{/* revoke never discloses a cached result */}}
  const project=s.db.prepare('SELECT id,status,updated_at FROM assistant_projects WHERE work_task_id=? AND owner_id=?').get(id,row.owner_id!)
  const workbenchJob=viewer==='owner'?(doc.workspaceSetup?.automaticEdit?automaticEditJob(s,id):project?assistantWorkbenchJob(s,id):undefined):undefined
  const commitmentStates=project?s.db.prepare('SELECT status FROM assistant_project_commitments WHERE project_id=?').all(project.id!).map(c=>String(c.status)):[]
- let status:PersonalWorkTask['status']=row.status==='completed'?'completed':row.status==='cancelled'?'cancelled':row.status==='proposed'?'proposed':result?.changesRequested?'ready':result?'awaiting_review':turn&&['queued','running'].includes(turn.status)?'running':turn&&['unavailable','failed','interrupted','cancelled'].includes(turn.status)?'blocked':'ready'
+ let status:PersonalWorkTask['status']=row.status==='completed'?'completed':row.status==='cancelled'?'cancelled':row.status==='proposed'?'proposed':result?.changesRequested?'ready':result?'awaiting_review':turn&&['queued','running'].includes(turn.status)?'running':delegatedBlocked||turn&&['unavailable','failed','interrupted','cancelled'].includes(turn.status)?'blocked':'ready'
  if(project&&row.status==='active')status=project.status==='cancelled'?'cancelled':commitmentStates.includes('blocked')?'blocked':commitmentStates.some(state=>['pending','running'].includes(state))?'running':commitmentStates.includes('waiting')?'ready':result?'awaiting_review':'ready'
  if(workbenchJob&&row.status==='active'){
   if(workbenchJob.status==='blocked')status='blocked'

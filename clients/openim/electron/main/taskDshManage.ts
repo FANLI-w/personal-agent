@@ -909,6 +909,7 @@ export function registerTaskDshBridge(
       execution.actorId !== a.c.account.metadata.memberId)) return false;
     if (execution?.requestId !== scope.requestId && executionInProgress(execution?.phase)) return false;
     if (execution?.requestId === scope.requestId && ['failed', 'stopped'].includes(execution.phase)) return false;
+    if (!a.c.workbenchReady && !(execution?.requestId === scope.requestId && execution.phase === 'finished')) return false;
 
     const reportBlocked = async (reason: 'missing_output' | 'invalid_output' | 'unsupported_input') => {
       await readAssistantGrant(scope);
@@ -972,7 +973,6 @@ export function registerTaskDshBridge(
       notifyFileDelivery(binding.sessionId);
       return true;
     }
-    if (!a.c.workbenchReady) throw Error('本机工作台的助理执行工具尚未就绪，请重新连接。');
     const check = () => readAssistantGrant(scope);
     await a.store.verifyAssistantPermissions(binding);
     if (binding.lastRequestId === scope.requestId) {
