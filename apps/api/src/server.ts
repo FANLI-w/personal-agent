@@ -46,6 +46,7 @@ import { labAiRuntime, labAiSettings, updateLabAiSettings } from './lab-ai-setti
 import { extractAgentFile } from './agent-files.js'
 import { assistantWorkspaceChatSourceContent } from './assistant-workspace-setup.js'
 import { ChatService } from './chat.js'
+import { readAssistantTopicInspection } from './assistant-topics.js'
 import { beginConnectionProbe, finishConnectionProbe } from './agent-connections.js'
 import { callExternalAgent, type ExternalAgentCall } from './external-agent-client.js'
 import type { ChatCommand } from './chat.js'
@@ -278,6 +279,18 @@ export function createServer(config: Config, options:{imClient?:OpenImClient;ext
         else result=transaction(connection,()=>{const chat=bridge.chat(reauthorize());return {data:name==='imContacts'?bridge.contacts(chat):bridge.conversations(chat,(parsed.data.query as {imConversationID?:string}).imConversationID)}})
         transaction(connection,reauthorize)
         return route.response.parse(result)
+      }
+      if (name === 'assistantTopicInspection') {
+        const { query } = parsed.data as RequestFor<'assistantTopicInspection'>
+        connection.exec('BEGIN IMMEDIATE')
+        try {
+          const actor = authenticate(connection, token)
+          const chat = new ChatService(new Collaboration(connection, actor, config.blobRoot), config)
+          return routes.assistantTopicInspection.response.parse(readAssistantTopicInspection(chat, query.assistantId))
+        } finally {
+          // Message source ACLs can lazily initialize contact metadata. Keep the inspection read-only.
+          connection.exec('ROLLBACK')
+        }
       }
       let collaboration: Collaboration | undefined
       try { return transaction(connection, () => {

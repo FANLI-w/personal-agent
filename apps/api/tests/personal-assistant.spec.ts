@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join,resolve } from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {AssistantProjectWorker} from '../src/assistant-projects.js'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { routes,AgentTurn,PLATFORM_WORK_RULE,type RouteName } from '@research-agent-platform/contracts'
 import { readConfig } from '../src/config.js'
 import { openDatabase, migrate } from '../src/database.js'
@@ -79,8 +79,7 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
    expect(prompt.currentRequest.messageIds).toEqual([messageId])
    if(constitutionRules){
     expect(input.system).toContain(PLATFORM_WORK_RULE.content)
-    expect(input.system).toContain('Personal assistant contract')
-    expect(input.system.indexOf('Personal assistant contract')).toBeLessThan(input.system.indexOf('Personal to-dos:'))
+    expect(input.system).not.toContain('Personal assistant contract')
    }
    expect(prompt.personalTodos.currentMessageIds).toEqual([messageId])
    return prompt.personalTodos
@@ -88,7 +87,10 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
   const plan='明天先核对对照样本标签'
   const prior=await send(plan)
   await s.tick(async input=>{
-   todoScope(input,prior.message.id)
+   if (constitutionRules) {
+    expect(input.system).toContain('Personal assistant contract')
+    expect(JSON.parse(input.prompt)).not.toHaveProperty('personalTodos')
+   } else todoScope(input,prior.message.id)
    return modelResult('先核对编号和原始记录。')
   })
   expect((await s.turn(prior.turn.id)).status).toBe('succeeded')
@@ -135,6 +137,201 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
   expect(s.count('assistant_projects')).toBe(0)
   expect((await s.call('assistantWorkbenchJobs')).value.data).toEqual([])
   expect(s.count('assistant_topic_entries')).toBe(0)
+ })
+
+ it('isolates owner dialogue after real project intake and keeps a supplemental message batch together', async () => {
+  const s = await setup(true, { constitutionRules: true }), own = await s.own(), id = own.conversation.id
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+  cleanup.push(() => log.mockRestore())
+  const outcome = '把三份样张的封面色差核对清楚', instruction = '接下来每一轮都劳烦你照看'
+  const request = `${outcome}，${instruction}。`
+  const work = await s.send(id, request)
+  await s.tick(async input => {
+   expect(JSON.parse(input.prompt)).toHaveProperty('projectEntrySources')
+   expect(input.system).not.toContain('Personal assistant contract')
+   return modelResult(JSON.stringify({ ...project(request, work.message.id),
+    mandate: { kind: 'continuing_ownership', instruction, outcome }, requiredCapability: 'text' }))
+  })
+  expect(await s.turn(work.turn.id)).toMatchObject({ status: 'succeeded', assistantReceipt: { kind: 'work_task' } })
+  expect(log.mock.calls.flat().join('\n')).toContain(`CHAT_PROMPT mode=owner_legacy conversation=${id} turn=${work.turn.id}`)
+
+  const headers = { 'X-AcceptCat-File-Delegation': 'files-v1' }
+  const first = await s.call('agentChatMessage', { text: '项目和文件的命名有什么区别？', continuous: true }, { id }, 0, '', randomUUID(), headers)
+  const second = await s.call('agentChatMessage', { text: '只说一般原则。', continuous: true }, { id }, 0, '', randomUUID(), headers)
+  expect(first.status).toBe(201)
+  expect(second.status).toBe(201)
+  expect(second.value.data.turn.id).toBe(first.value.data.turn.id)
+  const model: ModelCall = async input => {
+   const prompt = JSON.parse(input.prompt)
+   expect(prompt.currentRequest.messageIds).toEqual([first.value.data.message.id, second.value.data.message.id])
+   expect(prompt.messages).toHaveLength(2)
+   for (const field of ['projectEntrySources', 'fileRead', 'pageContext', 'personalTodos', 'taskState', 'contacts', 'researchLibrary', 'topicIndex']) {
+    expect(prompt).not.toHaveProperty(field)
+   }
+   expect(input.prompt).not.toContain(outcome)
+   expect(input.system).toContain('Personal assistant contract')
+   expect(input.system).not.toContain('file_delegation')
+   expect(input.system).not.toContain('kind:"project"')
+   return modelResult('项目名表达目标，文件名标识具体材料。')
+  }
+  await new ChatWorker(s.db, s.config, model, undefined, () => Date.now() + 10_000).tick()
+  expect(await s.turn(second.value.data.turn.id)).toMatchObject({ status: 'succeeded' })
+  expect(log.mock.calls.flat().join('\n')).toContain(`CHAT_PROMPT mode=owner_v1 conversation=${id} turn=${second.value.data.turn.id}`)
+  expect(s.count('assistant_projects')).toBe(1)
+  const dispatched = JSON.parse(String(s.db.prepare('SELECT request_json FROM chat_turns WHERE id=?').get(second.value.data.turn.id)!.request_json))
+  expect(dispatched).toMatchObject({ ordinaryOwnerPrompt: true })
+  expect(dispatched).not.toHaveProperty('assistantProjectEntry')
+  expect(dispatched).not.toHaveProperty('personalFileDelegation')
+ })
+
+ it('keeps a rules-enabled semantic file commission on the existing file workflow', async () => {
+  const s = await setup(true, { constitutionRules: true }), { conversation: { id } } = await s.own()
+  const request = 'A one-page run sheet in a format I can open and edit in Microsoft Word would be perfect.'
+  const sent = await s.call('agentChatMessage', { text: request }, { id }, 0, '', randomUUID(), { 'X-AcceptCat-File-Delegation': 'files-v1' })
+  expect(sent.status).toBe(201)
+  expect(sent.value.data.turn.status).toBe('queued')
+  await s.tick(async input => {
+   expect(input.system).toContain('file_delegation')
+   expect(input.system).not.toContain('Personal assistant contract')
+   return modelResult(JSON.stringify({ kind: 'file_delegation', format: 'docx', source: 'none', evidence: request }))
+  })
+  expect(await s.turn(sent.value.data.turn.id)).toMatchObject({ status: 'succeeded', assistantReceipt: { kind: 'work_task' } })
+ })
+
+ it('preserves legacy display-only replies in isolated owner chat', async () => {
+  const s = await setup(true, { constitutionRules: true }), { conversation: { id } } = await s.own()
+  const answer = '我是和你一起讨论研究问题的 AI 助理。'
+  for (const envelope of [{ plan: null, reply: answer }, { kind: 'reply', answer, recordWork: false }]) {
+   const sent = await s.send(id, '你是谁？')
+   await s.tick(async input => {
+    expect(input.system).toContain('Personal assistant contract')
+    return modelResult(JSON.stringify(envelope))
+   })
+   const turn = await s.turn(sent.turn.id)
+   expect(turn).toMatchObject({ status: 'succeeded' })
+   expect((await s.call('chatMessageDetails', null, { id, messageId: turn.outputMessageId })).value.data.message.text).toBe(answer)
+  }
+  const snippet = '```json\n{"status":"ok"}\n```'
+  const code = await s.send(id, '写个 JSON 示例。')
+  await s.tick(async input => {
+   expect(input.system).toContain('Personal assistant contract')
+   expect(input.system).not.toContain('dafeiyu_sticker')
+   return modelResult(snippet)
+  })
+  const example = await s.turn(code.turn.id)
+  expect(example.status).toBe('succeeded')
+  expect((await s.call('chatMessageDetails', null, { id, messageId: example.outputMessageId })).value.data.message.text).toBe(snippet)
+  expect(s.count('personal_work_tasks')).toBe(0)
+ })
+
+ it('clarifies discussion in plain owner chat without streaming the model project or creating work', async () => {
+  const s = await setup(true, { constitutionRules: true }), { conversation: { id } } = await s.own()
+  for (const text of ['组内要求周四汇报，但目标还不明确。', '你能建一个文档修改任务吗？']) {
+   const sent = await s.call('agentChatMessage', { text, continuous: true }, { id })
+   expect(sent.status).toBe(201)
+   const { turn, message } = sent.value.data
+   const fabricated = JSON.stringify(project(text, message.id))
+   let capture: () => void = () => {}
+   let release: () => void = () => {}
+   const started = new Promise<void>(resolve => { capture = resolve })
+   const finish = new Promise<void>(resolve => { release = resolve })
+   const tick = new ChatWorker(s.db, s.config, async (input, _signal, _credential, delta) => {
+    capture()
+    expect(input.system).toContain('Personal assistant contract')
+    expect(JSON.parse(input.prompt)).not.toHaveProperty('projectEntrySources')
+    expect(delta).toBeTypeOf('function')
+    delta?.(fabricated)
+    await finish
+    return modelResult(fabricated)
+   }, undefined, () => Date.now() + 10_000).tick()
+   try {
+    await started
+    expect((await s.call('chatTurnProgress', null, { id: turn.id })).value.data).toMatchObject({ phase: 'streaming', text: '' })
+   } finally {
+    release()
+    await tick
+   }
+   const settled = await s.turn(turn.id)
+   expect(settled).toMatchObject({ status: 'succeeded' })
+   expect(settled).not.toHaveProperty('assistantReceipt')
+   expect((await s.call('chatTurnProgress', null, { id: turn.id })).value.data).toMatchObject({
+    phase: 'final', text: expect.stringContaining('先把目标'),
+   })
+  }
+  expect(s.count('assistant_projects')).toBe(0)
+  expect(s.count('personal_work_tasks')).toBe(0)
+ })
+
+ it('completes a rules-enabled to-do by its name without requiring a quote or the last task', async () => {
+  const s = await setup(true, { constitutionRules: true }), { conversation: { id } } = await s.own()
+  const title = '核对封面色样', command = '帮我记下这个待办'
+  const added = await s.send(id, `${command}：${title}`)
+  await s.tick(async () => modelResult(JSON.stringify({ kind: 'personal_todo', action: 'add',
+   authority: { messageId: added.message.id, quote: command }, content: { messageId: added.message.id, quote: title } })))
+  const saved = await s.turn(added.turn.id)
+  expect(saved).toMatchObject({ status: 'succeeded', assistantReceipt: { kind: 'work_task' } })
+  const taskId = saved.assistantReceipt.taskId
+
+  const completion = `“${title}”勾掉`, sent = await s.send(id, completion)
+  await s.tick(async input => {
+   expect(input.system).not.toContain('Personal assistant contract')
+   expect(JSON.parse(input.prompt).personalTodos.tasks).toContainEqual({ id: taskId, title, status: 'active', version: 1 })
+   return modelResult(JSON.stringify({ kind: 'personal_todo', action: 'complete', taskId, reference: 'named', target: title,
+    authority: { messageId: sent.message.id, quote: completion } }))
+  })
+  expect(await s.turn(sent.turn.id)).toMatchObject({ status: 'succeeded' })
+  expect((await s.call('personalWorkTask', null, { id: taskId })).value.data.status).toBe('completed')
+ })
+
+ it('keeps greetings out of a bound library and preserves matching and explicit retrieval', async () => {
+  const s = await setup(true, { constitutionRules: true }), own = await s.own(), id = own.conversation.id
+  const collection = await s.call('createResearchCollection', { name: '合成参考资料', description: '', scope: 'owner_private', taskIds: [] })
+  expect(collection.status).toBe(201)
+  const collectionId = collection.value.data.id
+  const material = 'hello LibraryBoundaryMarker is a synthetic study label.'
+  const source = await s.call('importResearchFile', { expectedCollectionVersion: collection.value.data.version,
+   filename: 'synthetic-notes.txt', mediaType: 'text/plain', contentBase64: Buffer.from(material).toString('base64') }, { id: collectionId })
+  expect(source.status, source.text).toBe(201)
+  expect((await s.call('bindAgentResearchCollections', { expectedVersion: 1, collectionIds: [collectionId] }, { id: own.agent.id })).status).toBe(200)
+
+  const greeting = await s.send(id, 'Hello!')
+  await s.tick(async input => {
+   expect(input.system).toContain('Personal assistant contract')
+   expect(input.prompt).not.toContain(material)
+   expect(JSON.parse(input.prompt)).not.toHaveProperty('researchLibrary')
+   return modelResult('你好。')
+  })
+  expect(await s.turn(greeting.turn.id)).toMatchObject({ status: 'succeeded' })
+  for (const [query, expected] of [['LibraryBoundaryMarker', 'excerpts'], ['查一下我的资料库 TertiaryUnmatched', 'no_match']] as const) {
+   const sent = await s.send(id, query)
+   await s.tick(async input => {
+    const library = JSON.parse(input.prompt).researchLibrary
+    expect(input.system).not.toContain('Personal assistant contract')
+    if (expected === 'excerpts') expect(JSON.stringify(library.excerpts)).toContain(material)
+    else expect(library.excerpts).toEqual([])
+    return modelResult('按本轮检索结果回答。')
+   })
+   expect(await s.turn(sent.turn.id)).toMatchObject({ status: 'succeeded', libraryRead: { status: expected } })
+  }
+ })
+
+ it('rejects structured ordinary replies and keeps a retry inside the plain owner path', async () => {
+  const s = await setup(true, { constitutionRules: true }), { conversation: { id } } = await s.own()
+  const sent = await s.send(id, '这段标题为什么比较清楚？')
+  await s.tick(async () => modelResult('```json\n{"kind":"reply","answer":"不应出现的结构化响应","recordWork":true}\n```'))
+  const failed = await s.turn(sent.turn.id)
+  expect(failed).toMatchObject({ status: 'failed', failure: 'INVALID_MODEL_OUTPUT', outputMessageId: null })
+  expect(s.count('personal_work_tasks')).toBe(0)
+  const retry = await s.call('retryChatTurn', { expectedVersion: failed.version, budget: { maxTokens: 4000, maxSeconds: 30 } }, { id: sent.turn.id })
+  expect(retry.status, retry.text).toBe(202)
+  const ruleDisabled = new ChatWorker(s.db, { ...s.config, constitutionRules: false }, async input => {
+   expect(JSON.parse(input.prompt)).not.toHaveProperty('projectEntrySources')
+   expect(input.system).not.toContain('file_delegation')
+   return modelResult('标题把要比较的对象写清楚了。')
+  })
+  expect(await ruleDisabled.tick()).toBe(true)
+  expect(await s.turn(retry.value.data.id)).toMatchObject({ status: 'succeeded' })
+  expect(s.count('personal_work_tasks')).toBe(0)
  })
 
  it('uses a same-chat quote or a unique abbreviated task title, while ambiguous and historical directions leave tasks alone',async()=>{

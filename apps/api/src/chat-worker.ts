@@ -6,7 +6,7 @@ import { skillContext,skillSystem } from './skills.js'
 import { lifecycleReceipt } from '@research-agent-platform/constitution'
 import { conversationRulesContext, layerCounts } from './constitution-context.js'
 import { retrieveResearchContext, researchLibrarySystem, researchReadReceipt } from './research-chat-context.js'
-import type { AgentResearchContext } from '@research-agent-platform/contracts'
+import type { AgentResearchContext, Conversation } from '@research-agent-platform/contracts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
@@ -46,7 +46,7 @@ import { isDatabaseBusy, waitForWorkerDatabase } from './worker-database.js'
 import { arxivRecommendationRequest, arxivSearchTerms, searchArxiv, type ArxivSearch } from './arxiv-recommendations.js'
 import { arxivDirections, arxivTranslation, needsArxivTranslation } from './arxiv-search-translation.js'
 import { recordLiteratureRecommendations, resolveLiteratureDirections } from './assistant-literature.js'
-import { assistantWorkbenchProjectSystem, permitsFileDelegationProposal, usesFileCollaborationPath, workbenchArtifactRequest } from './assistant-workbench-intent.js'
+import { assistantAttachmentDelegation, assistantWorkbenchProjectSystem, permitsFileDelegationProposal, unquotedOwnerText, usesFileCollaborationPath, workbenchArtifactRequest } from './assistant-workbench-intent.js'
 import { assistantFileDelegationChat, FileDelegationProposal, fileDelegationSystem } from './assistant-file-delegation.js'
 import { isMessageRetracted, linkMessageReply } from './chat-message-actions.js'
 import { applyTodoOutput, explicitTodoDestination, PersonalTodoOutput, personalTodoCompactSystem, personalTodoSystem, prioritizeTodoInventory, todoInventory } from './assistant-todos.js'
@@ -82,6 +82,143 @@ function topicMemoryTurn(input: TurnInput) {
   return input.dailyChat && !input.externalConsent && !input.fileSource && !input.skill &&
     !input.purpose && !input.scheduledFollowupId && !input.assistantMode &&
     !input.projectExecution && !input.intakeOutputLimitRecovery && !input.delegatedByTurnId && !input.assistantTopicResume
+}
+
+// This only selects the existing interpreter. An uncertain commission may
+// reach legacy intake, but the existing per-action authority checks still apply.
+function mightCommissionWork(text: string) {
+  const request = unquotedOwnerText(text, true)
+  if (!request) return false
+  const assignToSomeone = /(?:把|将)[^。！？\n]{1,64}(?:交给|委托给|分配给|指派给)\s*\S/iu
+  const command = /(?:交给|托你|劳烦你|麻烦你|由你|你来)\s*[^。！？\n]{0,24}(?:盯|照看|统筹|负责|跟进|推进|处理|整理|做|安排|核对|执行)|(?:请|麻烦|帮我|替我|给我|把|将)\s*[^。！？\n]{0,24}(?:保存为工作任务|整理成汇报|协作|分工|邀请|联系|标为完成|标记为完成)|^(?:(?:就|先|请)\s*)?(?:按|按照|改用|采用)[^。！？\n]{1,80}(?:继续|推进|执行|完成|修订)|\b(?:please|could you|can you)\s+(?:assign|delegate|coordinate|track|manage|take over|take ownership|follow up|save|resume|complete|mark)\b/iu
+  return (request.match(/[^。！？!?；;\n]+[。！？!?；;]?/gu) ?? []).some(clause => {
+    if (/^(?:如果|假设|比如|例如|我想知道|你觉得|怎么|如何)|^(?:what|how|whether|if|for example)\b/iu.test(clause.trim())) return false
+    const polite = /^(?:请(?:问)?\s*)?(?:你)?(?:能不能|能否|可以)(?:请)?\s*(?:帮我|替我|把|将)|^(?:could|can) you\b/iu.test(clause.trim())
+    if (/[？?]$/u.test(clause) && !polite) return false
+    return assistantAttachmentDelegation(clause) || legacyProjectMandate(clause) || assignToSomeone.test(clause) || command.test(clause)
+  })
+}
+
+const structuredReplyKinds = new Set(['project', 'project_decision', 'reply', 'team', 'collaborate', 'delegate', 'file_delegation', 'personal_todo', 'dafeiyu_sticker'])
+const projectClarification = '目前可以先把目标和要交付的结果理清。你希望我先帮你梳理思路，还是接手持续跟进一项明确的工作？'
+const socialReply = /^(?:你好|您好|早|早上好|早安|早啊|中午好|下午好|晚上好|晚安|嗨|哈喽|谢谢|多谢|hello|hey|hi|good\s+(?:morning|afternoon|evening|night)|thanks|thank you)[\s，。！!,.]*$/iu
+const libraryRequest = /(?:查找|查询|查一下|检索|搜索|阅读|查看|总结|概括|梳理|根据|基于|结合|引用|(?:从|用)\s*(?:已绑定的?)?)\s*(?:我(?:的|绑定的)|已绑定的?)?\s*(?:资料库|文献库|馆藏)|\b(?:find|search|look up|read|summarize|quote|using|from)\b[^.!?\n]{0,40}\b(?:my library|bound collection|research library)\b/iu
+
+type ProjectProposal = Extract<z.infer<typeof PersonalAssistantOutput>, { kind: 'project' }>
+
+function hasProjectMandate({ project, mandate }: ProjectProposal, authorizes: (evidence: string) => boolean) {
+  return mandate ? mandate.instruction !== mandate.outcome && project.authorizationEvidence.includes(mandate.instruction) &&
+    project.authorizationEvidence.includes(mandate.outcome) && authorizes(mandate.instruction) && authorizes(mandate.outcome) :
+    legacyProjectMandate(project.authorizationEvidence)
+}
+
+function plainOwnerAnswer(s: ChatService, group: Conversation, turn: AgentTurn, input: TurnInput, value: string) {
+  const answer = Text.parse(value)
+  const body = answer.trim().replace(/^```(?:json)?[^\S\r\n]*\r?\n([\s\S]*?)\r?\n```$/iu, '$1').trim()
+  if (!body) throw new Error('INVALID_MODEL_OUTPUT')
+  if (!body.startsWith('{')) return answer
+  const reply = assistantReplyText(body)
+  if (reply !== body) return Text.parse(reply)
+  let protocol: unknown
+  try { protocol = JSON.parse(body) } catch { /* Braces can also be literal prose. */ }
+  const structured = PersonalAssistantOutput.safeParse(protocol)
+  if (structured.success && structured.data.kind === 'reply' && !structured.data.recordWork && structured.data.answer.trim()) return structured.data.answer
+  if (structured.success && structured.data.kind === 'project') {
+    // Keep the old clarification for a grounded but uncommissioned proposal.
+    // Plain dispatch never reacquires project inventories or acts on this object.
+    const proposal = structured.data, project = proposal.project
+    const currentIds = input.continuous?.messageIds ?? [turn.inputMessageId]
+    const scope = { ...input, assistantProjectEntry: true }
+    const authorizes = (evidence: string, provenanceOnly = false) => ownerIntakeEvidence(s, group, turn, scope, evidence, provenanceOnly)
+    if (!project.workbench && !project.sourceFileMessageIds.length && !project.existingTaskIds.length &&
+        !project.commitments.some(commitment => commitment.existingTaskId) &&
+        project.sourceMessageIds.every(id => currentIds.includes(id)) && authorizes(project.authorizationEvidence, true) &&
+        (!authorizes(project.authorizationEvidence) || !hasProjectMandate(proposal, authorizes))) return null
+  }
+  if (typeof protocol === 'object' && protocol &&
+      ('kind' in protocol && typeof protocol.kind === 'string' && structuredReplyKinds.has(protocol.kind) ||
+        'plan' in protocol && 'reply' in protocol || 'answer' in protocol && ('waitingInput' in protocol || 'actions' in protocol))) throw new Error('INVALID_MODEL_OUTPUT')
+  const leadingKind = /^\{\s*"kind"\s*:\s*"([a-z_]+)"/u.exec(body)?.[1]
+  if (leadingKind && structuredReplyKinds.has(leadingKind)) throw new Error('INVALID_MODEL_OUTPUT')
+  return answer
+}
+
+function ordinaryOwnerPrompt(s: ChatService, group: Conversation, turn: AgentTurn, input: TurnInput, rules: string | undefined, now: number) {
+  const agent = s.joinedAgent(group, turn.agentContactId)
+  const profile = modelAgentProfile(agent, true)
+  const requestedAgent = { id: agent.id, displayName: agent.displayName,
+    profile: Object.fromEntries(Object.entries(profile).filter(([key, value]) => key !== 'version' && value !== '')) }
+  const currentIds = input.continuous?.messageIds ?? [turn.inputMessageId]
+  const required = new Set(currentIds)
+  const recent = recentDialogue(s, group.id, input.inputSequence, currentIds)
+  let messages = recent.filter(message => required.has(message.id))
+  if (messages.length !== required.size) throw new ApiError('VERSION_CONFLICT')
+  const query = currentTurnText(s, turn.id)
+  const personal = personalMemoryContext(s, agent, group, query)
+  const preferences: Array<(typeof personal.records)[number]> = []
+  const senderIds = [s.human().id, agent.id]
+  const legacySystem = dailyChatSystem + (rules ? '\n' + rules : '')
+  let system = rules ? ownerAssistantSystem(rules) : legacySystem
+  let mode: 'owner_v1' | 'owner_legacy' = rules ? 'owner_v1' : 'owner_legacy'
+  const serialize = () => JSON.stringify({
+    currentRequest: { messageIds: currentIds }, requestedAgent, senderIds,
+    messageColumns: ['id', 'origin', 'sender', 'text'],
+    messages: messages.map(message => [required.has(message.id) ? message.id : null, message.origin,
+      message.senderContactId ? senderIds.indexOf(message.senderContactId) : null, message.text]),
+    ...(preferences.length ? { personalMemories: preferences } : {}),
+    ...(preferences.length < personal.records.length || personal.omitted ? { personalMemoriesOmitted: true } : {}),
+  })
+  const replyReserve = chatReplyTokenReserve(legacySystem, serialize(), input.budget.maxTokens)
+  const fits = (prompt: string) => prompt.length <= 100000 && input.budget.maxTokens - chatInputTokenBound(system, prompt) >= replyReserve
+  if (!fits(serialize())) {
+    system = legacySystem
+    mode = 'owner_legacy'
+  }
+  if (replyReserve === 4096) {
+    const fullPersonality = modelAgentProfile(agent).personality
+    if (fullPersonality) requestedAgent.profile.personality = fullPersonality
+    if (!fits(serialize())) requestedAgent.profile.personality = profile.personality
+  }
+  for (const preference of personal.records) {
+    preferences.push(preference)
+    if (!fits(serialize())) preferences.pop()
+  }
+  const topic = topicReference(s, turn.agentContactId, group.kind,
+    { now, conversationId: group.id, sequence: input.inputSequence, query })?.topic
+  const attachTopic = (prompt: string) => JSON.stringify({ ...JSON.parse(prompt), currentTopic: topic })
+  const currentTopic = topic && fits(attachTopic(serialize())) ? topic : undefined
+  const render = () => currentTopic ? attachTopic(serialize()) : serialize()
+  const optional = recent.filter(message => !required.has(message.id) && !message.resources.length &&
+    !!message.senderContactId && senderIds.includes(message.senderContactId))
+  const workMessages = optional.length ? s.db.prepare(`SELECT message.id, json_extract(message.document,'$.origin') origin, turn.request_json FROM chat_messages message
+    JOIN chat_turns turn ON turn.id=json_extract(message.document,'$.turnId')
+    WHERE message.id IN (${optional.map(() => '?').join(',')})`).all(...optional.map(message => message.id)).flatMap(row => {
+    const previous = JSON.parse(String(row.request_json)) as TurnInput
+    return previous.assistantReceipt || previous.assistantMode || previous.pageContext || previous.fileSource ||
+      previous.libraryRead || previous.skill || previous.purpose || previous.workTaskId || previous.scheduledFollowupId ||
+      previous.projectExecution || previous.intakeOutputLimitRecovery || previous.pendingFileDelegation || previous.pendingHtmlEdit ||
+      row.origin === 'model' && (previous.dialogueTaskSources?.length || previous.relationshipMemorySources?.length || previous.scopedMemoryRefs?.length ||
+        previous.memoryContextSources?.some(source => source.kind === 'agent' || source.kind === 'assistant')) ? [String(row.id)] : []
+  }) : []
+  const excluded = new Set(workMessages)
+  for (const prior of optional.filter(message => !excluded.has(message.id)).slice(-4).reverse()) {
+    const previous = messages
+    messages = [...messages, prior].sort((left, right) => left.sequence - right.sequence)
+    if (!fits(render())) messages = previous
+  }
+  delete input.relationshipTopicIds
+  if (currentTopic) {
+    input.relationshipTopicIds = [currentTopic.id]
+    console.log(`${topicReceipt(currentTopic)} index=off conversation=${group.id}`)
+  }
+  if (preferences.length) console.log(`CHAT_MEMORY conversation=${group.id} ${lifecycleReceipt({ preference: preferences.length, turn: 1 })} omitted=${personal.omitted || preferences.length < personal.records.length}`)
+  input.ordinaryOwnerPrompt = true
+  delete input.assistantProjectEntry; delete input.assistantDirectoryFingerprint; delete input.projectEntryInventory
+  delete input.personalFileDelegation; delete input.delegationSelection; delete input.scopedMemoryRefs
+  delete input.relationshipMemorySources; delete input.librarySnapshot; delete input.libraryRead
+  input.memoryContextSources = memoryContextSources(s, preferences, [])
+  saveDialogueSelection(s, turn.id, input, { messages, notes: { method: 'source_quotes', scope: 'current_conversation', summary: [], recalled: [] }, tasks: [] }, messages.length < input.inputSequence)
+  return { system, prompt: render(), mode }
 }
 
 type LiteratureJob = {
@@ -205,13 +342,42 @@ export class ChatWorker {
       catch(error){if(!(error instanceof Error)||error.message!=='BUDGET_EXCEEDED')throw error;turn.status='failed';turn.failure='BUDGET_EXCEEDED';turn.version++;turn.updatedAt=instant();s.saveTurn(turn);return null}
       const rulesSuffix=conversationRules?.text?`\n${conversationRules.text}`:''
       if(conversationRules?.text)console.log(`CHAT_RULES conversation=${group.id} kind=${group.kind} scope=${conversationRules.ruleScope} bytes=${conversationRules.bytes} rules=${conversationRules.ruleIds.join(',')} layers=${layerCounts(conversationRules.rules)} omitted=${conversationRules.omitted.length}`)
-      const allProjectSources=input.assistantProjectEntry?assistantProjectEntrySources(s,turn,input):undefined
+      const ownerDialogue = !input.delegatedByTurnId && !input.assistantTopicResume && relationshipTurn(s, group, turn.agentContactId, input)
+      let ownerFallback: 'rules_disabled' | 'legacy_context' | 'legacy_intake' | 'budget' | undefined
+      let ordinary: ReturnType<typeof ordinaryOwnerPrompt> | undefined
+      let ownerLibrary: AgentResearchContext | undefined
+      if (ownerDialogue) {
+        if (input.pageContext || workbenchRequest || input.pendingHtmlEdit || input.pendingFileDelegation) ownerFallback = 'legacy_context'
+        else if (input.ordinaryOwnerPrompt) {
+          ordinary = ordinaryOwnerPrompt(s, group, turn, input, conversationRules?.text, this.clock())
+          if (ordinary.mode === 'owner_legacy') ownerFallback = conversationRules?.text ? 'budget' : 'rules_disabled'
+        }
+        else if (!conversationRules?.text) ownerFallback = 'rules_disabled'
+        else {
+          const current = workbenchText || currentTurnText(s, turn.id)
+          const wantsLibrary = input.librarySnapshot && libraryRequest.test(unquotedOwnerText(current))
+          if (input.librarySnapshot && !socialReply.test(current.trim())) ownerLibrary = retrieveResearchContext(s, input, current)
+          const asksToRecall = /^(?:(?:你|请|帮我)\s*)?(?:还记得|记不记得|回忆一下|回想一下|查一下我的记忆|找出我记的)\s*[^。！？?\n]+|^do you (?:still )?remember\s+\S/iu.test(current.trim())
+          const todos = input.assistantProjectEntry && !socialReply.test(current.trim()) ? todoInventory(s, group, turn, input, current) : undefined
+          const mayUseTodo = todos && prioritizeTodoInventory(current, todos)
+          const mayUseFile = input.personalFileDelegation && permitsFileDelegationProposal(current, current, !!input.delegationSelection)
+          const requestsSticker = /(?:发|来|给)(?:我|个|张|一张|一个|一枚)*[^。！？\n]{0,10}(?:表情包?|贴纸)|\b(?:send|show)\b[^.!?\n]{0,30}\bsticker\b/iu.test(current)
+          if (wantsLibrary || ownerLibrary?.excerpts.length || asksToRecall) ownerFallback = 'legacy_context'
+          else if (!input.continuous?.structuredSuppressed && (mayUseTodo || mayUseFile || requestsSticker ||
+              input.assistantProjectEntry && mightCommissionWork(current))) ownerFallback = 'legacy_intake'
+          else {
+            ordinary = ordinaryOwnerPrompt(s, group, turn, input, conversationRules.text, this.clock())
+            if (ordinary.mode === 'owner_legacy') ownerFallback = 'budget'
+          }
+        }
+      }
+      const allProjectSources=!ordinary&&input.assistantProjectEntry?assistantProjectEntrySources(s,turn,input):undefined
       let shownProjectSpecialistIds:string[]=[],shownProjectHumanIds:string[]=[],shownTeamAgentIds:string[]=[]
       let projectSources=allProjectSources?minimalProjectEntrySources(allProjectSources,input):undefined
       const projectDecisionSuffix=()=> (input.assistantMode==='coordinate'||input.fileSource)&&projectSources?.projects.some(p=>p.commitments.some(c=>['blocked','waiting'].includes(c.status)))?'\n'+assistantProjectDecisionSystem:''
-      const ownerDialogue = !input.delegatedByTurnId && !input.assistantTopicResume && relationshipTurn(s, group, turn.agentContactId, input)
-      const useScopedMemory = ownerDialogue && !workbenchRequest
-      let system:string,prompt:string,assistantStickers=false,detailedPersona:string|undefined,expandedRoleProfile=false,ownerPrompt=false,todoOnly=false,todoProtocolRequired=false
+      const useScopedMemory = ownerDialogue && !ordinary && !workbenchRequest
+      let system:string,prompt:string,assistantStickers=false,detailedPersona:string|undefined,expandedRoleProfile=false,todoOnly=false,todoProtocolRequired=false
+      let promptMode: 'owner_v1' | 'owner_legacy' | 'coordinate' | undefined
       const external=input.externalAgent?externalForChat(s,turn.agentContactId):null
       if(input.externalAgent&&!external)throw new ApiError('FORBIDDEN')
       if(external){
@@ -260,6 +426,7 @@ export class ChatWorker {
         input.memoryContextSources=memoryContextSources(s,personal.records,agentContext.memories)
         saveDialogueSelection(s,turn.id,input,{messages:recentDialogue(s,group.id,input.inputSequence,input.continuous?.messageIds??[turn.inputMessageId]).filter(m=>(input.continuous?.messageIds??[turn.inputMessageId]).includes(m.id)),notes:{method:'source_quotes',scope:'current_conversation',summary:[],recalled:[]},tasks:[]},true)
       } else if(input.assistantMode==='coordinate'){
+        promptMode='coordinate'
         const current=currentTurnText(s,turn.id),agentContext=s.directory.modelContext(turn.agentContactId,group.id),personal=personalMemoryContext(s,agentContext.agent,group,current),complex=assistantComplexRequest(current)
         input.memoryContextSources=memoryContextSources(s,personal.records,agentContext.memories)
         if(personal.records.length||agentContext.memories.length)console.log(`CHAT_MEMORY conversation=${group.id} ${lifecycleReceipt({preference:personal.records.length+agentContext.memories.length,turn:1})} omitted=${personal.omitted}`)
@@ -287,7 +454,12 @@ export class ChatWorker {
         system=contextSystem(layers);prompt=serialize();input.agentContextFingerprint=agentContext.fingerprint
         saveDialogueSelection(s,turn.id,input,layers,layers.messages.length<input.inputSequence)
         this.db.prepare('UPDATE chat_turns SET request_json=? WHERE id=?').run(JSON.stringify(input),turn.id)
+      } else if(ordinary) {
+        promptMode=ordinary.mode
+        system=ordinary.system
+        prompt=ordinary.prompt
       } else {
+      if(input.dailyChat && group.kind==='personal' && group.ownerMemberId===s.c.actor.id) promptMode='owner_legacy'
       // Snapshot the context and bounded message window; normal chat never creates a job.
       let remainingText=32000
       const messages = input.dailyChat?recentDialogue(s,group.id,input.inputSequence,input.continuous?.messageIds??[turn.inputMessageId],input.fileSource?.messageId):this.db.prepare('SELECT id FROM chat_messages WHERE conversation_id=? AND sequence<=? ORDER BY sequence DESC LIMIT ?').all(group.id, input.inputSequence,20).flatMap(r => {
@@ -330,8 +502,7 @@ export class ChatWorker {
       if (input.dailyChat && group.kind!=='group' && !input.scheduledFollowupId) {
         conversationSystem += '\n' + (consultation ? conversationDialoguePolicy.consultation : conversationDialoguePolicy.owner)
       }
-      // Per-turn protocols also apply to the owner prompt. In particular, an
-      // ordinary desktop send can still carry the project intake protocol.
+      // Per-turn capabilities are confined to the corresponding legacy route.
       system=''
       if(input.scheduledFollowupId)system+='\nThe latest service message is an explicitly owner-authorized scheduled instruction. Execute that instruction within the provided conversation text only, and return the result conversationally. It does not grant web browsing, tools, filesystem access, business mutations, contact creation, or further scheduling. State any missing inputs/access plainly; never claim to have performed actions outside this scope.'
       if(input.assistantProjectEntry)system+='\n'+(input.fileSource?assistantProjectCompactSystem:assistantProjectSystem)+'\n'+assistantTeamProposalSystem
@@ -343,7 +514,7 @@ export class ChatWorker {
       const page = input.pageContext
       // File jobs take reacquired references. Their planner never sees page snippets.
       const pageEvidence = page && !workbenchRequest ? assistantPageEvidence(s, page, question) : []
-      const library = pageEvidence.length || workbenchRequest ? undefined : retrieveResearchContext(s, input, question)
+      const library = pageEvidence.length || workbenchRequest ? undefined : ownerLibrary ?? retrieveResearchContext(s, input, question)
       assistantStickers=Boolean(input.assistantProjectEntry&&input.dailyChat&&!input.workTaskId&&!input.scheduledFollowupId&&!input.fileSource&&!input.context.length&&!library&&!page&&!workbenchRequest)
       let libraryExcerpts:AgentResearchContext['excerpts']=[]
       if(library)system+='\n'+researchLibrarySystem
@@ -380,15 +551,7 @@ export class ChatWorker {
         if(currentBatch.length!==required.size){turn.status='failed';turn.failure='INPUT_CHANGED';turn.version++;turn.updatedAt=instant();s.saveTurn(turn);return null}
         let base=serialize(currentBatch,input.inputSequence>currentBatch.length)
         const minimumOutput=chatReplyTokenReserve(system,base,input.budget.maxTokens)
-        if (ownerDialogue && !page && !library && !workbenchRequest && conversationRules?.text) {
-          const ownerBase=ownerAssistantSystem(conversationRules.text)+turnSystem
-          if (input.budget.maxTokens - chatInputTokenBound(ownerBase+projectDecisionSuffix(), base) >= minimumOutput) {
-            ownerPrompt=true
-            baseSystem=ownerBase
-            system=contextSystem(layers)
-          }
-        }
-        if (ownerDialogue && !ownerPrompt) {
+        if (ownerDialogue) {
           const companionSystem = system + '\n' + ownerAssistantChatSystem
           if (input.budget.maxTokens - chatInputTokenBound(companionSystem, base) >= minimumOutput) {
             baseSystem += '\n' + ownerAssistantChatSystem
@@ -467,30 +630,30 @@ export class ChatWorker {
       }
       if(projectSources)input.projectEntryInventory={specialistIds:[...new Set([...shownProjectSpecialistIds,...(projectSources.localSpecialists??[]).map(c=>c.id)])],humanIds:[...new Set([...shownProjectHumanIds,...(projectSources.humans??[]).map(c=>c.id)])],messageIds:projectSources.messages.map(m=>m.id),fileMessageIds:projectSources.fileMessageIds,taskIds:projectSources.existingTasks.map(t=>t.id),projects:projectSources.projects.map(p=>({id:p.id,commitmentIds:p.commitments.map(c=>c.id)})),...(expandedRoleProfile?{expandedRoleProfile:true}:{})}
       if(projectSources)input.dialogueSources=dialogueSources(s,[...new Set([...(input.dialogueSources??[]).map(source=>source.id),...projectSources.messages.map(message=>message.id)])])
-      if(ownerDialogue){
+      if(ownerDialogue && !ordinary){
         const current=currentTurnText(s,turn.id)
         const fitted=fitRelationshipContext(s,turn.agentContactId,current,system,prompt,input.budget.maxTokens,this.clock())
         if(fitted){system=fitted.system;prompt=fitted.prompt;input.relationshipMemorySources=fitted.sources}
       }
       // Topic context is optional. Keep existing sources and the reply reserve
       // in place, and never include it in group, remote, tool or scheduled work.
-      if(ownerDialogue && !input.pageContext && !workbenchRequest) {
+      if(ownerDialogue && !ordinary && !input.pageContext && !workbenchRequest) {
         const indexWanted=topicIndexWanted(this.db,group.id)
         const reference=topicReference(s,turn.agentContactId,group.kind,{now:this.clock(),includeIndex:indexWanted,conversationId:group.id,sequence:input.inputSequence,query:currentTurnText(s,turn.id)})
         if(reference?.topic){
           const withTopic=JSON.stringify({...JSON.parse(prompt),currentTopic:reference.topic})
-          const topicInstructions=ownerPrompt?system:system+'\n'+topicSystem
+          const topicInstructions=system+'\n'+topicSystem
           if(withTopic.length<=100000&&input.budget.maxTokens-chatInputTokenBound(topicInstructions,withTopic)>=chatReplyTokenReserve(system,prompt,input.budget.maxTokens)){
             prompt=withTopic;system=topicInstructions;input.relationshipTopicIds=[reference.topic.id];console.log(`${topicReceipt(reference.topic)} index=${indexWanted?'on':'off'} conversation=${group.id}`)
           }
         }
         if(reference?.index){
-          const fitted=fitTopicIndex(system,prompt,reference.index,input.budget.maxTokens,!ownerPrompt)
+          const fitted=fitTopicIndex(system,prompt,reference.index,input.budget.maxTokens,true)
           if(fitted){prompt=fitted.prompt;system=fitted.system;input.relationshipTopicIds=[...new Set([...(input.relationshipTopicIds??[]),...fitted.entries.map(entry=>entry.id)])];console.log(`${topicIndexReceipt(fitted)} conversation=${group.id}`)}
           else console.log(`CHAT_TOPIC mode=index-skip entries=${reference.index.entries.length} budget=${input.budget.maxTokens} conversation=${group.id}`)
         }
       }
-      if(!external){
+      if(!external && !ordinary){
         const inherited=(input.dialogueSources??[]).flatMap(source=>scopedMemoryMessageRefs(s,source.id))
         const scoped=useScopedMemory?fitScopedChatMemory(s,group,turn.agentContactId,input,currentTurnText(s,turn.id),system,prompt):undefined
         if(scoped){system=scoped.system;prompt=scoped.prompt}
@@ -498,7 +661,7 @@ export class ChatWorker {
         if(references.length)input.scopedMemoryRefs=references
       }
       delete input.personalTodos
-      if(input.assistantProjectEntry && input.dailyChat){
+      if(!ordinary && input.assistantProjectEntry && input.dailyChat){
         const currentText=currentTurnText(s,turn.id)
         const todos=todoInventory(s,group,turn,input,currentText)
         if(todos){
@@ -555,7 +718,7 @@ export class ChatWorker {
       }
       // Conversation guidance can use spare room after the current request,
       // its selected sources, the response protocol and ordinary reply reserve.
-      if(!todoOnly&&!ownerPrompt&&!external&&input.dailyChat&&!input.scheduledFollowupId&&!input.projectExecution&&!input.intakeOutputLimitRecovery&&!input.delegatedByTurnId&&!turn.purpose){
+      if(!todoOnly&&!ordinary&&!external&&input.dailyChat&&!input.scheduledFollowupId&&!input.projectExecution&&!input.intakeOutputLimitRecovery&&!input.delegatedByTurnId&&!turn.purpose){
         const styledSystem=system+'\n'+conversationDialogueStyle
         const replyReserve=chatReplyTokenReserve(system,prompt,input.budget.maxTokens)
         if(input.budget.maxTokens-chatInputTokenBound(styledSystem,prompt)>=replyReserve)system=styledSystem
@@ -596,7 +759,7 @@ export class ChatWorker {
       this.db.prepare('INSERT INTO chat_attempts VALUES (?,?,?,NULL)').run(turn.id, row.root_id!, instant())
       // Bounded file/project text work needs visible output: provider-default
       // reasoning can otherwise consume the entire 4096-token output cap.
-      return { kind: 'model' as const, id: turn.id, ownerId: String(row.owner_id), fence, input,assistantStickers,workbenchRequest,shownTeamAgentIds,todoOnly,externalEndpoint:external?.endpoint, modelInput: { provider:selected.provider,...(selected.provider==='deepseek'&&input.dailyChat&&(input.fileSource||input.projectExecution||input.intakeOutputLimitRecovery||workbenchRequest||todoOnly)?{reasoningEffort:'off' as const}:{}),system, prompt, model:external?.model??selected.model, maxTokens: Math.min(4096,remainingOutput), timeoutMs: input.budget.maxSeconds * 1000 }, credential: { apiKey } }
+      return { kind: 'model' as const, id: turn.id, conversationId: group.id, ownerId: String(row.owner_id), fence, input,assistantStickers,workbenchRequest,shownTeamAgentIds,todoOnly,promptMode:todoOnly?'owner_legacy' as const:promptMode,ownerFallback:todoOnly?'todo':ownerFallback,externalEndpoint:external?.endpoint, modelInput: { provider:selected.provider,...(selected.provider==='deepseek'&&input.dailyChat&&(input.fileSource||input.projectExecution||input.intakeOutputLimitRecovery||workbenchRequest||todoOnly)?{reasoningEffort:'off' as const}:{}),system, prompt, model:external?.model??selected.model, maxTokens: Math.min(4096,remainingOutput), timeoutMs: input.budget.maxSeconds * 1000 }, credential: { apiKey } }
     }))
     if (!job) return false
     if (job.kind === 'literature') return this.completeLiteratureJob(job)
@@ -614,6 +777,7 @@ export class ChatWorker {
       try{transaction(this.db,()=>{if(!saveChatDelta(service(this.db,job.ownerId,this.config,job.id),job.id,job.fence,draft))controller.abort()});lastPublished=Date.now()}catch(error){if(!isDatabaseBusy(error))controller.abort()}
     }:undefined
     let result: ModelResult
+    if (job.promptMode) console.log(`CHAT_PROMPT mode=${job.promptMode} conversation=${job.conversationId} turn=${job.id}${job.ownerFallback ? ` reason=${job.ownerFallback}` : ''}`)
     try { result = await Promise.race([job.externalEndpoint?this.externalCall({endpoint:job.externalEndpoint,model:job.modelInput.model,apiKey:job.credential.apiKey,text:job.modelInput.prompt,maxTokens:job.modelInput.maxTokens,timeoutMs:job.modelInput.timeoutMs},controller.signal):this.call(job.modelInput, controller.signal, job.credential,onDelta), expired]) } catch { result = { text: '', failure: 'MODEL_FAILED', inputTokens: null, outputTokens: null, elapsedMs: Date.now() - started } }
     finally { unregister(); if (timeout) clearTimeout(timeout) }
     try { await waitForWorkerDatabase(() => transaction(this.db, () => {
@@ -669,6 +833,14 @@ export class ChatWorker {
             if(!answer.trim())throw new Error('INVALID_MODEL_OUTPUT')
             const message=s.message(group.id,{senderContactId:turn.agentContactId,origin:'model',text:answer,mentions:[],resources:[],actionIds:[],turnId:turn.id})
             turn.outputMessageId=message.id;turn.status='succeeded';turn.failure=null
+          } else if (job.input.ordinaryOwnerPrompt) {
+            const answer = plainOwnerAnswer(s, group, turn, job.input, result.text)
+            outputStage = 'persistence'
+            if (answer === null) saveIntakeReply(projectClarification)
+            else {
+              const message = s.message(group.id, { senderContactId: turn.agentContactId, origin: 'model', text: answer, mentions: [], resources: [], actionIds: [], turnId: turn.id })
+              turn.outputMessageId = message.id; turn.status = 'succeeded'; turn.failure = null
+            }
           } else {
           const stickerReply = job.input.dailyChat && group.kind !== 'group' && !job.input.assistantMode && !job.externalEndpoint
             ? readAssistantStickerReply(result.text) : undefined
@@ -746,13 +918,11 @@ export class ChatWorker {
             turn.status='succeeded';turn.outputMessageId=message.id;turn.failure=null
           }else if(coordinated?.kind==='project'){
             const p=coordinated.project,sources=job.input.projectEntryInventory,mandate=coordinated.mandate
-            const validMandate=mandate && mandate.instruction!==mandate.outcome &&
-              p.authorizationEvidence.includes(mandate.instruction) && p.authorizationEvidence.includes(mandate.outcome) &&
-              authorizes(mandate.instruction) && authorizes(mandate.outcome)
+            const validMandate=mandate && hasProjectMandate(coordinated,authorizes)
             if(!sources||!authorizes(p.authorizationEvidence,true)||
                 p.sourceMessageIds.some(id=>!sources.messageIds.includes(id))||p.sourceFileMessageIds.some(id=>!sources.fileMessageIds.includes(id))||p.existingTaskIds.some(id=>!sources.taskIds.includes(id))||p.commitments.some(c=>c.existingTaskId&&!sources.taskIds.includes(c.existingTaskId)))throw new Error('INVALID_MODEL_OUTPUT')
             if(!artifact&&(!authorizes(p.authorizationEvidence)||!(mandate ? validMandate : legacyProjectMandate(p.authorizationEvidence)))){
-              saveIntakeReply('目前可以先把目标和要交付的结果理清。你希望我先帮你梳理思路，还是接手持续跟进一项明确的工作？')
+              saveIntakeReply(projectClarification)
             }else if(coordinated.requiredCapability==='external'||!artifact&&(coordinated.requiredCapability==='workbench'||mandate&&!coordinated.requiredCapability)){
               saveIntakeReply('这项工作需要当前会话无法调用的工具或访问权限。请告诉我可以使用的资料，以及你希望我在这里先处理的部分。')
             }else{
@@ -866,7 +1036,7 @@ export class ChatWorker {
           }
         } catch {}
       }
-      if(result.failure==='OUTPUT_LIMIT'&&!job.input.pageContext&&!job.workbenchRequest)queueIntakeOutputRecovery(s,turn.id)
+      if(result.failure==='OUTPUT_LIMIT'&&!job.input.ordinaryOwnerPrompt&&!job.input.pageContext&&!job.workbenchRequest)queueIntakeOutputRecovery(s,turn.id)
     })) } finally { clearInterval(lease) }
     return true
   }

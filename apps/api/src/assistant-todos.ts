@@ -52,12 +52,16 @@ const completeSignal = /(?:标(?:记|为)|设为|改为|打钩|打勾|勾|结案
 
 // Prioritize room for the tool when the owner may be using it. Authority is
 // still checked against the exact message and the current task in applyTodoOutput.
-export function prioritizeTodoInventory(text: string, inventory: Pick<PersonalTodoInventory, 'pending' | 'quotedTaskId' | 'recentTaskId'>) {
+export function prioritizeTodoInventory(text: string, inventory: Pick<PersonalTodoInventory, 'pending' | 'quotedTaskId' | 'recentTaskId'> & {
+  tasks?: { id: string; title: string }[]
+}) {
   const command = unquotedOwnerText(text)
   const listCommand = command.split(/[，,。；;：:\n]/u).some(clause =>
     todoObject.test(clause) && (addSignal.test(clause.replace(todoObject, '')) || completeSignal.test(clause)))
+  const namedCompletion = !nonInstruction.test(command) && !withdrew.test(command) &&
+    inventory.tasks?.some(task => normalized(text).includes(normalized(task.title)) || command.includes(task.id))
   return Boolean(inventory.pending || explicitTodoDestination(command) || listCommand ||
-    completeSignal.test(command) && (inventory.quotedTaskId || inventory.recentTaskId && (recentReference.test(command) || localReference.test(command))))
+    completeSignal.test(command) && (namedCompletion || inventory.quotedTaskId || inventory.recentTaskId && (recentReference.test(command) || localReference.test(command))))
 }
 
 // Let explicit list commands reach the model when the task description itself

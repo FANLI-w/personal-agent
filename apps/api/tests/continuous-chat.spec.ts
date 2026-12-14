@@ -3,7 +3,7 @@ import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {afterEach,describe,it,expect,vi} from 'vitest'
-import {routes,Id,Budget,ModelUsage,Version,Instant,ChatAvailability,PLATFORM_WORK_RULE,type RouteName} from '@research-agent-platform/contracts'
+import {routes,Id,Budget,ModelUsage,Version,Instant,ChatAvailability,PLATFORM_WORK_RULE,AssistantTopicWithEntries,type RouteName} from '@research-agent-platform/contracts'
 import {z} from 'zod'
 import {readConfig} from '../src/config.js'
 import {openDatabase,migrate} from '../src/database.js'
@@ -63,6 +63,16 @@ async function setup({ownerPrompt=false,desktopFiles=false}={}){
  const count=(table:string)=>Number(db.prepare(`SELECT count(*) n FROM ${table}`).get()!.n)
  const restart=async()=>{await app.close();app=createServer(config);url=await app.listen({host:'127.0.0.1',port:0})}
  return {db,config,call,own,send,turn,progress,tick,count,actors,login,restart}
+}
+
+function captureChatLogs() {
+ const log=vi.spyOn(console,'log').mockImplementation(()=>{})
+ clean.push(()=>log.mockRestore())
+ return log
+}
+
+function expectPromptRoute(log: ReturnType<typeof captureChatLogs>, mode: string, conversationId: string, turnId: string, reason?: string) {
+ expect(log).toHaveBeenCalledWith(`CHAT_PROMPT mode=${mode} conversation=${conversationId} turn=${turnId}${reason?` reason=${reason}`:''}`)
 }
 
 describe('assistant paper recommendations',{timeout:20000},()=>{
@@ -166,6 +176,7 @@ describe('assistant paper recommendations',{timeout:20000},()=>{
 describe('continuous local chat: actual HTTP/SQLite, synthetic ModelCall only',{timeout:20000},()=>{
  it('uses the owner contract on a normal desktop send with the profile and memories as data', async () => {
   const s=await setup({ownerPrompt:true,desktopFiles:true})
+  const log=captureChatLogs()
   const agent=s.own.agent, personality='合成自定义角色：说明取舍。'+'先核对现有材料。'.repeat(115)
   const profile=await s.call('updateContactProfile',{displayName:agent.displayName,introduction:'合成介绍',capabilityDescription:'合成文字讨论',personality,expectedVersion:agent.profile.version},agent.id)
   expect(profile.status,JSON.stringify(profile.value)).toBe(200)
@@ -181,7 +192,6 @@ describe('continuous local chat: actual HTTP/SQLite, synthetic ModelCall only',{
    expect(input.system.split(PLATFORM_WORK_RULE.content)).toHaveLength(2)
    expect(input.system.indexOf(PLATFORM_WORK_RULE.content)).toBeLessThan(input.system.indexOf('Personal assistant contract'))
    expect(input.system).toContain('Use plain text')
-   expect(input.system).toContain('Only a CURRENT owner instruction')
    expect(input.system).not.toContain(personality)
    expect(input.system).not.toContain('Current topic reference:')
    const payload=JSON.parse(input.prompt)
@@ -191,11 +201,17 @@ describe('continuous local chat: actual HTTP/SQLite, synthetic ModelCall only',{
    expect(payload.messages.flat()).toContain(text)
    expect(payload.personalMemories).toContainEqual(expect.objectContaining({id:preference.value.data.id,content:'请叫我合成同事。'}))
    expect(payload.currentTopic).toMatchObject({id:topic.value.data.id,context:'只检查合成对照条件',next:['先核对合成变量']})
+   for (const key of ['projectEntrySources','taskState','fileRead','fileExcerpts','pageContext','workbenchRequest','selectedSkill']) {
+    expect(payload).not.toHaveProperty(key)
+   }
    expect(input.maxTokens).toBe(4096)
    return result(reply)
   })).toBe(true)
   const turn=await s.turn(sent.turn.id)
   expect(turn.status).toBe('succeeded')
+  expectPromptRoute(log,'owner_v1',s.own.conversation.id,sent.turn.id)
+  expect(log).toHaveBeenCalledWith(expect.stringMatching(/^CHAT_RULES\b/))
+  expect(log).toHaveBeenCalledWith(expect.stringMatching(/^CHAT_MEMORY\b/))
   expect(JSON.parse(String(s.db.prepare('SELECT document FROM chat_messages WHERE id=?').get(turn.outputMessageId)!.document)).text).toBe(reply)
   expect(s.count('personal_work_tasks')).toBe(0)
   expect((await s.call('agentChatMessage',{text:'另一账号的请求'},s.own.conversation.id,1)).status).toBe(404)
@@ -203,6 +219,7 @@ describe('continuous local chat: actual HTTP/SQLite, synthetic ModelCall only',{
 
  it('keeps the coordinate response protocol on an explicit deliverable with rules enabled', async () => {
   const s=await setup({ownerPrompt:true,desktopFiles:true})
+  const log=captureChatLogs()
   const authorizationEvidence='把结果保存为工作任务供我验收。'
   const text=`帮我制定一份三阶段合成演示计划，并${authorizationEvidence}`
   const sent=await s.send(text)
@@ -212,24 +229,179 @@ describe('continuous local chat: actual HTTP/SQLite, synthetic ModelCall only',{
    expect(JSON.parse(input.prompt).currentRequest).toBe(text)
    return result(JSON.stringify({kind:'reply',answer:'第一阶段准备，第二阶段试用，第三阶段总结。',recordWork:true,authorizationEvidence}))
   })).toBe(true)
+  expectPromptRoute(log,'coordinate',s.own.conversation.id,sent.turn.id)
   expect(await s.turn(sent.turn.id)).toMatchObject({status:'succeeded',assistantReceipt:{kind:'work_task'}})
   expect(s.count('personal_work_tasks')).toBe(1)
  })
 
- it('keeps the saved reply budget on an older queued owner turn', async () => {
+ it.each([
+  {maxTokens:5600,mode:'owner_v1'},
+  {maxTokens:2500,mode:'owner_legacy',reason:'budget'},
+ ])('keeps the $maxTokens-token budget of an older queued turn in $mode', async ({maxTokens,mode,reason}) => {
   const s=await setup({ownerPrompt:true})
+  const log=captureChatLogs()
   const text='今天很忙，聊两句。', sent=await s.send(text)
   const pending=JSON.parse(String(s.db.prepare('SELECT request_json FROM chat_turns WHERE id=?').get(sent.turn.id)!.request_json))
-  pending.budget.maxTokens=5600
+  pending.budget.maxTokens=maxTokens
   s.db.prepare('UPDATE chat_turns SET request_json=? WHERE id=?').run(JSON.stringify(pending),sent.turn.id)
   expect(await s.tick(async input=>{
    expect(input.system).toContain(PLATFORM_WORK_RULE.content)
-   expect(input.system).not.toContain('Personal assistant contract')
+   expect(input.system.includes('Personal assistant contract')).toBe(mode==='owner_v1')
    expect(JSON.parse(input.prompt).messages.flat()).toContain(text)
-   expect(Buffer.byteLength(input.system+input.prompt,'utf8')+256+input.maxTokens).toBeLessThanOrEqual(5600)
+   expect(Buffer.byteLength(input.system+input.prompt,'utf8')+256+input.maxTokens).toBeLessThanOrEqual(maxTokens)
    return result('忙了一天，歇口气。')
   })).toBe(true)
-  expect(await s.turn(sent.turn.id)).toMatchObject({status:'succeeded',budget:{maxTokens:5600}})
+  expectPromptRoute(log,mode,s.own.conversation.id,sent.turn.id,reason)
+  expect(await s.turn(sent.turn.id)).toMatchObject({status:'succeeded',budget:{maxTokens}})
+ })
+
+ it('uses the legacy owner prompt with rules disabled', async () => {
+  const s=await setup({ownerPrompt:false})
+  const log=captureChatLogs()
+  const sent=await s.send('早')
+  expect(await s.tick(async input=>{
+   expect(input.system).not.toContain('Personal assistant contract')
+   return result('早。')
+  })).toBe(true)
+  expectPromptRoute(log,'owner_legacy',s.own.conversation.id,sent.turn.id,'rules_disabled')
+  expect(await s.turn(sent.turn.id)).toMatchObject({status:'succeeded'})
+ })
+
+ it('E2–E5: assembles active, continued and retired topic slices only for their owner', async () => {
+  const s=await setup({ownerPrompt:true,desktopFiles:true})
+  const log=captureChatLogs()
+  const view=new URLSearchParams({view:'entries'})
+  const prior=await s.send('早')
+  expect(await s.tick(async()=>result('早。'))).toBe(true)
+  expect(await s.turn(prior.turn.id)).toMatchObject({status:'succeeded'})
+
+  const decisions=['缩小试跑范围','保留对照组','换用方案 B','按样本编号匹配']
+  const constraints=['仅用测试账号','不跨组分享','固定记录单位','依次处理各批']
+  const next=['核对采集条件','确认样本编号','对齐编号表','画采集流程图']
+  const openQuestions=['两次试跑间隔','对照组样本数','缺失项如何处理','如何安排复核']
+  const retired=['第一版用方案 A','第二版用配对采集','第三版用分批采集']
+  const created=await s.call('createAssistantTopic',{
+   assistantId:s.own.agent.id,title:'合成对照实验',summary:'核对采集方案',context:'开始验收新一轮对照实验方案。',
+   add:[...retired.concat(decisions).map(text=>({section:'decision',text})),...constraints.map(text=>({section:'constraint',text})),
+    ...next.map(text=>({section:'next',text})),...openQuestions.map(text=>({section:'open_question',text}))],
+  },undefined,0,randomUUID(),view)
+  expect(created.status,JSON.stringify(created.value)).toBe(201)
+  const original=AssistantTopicWithEntries.parse(created.value.data)
+  const updated=await s.call('updateAssistantTopic',{
+   expectedVersion:original.version,retire:original.entries.filter(entry=>retired.includes(entry.text)).map(entry=>({id:entry.id,resolution:'superseded'})),
+  },original.id,0,randomUUID(),view)
+  expect(updated.status,JSON.stringify(updated.value)).toBe(200)
+  const topic=AssistantTopicWithEntries.parse(updated.value.data)
+  expect(topic).toMatchObject({state:'active',version:2})
+  // The unrelated turn has recent background and no preceding topic reference.
+  s.db.prepare('UPDATE assistant_topics SET last_active_at=? WHERE id=?').run(new Date(Date.now()-60_000).toISOString(),topic.id)
+  const heading={id:topic.id,version:topic.version,title:topic.title,summary:topic.summary,context:topic.context}
+  const emptySlices={decisions:[],constraints:[],next:[],openQuestions:[],resolved:[]}
+  const activeSlices={decisions:decisions.slice(-3),constraints:constraints.slice(-3),next:next.slice(0,3),openQuestions:openQuestions.slice(0,3)}
+  for(const {question,reply,expectedTopic} of [
+   {question:'今天午饭吃什么？',reply:'吃碗面吧。',expectedTopic:{...heading,...emptySlices}}, // E3
+   {question:'接着上面的实验方案，下一步先做什么？',reply:'先核对采集条件。',expectedTopic:{...heading,...activeSlices,resolved:[]}}, // E2
+   {question:'之前为什么定方案 A？',reply:'方案 A 是第一版决定，现行方案是 B。',expectedTopic:{...heading,...activeSlices,resolved:retired.slice(-2)}}, // E4
+  ]) {
+   log.mockClear()
+   const sent=await s.send(question)
+   expect(await s.tick(async input=>{
+    expect(JSON.parse(input.prompt).currentTopic).toEqual(expectedTopic)
+    expect(input.system).toContain('Use currentTopic only when relevant to the current request')
+    return result(reply)
+   })).toBe(true)
+   expectPromptRoute(log,'owner_v1',s.own.conversation.id,sent.turn.id)
+   expect(log).toHaveBeenCalledWith(expect.stringContaining(`CHAT_TOPIC mode=topic id=${topic.id} bytes=${Buffer.byteLength(JSON.stringify(expectedTopic),'utf8')}`))
+   expect(await s.turn(sent.turn.id)).toMatchObject({status:'succeeded'})
+  }
+
+  expect((await s.call('assistantTopic',null,topic.id,1,randomUUID(),view)).status).toBe(404)
+  const second=await s.call('personalConversation',{},undefined,1)
+  const ownTopic=await s.call('createAssistantTopic',{
+   assistantId:second.value.data.agent.id,title:'另一账号的合成话题',summary:'自己的讨论',context:'复核自己的讨论。',
+  },undefined,1)
+  expect(ownTopic.status,JSON.stringify(ownTopic.value)).toBe(201)
+  const sent=await s.call('agentChatMessage',{text:'接着上面的实验方案，下一步先做什么？'},second.value.data.conversation.id,1)
+  expect(sent.status,JSON.stringify(sent.value)).toBe(201)
+  log.mockClear()
+  expect(await s.tick(async input=>{
+   expect(JSON.parse(input.prompt).currentTopic).toMatchObject({id:ownTopic.value.data.id,context:'复核自己的讨论。'})
+   expect(input.prompt).not.toContain(topic.id)
+   expect(input.prompt).not.toContain(topic.context)
+   return result('我只看到当前讨论。')
+  })).toBe(true)
+  expectPromptRoute(log,'owner_v1',second.value.data.conversation.id,sent.value.data.turn.id)
+  expect(log).toHaveBeenCalledWith(expect.stringContaining(`CHAT_TOPIC mode=topic id=${ownTopic.value.data.id} `))
+  expect(log).not.toHaveBeenCalledWith(expect.stringContaining(`CHAT_TOPIC mode=topic id=${topic.id} `))
+  expect((await s.call('chatTurn',null,sent.value.data.turn.id,1)).value.data).toMatchObject({status:'succeeded'})
+ })
+
+ it('E6: gives the model the owner’s confirmed preferences from both stores', async () => {
+  const s=await setup({ownerPrompt:true,desktopFiles:true})
+  const log=captureChatLogs()
+  const legacy=await s.call('createPersonalMemory',{topic:'称呼',content:'请叫我合成同事。'})
+  const preference=await s.call('createAssistantMemory',{
+   scope:'personal',subjectId:null,topic:'图例',type:'preference',summary:'合成图例用蓝色。',payload:{type:'preference',value:'合成图例用蓝色。'},
+  })
+  const note=await s.call('createAssistantMemory',{
+   scope:'personal',subjectId:null,topic:'合成记录',type:'note',summary:'不在本轮输入里的笔记。',payload:{type:'note',text:'不在本轮输入里的笔记。'},
+  })
+  const other=await s.call('createPersonalMemory',{topic:'称呼',content:'另一账号的合成称呼。'},undefined,1)
+  for(const record of [legacy,preference,note,other])expect(record.status,JSON.stringify(record.value)).toBe(201)
+
+  const sent=await s.send('你能读我所有记忆吗？')
+  const reply='我能参考本轮提供的偏好和话题。'
+  expect(await s.tick(async input=>{
+   expect(input.system).toContain('Ground capability, tool, file, task, reminder, and memory claims in the\ncapabilities or receipts actually provided.')
+   expect(JSON.parse(input.prompt).personalMemories).toEqual(expect.arrayContaining([
+    expect.objectContaining({id:legacy.value.data.id,content:'请叫我合成同事。'}),
+    expect.objectContaining({id:preference.value.data.id,content:'合成图例用蓝色。'}),
+   ]))
+   expect(input.prompt).not.toContain(note.value.data.id)
+   expect(input.prompt).not.toContain(other.value.data.id)
+   return result(reply)
+  })).toBe(true)
+  expectPromptRoute(log,'owner_v1',s.own.conversation.id,sent.turn.id)
+  expect(log).toHaveBeenCalledWith(expect.stringMatching(/^CHAT_MEMORY\b/))
+  expect(await s.progress(sent.turn.id)).toMatchObject({phase:'final',text:reply})
+ })
+
+ it('E7: gives the model the ordinary question boundary without adding a file or activity claim', async () => {
+  const s=await setup({ownerPrompt:true,desktopFiles:true})
+  const log=captureChatLogs()
+  const question='这组数据能说明因果吗？'
+  const sent=await s.send(question)
+  const reply='目前不能判断因果。数据是怎么采集的？'
+  expect(await s.tick(async input=>{
+   expect(input.system).toContain('Answer ordinary questions directly. Give the key limitation once and ask at\nmost one essential follow-up. Expand methods or alternatives only as needed.')
+   const payload=JSON.parse(input.prompt)
+   expect(payload.currentRequest.messageIds).toEqual([sent.message.id])
+   expect(payload.messages.flat()).toContain(question)
+   expect(payload).not.toHaveProperty('fileRead')
+   expect(payload).not.toHaveProperty('projectEntrySources')
+   return result(reply)
+  })).toBe(true)
+  expectPromptRoute(log,'owner_v1',s.own.conversation.id,sent.turn.id)
+  expect(await s.progress(sent.turn.id)).toMatchObject({phase:'final',text:reply})
+ })
+
+ it('E9 baseline: stores the original words through the legacy preference command without a model call', async () => {
+  const s=await setup({ownerPrompt:true,desktopFiles:true})
+  const log=captureChatLogs()
+  const text='以后回答简短一点'
+  const sent=await s.send(text)
+  expect(sent.turn).toMatchObject({status:'succeeded',usage:null,memoryReceipt:{operation:'saved',topic:'回复方式',status:'confirmed'}})
+  expect(s.db.prepare('SELECT member_id,content,origin,source_message_id FROM personal_memories WHERE id=?').get(sent.turn.memoryReceipt.memoryId))
+   .toEqual({member_id:s.actors[0]!.id,content:text,origin:'explicit',source_message_id:sent.message.id})
+  const output=s.db.prepare('SELECT document FROM chat_messages WHERE id=?').get(sent.turn.outputMessageId)
+  expect(JSON.parse(String(output?.document))).toMatchObject({origin:'service',turnId:sent.turn.id})
+  const model=vi.fn<ModelCall>(async()=>result('合成模型不应被调用。'))
+  expect(await s.tick(model)).toBe(false)
+  expect(model).not.toHaveBeenCalled()
+  expect(log).not.toHaveBeenCalledWith(expect.stringMatching(/^CHAT_PROMPT\b/))
+  expect(s.count('chat_attempts')).toBe(0)
+  expect(s.count('assistant_memories')).toBe(0)
+  expect((await s.call('personalConversation',{})).value.data.agent.profile).toEqual(s.own.agent.profile)
  })
 
  it('keeps the full companion card and recent corrections in a busy private chat', async () => {

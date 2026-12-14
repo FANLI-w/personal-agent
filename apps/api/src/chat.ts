@@ -56,6 +56,7 @@ import {workspaceCommands,workspaceAuthorize,workspaceHandle,workspaceReplay,isS
 export type ChatCommand = keyof typeof chatRoutes | keyof typeof agentIntegrationRoutes | keyof typeof personalAssistantRoutes | keyof typeof assistantMemoryRoutes | keyof typeof assistantRelationshipMemoryRoutes | keyof typeof assistantTopicRoutes | keyof typeof workspaceRoutes | 'imCreateGroup' | 'imInviteContact'
 type Resource = z.infer<typeof ChatResource>
 export type TurnInput = DialogueSelection & {
+  ordinaryOwnerPrompt?: true
   assistantContinuation?: AssistantContinuationState
   assistantTopicResume?: AssistantTopicResume
   workbenchReviewSource?: string
@@ -555,7 +556,7 @@ export class ChatService {
     input.modelSelectionFingerprint=consultation?model.fingerprint:chatModelFingerprint(this,agentId,model.fingerprint)
     if(connection?.configured===1){input.externalAgent=true;input.externalConnectionVersion=connection.version}
     if(!root&&message.origin==='human')input.relationshipLearningVersion=relationshipLearningVersion(this,group,agentId,input)
-    input.librarySnapshot=input.delegatedByTurnId||input.assistantTopicResume?undefined:captureResearchSnapshot(this,agent,group,input);delete input.libraryRead
+    input.librarySnapshot=input.delegatedByTurnId||input.assistantTopicResume||input.ordinaryOwnerPrompt?undefined:captureResearchSnapshot(this,agent,group,input);delete input.libraryRead
     if(root&&this.db.prepare("SELECT 1 FROM chat_turns WHERE root_id=? AND status IN ('queued','running','waiting_input')").get(root))fail('INVALID_STATE')
     if (Number(this.db.prepare("SELECT count(*) n FROM chat_turns WHERE owner_id=? AND status IN ('queued','running')").get(this.c.actor.id)!.n) >= 5) fail('RATE_LIMITED')
     const availability = agent.availability

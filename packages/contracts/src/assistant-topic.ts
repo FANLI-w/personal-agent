@@ -134,6 +134,29 @@ const AssistantTopicEntryHistory = z.strictObject({
   revisions: z.array(AssistantTopicWithEntries).max(100),
 })
 
+export const TopicCuratorAction = z.enum(['new_topic', 'update_topic', 'no_change', 'stale', 'relationship_only', 'over_limit'])
+export const TopicCuratorFailure = z.enum(['MODEL_UNAVAILABLE', 'INVALID_MODEL_OUTPUT', 'CURATOR_APPLY_FAILED', 'PAYLOAD_TOO_LARGE', 'LEASE_EXPIRED', 'UNKNOWN'])
+export const TopicCuratorJob = z.strictObject({
+  id: Id,
+  status: z.enum(['queued', 'running', 'succeeded', 'failed']),
+  action: TopicCuratorAction.nullable(),
+  topicId: Id.nullable(),
+  failure: TopicCuratorFailure.nullable(),
+  modelSource: z.literal('personal').nullable(),
+  createdAt: Instant,
+  updatedAt: Instant,
+})
+export const AssistantTopicInspection = z.strictObject({
+  assistantId: Id,
+  topics: z.array(AssistantTopicWithEntries.omit({ allowedActions: true })).max(20),
+  jobs: z.array(TopicCuratorJob).max(30),
+  health: z.strictObject({
+    pendingCount: z.number().int().nonnegative(),
+    lastSucceededAt: Instant.nullable(),
+    lastFailedAt: Instant.nullable(),
+  }),
+})
+
 export type AssistantTopicState = z.infer<typeof AssistantTopicState>
 export type AssistantTopicEntry = z.infer<typeof AssistantTopicEntry>
 export type AssistantTopicBody = z.infer<typeof AssistantTopicBody>
@@ -142,6 +165,8 @@ export type AssistantTopicIndex = z.infer<typeof AssistantTopicIndex>
 export type AssistantTopicInput = z.infer<typeof AssistantTopicInput>
 export type AssistantTopicUpdate = z.infer<typeof AssistantTopicUpdate>
 export type AssistantTopicHistory = z.infer<typeof AssistantTopicHistory>
+export type TopicCuratorJob = z.infer<typeof TopicCuratorJob>
+export type AssistantTopicInspection = z.infer<typeof AssistantTopicInspection>
 
 const empty = z.strictObject({})
 const topicView = z.strictObject({ view: z.literal('entries').optional() })
@@ -183,4 +208,5 @@ export const assistantTopicRoutes = {
   closeAssistantTopic: route('POST', '/me/assistant-topics/{id}/close', id, topicView, z.strictObject({ expectedVersion: Version }), topicResponse, 200, 'Current owner only; exact version. Use view=entries for the entry response. Closed topics stay readable and resumable.'),
   resumeAssistantTopic: route('POST', '/me/assistant-topics/{id}/resume', id, topicView, z.strictObject({ expectedVersion: Version }), topicResponse, 200, 'Current owner only; exact version. Resumes a paused or closed topic and pauses the previous active topic for this assistant. Use view=entries for the entry response.'),
   assistantTopicHistory: route('GET', '/me/assistant-topics/{id}/history', id, topicView, z.null(), data(z.union([AssistantTopicHistory, AssistantTopicEntryHistory])), 200, 'Current owner only. At most 100 revisions in version order. Use view=entries for the entry response; use current topic ids for edits.'),
+  assistantTopicInspection: route('GET', '/me/assistant-topic-inspection', empty, z.strictObject({ assistantId: Id }), z.null(), data(AssistantTopicInspection), 200, 'Current owner only. Read-only snapshots of up to 20 topics with visible entries, 30 recent curator jobs, and scoped queue health. Model source is null when not recorded.'),
 } as const
