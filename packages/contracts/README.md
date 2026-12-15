@@ -1,4 +1,16 @@
-# 当前契约 0.61.0
+# 共享契约
+
+当前 HTTP 契约为 `0.69.0`，服务端配套 SQLite 迁移 `055`。协议版本由 [models.ts](src/models.ts) 的 `contractVersion` 给出。路由和接口类型以 [routes.ts](src/routes.ts) 和各模块 Schema 为准，部署中的版本见[当前状态](../../docs/current-state.md)。
+
+- [HTTP 协议](protocol.md)记录会话、权限、版本、幂等和端点规则，含 0.69.0 的[本人话题整理只读检查](protocol.md#个人助理话题条目)及 0.68.0 的[课题组任务树](protocol.md#课题组任务树)。
+- [OpenAPI 3.1](openapi.json)和[请求、响应及合成样例](examples.json)由同一组定义导出。改契约后从根运行 `pnpm build` 和 `pnpm contracts:export`，用 `pnpm run ci` 检查导出与测试。
+- workspace 内部使用 `workspace:*`，桌面客户端从固定的 `link:` 路径读取构建包，按[桌面准备顺序](../../CONTRIBUTING.md#检查)操作。Schema 检查数据形状，服务端仍负责资源授权和事务语义。
+
+## 历史变更
+
+下方保留旧版本的协议变更与受测范围。当前接口与兼容入口以路由定义及协议为准。
+
+### 历史契约 0.61.0
 
 个人、课题组和科研项目增加分域 Markdown 记忆读取与版本化写入。详见 [分域记忆](protocol.md#分域-markdown-记忆)。
 

@@ -1,0 +1,35 @@
+# 助理角色、方法与规则
+
+以包含 #369、#370 的 1.0.30 源码核对。发布和部署见[当前状态](../current-state.md)，长期边界见[框架总纲](../framework.md)。
+
+## 内容源与调用入口
+
+| 内容 | 当前入口与用途 |
+|---|---|
+| 默认角色与共同交流规则 | [角色目录](../../agents/roles/README.md)使用 `meta.json`、`persona.md`、`work.md`、`SKILL.md` 与注册清单。[角色构建](../../scripts/build-agent-roles.mjs)生成共同目录，由 [API 档案](../../apps/api/src/agent-roles.ts)与[桌面档案编译和导入](../../clients/openim/src/research/agent-role-documents.ts)共同消费。普通本人私聊将适合预算的档案作为 JSON，访客咨询、群聊及其它本地模型路径由[会话策略](../../apps/api/src/conversation-policy.ts)装配相应交流说明。默认档案升级须保留用户编辑和历史模板的精确匹配。 |
+| 科研方法与已安装 Skill | [科研方法源](../../agents/skills)由 [research-skills 构建](../../scripts/copy-skills.mjs)复制，生成[桌面内置方法选择器](../../clients/openim/src/research/BuiltinMethodPicker.tsx)动态加载的目录。[聊天 Skill 入口](../../apps/api/src/skills.ts)核对已明确选用的 Skill、修订、绑定和参考文件，其正文供模型参考。[Harness 适配](../../integrations/deepseek-harness/src/index.ts)另用 `loadResearchSkills()` 注册内置方法。角色推荐方法不会自动安装或选择。 |
+| 任务拆解 | [PlanningAgent](../../clients/openim/src/research/PlanningAgent.tsx)以 Vite `?raw` 导入 [任务拆解 SKILL.md](../../agents/skills/task-decomposition/SKILL.md)，传入 [planningPrompt](../../clients/openim/src/research/planner-chat.ts)。方法按可独立交付的最少项数建议计划，一项能承载则保留一项，确需分别交付可建议多项。可执行时给完整方案，缺信息时给粗骨架。创建及分工仍由用户核对。 |
+| 本人普通私聊提示词 | [提示词源](../../prompts/personal-assistant/manifest.json)登记契约和本人模式，由 [build-assistant-prompts.mjs](../../scripts/build-assistant-prompts.mjs)生成 TypeScript 常量，`pnpm check:prompts` 核对。运行时 [ownerAssistantSystem](../../apps/api/src/personal-assistant-prompt.ts)按规则、普通文本契约、本人模式拼装。 |
+| 个人偏好、话题与来源 | [个人偏好服务](../../apps/api/src/personal-preferences.ts)统一新旧记录的版本及裁决，[话题选择](../../apps/api/src/topic-context.ts)按关系、新鲜度、延续和回顾条件提供上下文。偏好、话题、历史和工具回执随请求作参考，服务端执行权限以当前身份、请求及来源为准。 |
+
+[任务拆解随包 README](../../agents/skills/task-decomposition/README.md)保留了早期「仅明确要求才拆多项」及计划迁移到后端的说明。当前执行行为以 `SKILL.md` 和 `PlanningAgent` 的调用为准，`execution-worker.ts` 消费请求中的规划提示词并装配业务规则，未接管这段方法正文。该 README 同其它 Skill 文件一起复制到 `dist/skills`，也参与内置方法摘要计算和导入物料。修订随包文字时需核对构建与导入路径。
+
+## 业务规则和权限
+
+- `PLATFORM_WORK_RULE` 在[共享契约](../../packages/contracts/src/work-context.ts)维护。[规则装配](../../apps/api/src/constitution-context.ts)按会话或任务范围读取活动条款，按规则段的预算合成。启用规则的本人私聊使用平台和本人规则，群聊使用平台及所选课题组规则，规划 worker 可加入项目和发起人的个人规则。群聊独立装配，访客与外部 Agent 的上下文另外判断。
+- 本人普通私聊的规则段来自 `conversationRules.text`，已含平台规则，契约和人格无需再维护这一份文本。该段与全轮模型预算分开校验。团队与个人规则可分别写入，规划同时合成两者时还要过规则总额。[写入与校验](../../apps/api/src/work-context.ts) · [规划 worker](../../apps/api/src/execution-worker.ts)。
+- 资料、规则、角色、偏好和 Skill 可以指导模型取舍。明确委托、工具与材料权限、任务状态转换和验收均由服务核对。领取工作台任务、取用原件和提交结果各有权限校验。团队或项目记忆的授权读取由任务范围、来源和成员权限决定。实际入口和撤回边界见[权限核对](owner-permissions.md)。
+
+## 普通对话与兼容入口
+
+| 入口 | 当前用途及应保留的行为 |
+|---|---|
+| 普通私聊 `owner_v1` | [聊天 worker](../../apps/api/src/chat-worker.ts)提供角色、本轮消息、本人确认偏好、有效话题及最多四条符合条件的近期普通消息。回答走文本校验。在预算内提供当前话题背景或相关切片，并记录实际使用的可见条目供重复使用时核对。 |
+| `owner_legacy` 与 `coordinate` | 私聊规则关闭、队列预算紧、旧委托判定及已有依赖上下文的入口继续保留。紧预算降回旧系统文本时，仍使用普通聊天隔离输入及回答校验。工作台或附件、显式检索、待办、团队和专业委派、选用 Skill、显式恢复话题、外接 Agent 及定时执行按自身入口与协议处理。用 `CHAT_PROMPT` 的实际模式和原因、`CHAT_RULES` 及业务回执判断当轮行为。 |
+| 新旧偏好、话题与聊天收据 | 旧偏好在原表更新并保留历史，类型化表承接新偏好。旧话题接口继续读写六段正文，0.66 条目视图和 0.69 整理核对页按服务契约开放。没有逐条话题依赖的旧回执仍按原来源校验。移除前要盘点旧记录、服务响应与升级路径。[偏好兼容](personal-preference-migration.md) · [条目接口](../../packages/contracts/protocol.md#个人助理话题条目)。 |
+| 历史计划和待确认动作 | 规划缓存读取时移除旧 `taskShape`，旧 `single` 审阅形态对应的待创建动作不恢复。历史 `claim` 计划仍会显示待认领，消息动作卡继续检查计划与会话版本。工作台实际仍调用 `emptySchedule()`。从旧版直接升级、打开未触及的旧会话和继续待确认动作需先核对。[两态兼容](planner-two-state-compatibility.md) · [未决清理项](../open-questions.md#按不为沿用而沿用处理的旧实现)。 |
+
+## 待复测
+
+- 在 1.0.30 安装版验证普通交流、版本提示、个人待办及工作台回传。P0/P1 强制开启规则时存在旧断言差异，已有定向通过的结果见[项目日志](../history/project-log-through-1.0.30.md#2026-12-14--本人私聊-p0p1-验证未部署)。[实机复测场景](../personal-assistant-v1.md#真实使用复测)。
+- 本人旧回复被明确送入工作台，以及条目被整理进新话题后，分别复测来源撤回对已发布历史和后续模型取用的影响。[权限差异与复测方法](owner-permissions.md#待定边界与复测)。

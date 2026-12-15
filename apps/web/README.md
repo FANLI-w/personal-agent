@@ -1,4 +1,26 @@
-# 任务协作、真实执行与授权复用
+# 旧科研网页
+
+`apps/web` 保留早期独立科研网页、开发演示和浏览器回归检查。DeepChat 正式 Windows 和 OpenIM 网页的源码在 [`clients/openim`](../../clients/openim/RESEARCH-CLIENT.md)。产品介绍与下载在[首页](../../README.md)。
+
+## 开发和检查
+
+从仓库根目录使用固定 `pnpm@11.21.0` 安装和启动。`dev` 使用实际科研 API，通过 Vite 同源代理访问 `http://127.0.0.1:3100`，可用 `RESEARCH_CHAT_API_TARGET` 更改目标。按 [API 本地启动说明](../api/README.md#本地启动与检查)准备隔离库，并设置精确的 `APP_ORIGIN=http://127.0.0.1:4174`。只有开发演示才用 `dev:demo`。
+
+```sh
+corepack pnpm@11.21.0 install --frozen-lockfile
+corepack pnpm@11.21.0 --filter @research-agent/web dev --port 4174
+```
+
+```sh
+corepack pnpm@11.21.0 run build
+corepack pnpm@11.21.0 --filter @research-agent/web typecheck
+corepack pnpm@11.21.0 --filter @research-agent/web test
+corepack pnpm@11.21.0 --filter @research-agent/web check:production
+```
+
+## 任务协作、真实执行与授权复用（历史）
+
+下方保留 2026 年 9 月至 10 月的交付和回归说明。批次版本、预览证据和旧入口反映当时运行环境。
 
 ## 2026-10-05 · 注册与登录输入
 
@@ -90,7 +112,7 @@ F2a-01 已在共同集成代码中修复：首页两个“我参与的”入口�
 
 只实现需求入口、实验室总览、任务详情及其导航。任务与承诺、文献与交付均为合成展示，不代表后台已经执行。没有登录、任务写入、真实 AI 或本地任务持久化。
 
-## 启动
+### F0 演示启动（历史）
 
 从仓库根目录运行：
 
@@ -130,7 +152,7 @@ pnpm --filter @research-agent/web check:production
 
 日期无数据时明确待定，示例确定日期沿设计图；建议日期/待确认日期在详情中单独标注。验收数量是交付项数，不是工时百分比。成员时间显示自报周期和更新时间，未知不推断为空闲。公共任务不展示成员私有方法。
 
-## 栈与检查
+## F0 开发环境与检查（历史）
 
 Node 24.19.0、pnpm 11.21.0；TypeScript 6.0.3、Vite 8.3.0、Phosphor Web 2.1.2、仓库 Vitest 4.1.8。版本与 Node 兼容性已通过 registry 和 [Vite 官方指南](https://vite.dev/guide/)核实。图标使用 [Phosphor 官方包](https://github.com/phosphor-icons/web)，系统中文字体，不发起外部字体请求。F0 范围小，暂用原生 TypeScript 和语义 HTML；F1 是否引入组件框架由真实协作复杂度决定。
 

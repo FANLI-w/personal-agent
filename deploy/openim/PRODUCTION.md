@@ -1,6 +1,6 @@
-# 新服务器正式试运行
+# 新建独立 OpenIM 生产实例
 
-适用于全新的 Ubuntu 22.04 x86_64 ECS，4 vCPU / 8 GiB / 50 GiB。沿用固定派生 OpenIM Server、内部组件网络和科研 API/worker，不启动 OpenIM Demo 账号服务。单进程各角色和当前内存上限供小实验室试运行；实际镜像构建、内存、磁盘及媒体增长须在新服务器记录。
+此流程用于新建独立 ECS。既有广州实例升级走[现行运维入口](../../docs/deployment/openim-ecs.md)，保留原运行目录、启动配置和数据库。下文的域名、Ubuntu 22.04 x86_64 和 4 vCPU / 8 GiB / 50 GiB 配置来自初次部署，部署另一实例时应按获准环境和容量核对。使用固定派生 OpenIM Server、内部组件网络和科研 API/worker。
 
 本包不连接服务器、不安装系统软件、不读取旧机数据库/Key、不修改 DNS 或证书。服务器维护者负责 Docker/Compose、源码/客户端构建、HTTPS 证书、反代、备份和真实 SDK 验收。不得把 [本地合成入口](README.md) 当成生产入口。
 
@@ -50,7 +50,7 @@ docker compose --env-file /srv/research-openim/compose.env \
   -f deploy/openim/compose.yaml -f deploy/openim/compose.production.yaml up -d
 ```
 
-生产 API/worker 启动不自动迁移、不 seed、不创建合成账号。显式 `migrate` 应重复执行检查幂等，最终为 **015 / contracts 0.13.0 / bridge 1.0.0**。已有合法旧库升级继续使用已应用迁移 checksum 校验；此新实例不接旧机数据。015 不回填旧私人消息 outbox。以后升级前先停止本项目 API/worker、备份并检查迁移；不要在仍有写入者时跑迁移。
+生产 API/worker 启动不自动迁移、不 seed、不创建合成账号。显式 `migrate` 后重复执行，检查迁移幂等。迁移目标以固定源码的 [SQLite 迁移目录](../../apps/api/migrations)和[契约定义](../../packages/contracts/src/models.ts)为准，`0.69.0` 这一基线使用迁移 `055`。初次 `bootstrap` 只针对新实例。已有库升级保留迁移校验、先停写并验证备份和恢复副本，再执行正式迁移。
 
 `bootstrap` 默认创建 `lab_ifrc` / `IFRC 实验室`，七天、单次负责人开通码。原码只留在宿主 `/srv/research-openim/research/bootstrap/lab_ifrc.json`，目录 0700、文件 0600；数据库和维护审计只保存摘要。把该原码经已经获准的私密交接方式交给负责人，**不得用公开日志输出或写入 shell 参数/历史**。负责人在新网页选择邀请码注册，自设用户名、显示名和超过八位的密码，然后登录。邀请码消费和负责人授权在同一事务中完成。之后由负责人在实验室设置中创建成员邀请码和配置自己的模型 Key。
 

@@ -1,10 +1,12 @@
-# ECS 部署准备包
+# 旧网页 ECS 模板与 Android Worker 配置
 
-科研聊天升级已在 2026-10-04 部署，固定发布 `52629857c069761ff8ebf78a4141dc0975425b17`、契约 0.10.0、聊天协议 1.0.0、迁移 012；备份点、线上合成验收与真实模型边界见[部署说明](../../docs/deployment/ecs.md#2026-10-04-科研聊天升级已部署)。原实验室配置、邀请码、账号与材料保持。
+广州 OpenIM 的常规升级按[既有生产服务维护](../../docs/deployment/openim-ecs.md)进行。以下 systemd 与 Nginx 模板保留用于旧网页站，Android 提醒的后端配置同时适用于 worker 容器。
 
-目标环境：用户已有的 Ubuntu 22.04 ECS、Nginx 和 systemd。**2026-10-01 已完成该实例的网页与任务服务部署；AI 配置、本人账号交付及真实成员试用尚未完成。** 模板须为具体目标替换配置；不能直接用于其他实例。完整步骤、备份与回退见[部署说明](../../docs/deployment/ecs.md)。
+## Ubuntu 22.04 旧实例模板（历史）
 
-第一步只运行[只读检查](preflight.sh)，默认候选端口 4327，显式避开既有招聘系统 4317：
+模板对应 2026 年 10 月旧网页站的 Ubuntu 22.04、Nginx 和 systemd。备份、回退以及契约 0.10.0、迁移 012 的实际部署回执见[旧 ECS 记录](../../docs/deployment/ecs.md#2026-10-04-科研聊天升级已部署)。
+
+如需维护该旧实例，可用[只读预检](preflight.sh)核对计划端口。4327 为原实例选用的端口，运行前按实际配置核对。
 
 ```bash
 bash preflight.sh 4327
@@ -19,7 +21,7 @@ bash preflight.sh 4327
 | [research-agent-worker.service.example](research-agent-worker.service.example) | 后台任务服务；单独注入模型配置，保留有界调用的退出时间 |
 | [nginx.conf.template](nginx.conf.template) | 独立 HTTPS 站点；仅代理 API 并提供前端构建产物 |
 
-本实例已通过 `nginx -t`、两个科研 unit 的 `systemd-analyze verify`、真实 HTTPS 协作、10 MiB 附件、服务重启和隔离恢复检查。保留 HTTP-01 路径以供证书续期；ACME 根目录需由部署者创建。模板里的 CPU/内存限制仍需持续结合实际负载评估，不能从一次合成验证推断长期容量。这里没有一键覆盖服务器的安装脚本。
+旧实例在该批次通过 `nginx -t`、两个科研 unit 的 `systemd-analyze verify`、真实 HTTPS 协作、10 MiB 附件、服务重启和隔离恢复检查。模板保留 HTTP-01 路径以供证书续期。
 
 ## Android 个人助理提醒
 

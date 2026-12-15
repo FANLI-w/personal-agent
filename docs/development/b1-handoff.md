@@ -1,5 +1,7 @@
 # B1 人的协作：服务联调包
 
+> 早期阶段交接记录。当前版本和开发入口见[当前状态](../current-state.md)及[开发索引](README.md)。
+
 基线 `f00f43c6b3610d3d67083eca9864ef66f616da92`，分支 `backend/b1-collaboration`。从 G0 组合基线建立独立 worktree；G0 旧报告中的 F0-01 未关闭是历史记录，不是当前阻塞。
 
 契约 **0.2.0**：独立提交 `44deea7b245081fe090767f33830f4d83a26a41e`，包 `@research-agent-platform/contracts`。源 Schema、[OpenAPI](../../packages/contracts/openapi.json)、[13 个语义场景和全部端点样例](../../packages/contracts/examples.json)、[协议](../../packages/contracts/protocol.md)同源。服务实现起点 `1c762ae62f805473cb00434e5bf091179b0c0ed7`；最终采用提交见阶段报告及后续修正，不能只拿早期服务提交冒称最终验证。
