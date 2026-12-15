@@ -4006,3 +4006,10 @@ HTTP 回归通过真实上传接口和正常附件回复，使用截图原话创
 - 开发分支 codex/owner-v1-p2 在 #369 的 5bdaedd0 上提交 6836deae。个人偏好新旧接口共享版本、候选确认、别名处理和来源复核。普通聊天跟踪实际引用的话题条目，整理器过滤不可见条目并拒绝隐藏编号。未改数据库结构。部署基线沿用 Windows 1.0.29、广州 7fa47c2a、契约 0.68.0，未部署。
 - 首轮 CI 有 4 项失败，涉及旧表断言和测试登录导致原会话失效。修正测试后偏好兼容与反馈 39 项通过、桌面工作台上下文 9 项通过。最终 pnpm run ci 通过，契约 0.69.0，Vitest 109 个文件、1463 项通过、1 项跳过。证据保存在本地运行目录 owner-v1-p2 下的 ci.log、ci-final.log、deepchat-owner-v1-p2-pref-suite.log 和 native.log。
 - 使用合成数据和本地 HTTP、SQLite。Harness 仅验证默认构建、类型与缺凭据边界。未跑真实模型、安装版或物理合表。旧回复缺少新增的来源标记。工作台显式引用与跨话题整理的撤回传播仍待核实，见[权限核对](development/owner-permissions.md)和[迁移说明](development/personal-preference-migration.md)。
+
+## 2026-12-15 · 1.0.30 发版与广州切换
+
+- #369 合并为 477a4c0a，#370 为 82c579bb，#371 为 61b64da1。#371 合并时 Windows 全量检查仍在运行，正式公开前已通过。Windows Actions 49443645993 与本机打包树一致，远程产物下载中断，采用本机 3df6ee4a 构建。未签名安装器共 425324214 字节，SHA-256 为 be2322858e1b05c3b9324f07bd86916dc4c206d82039f026d6f82d5f805df47a。NSIS 解包、差分重建和隔离启动通过，启动日志有 electron-log 重复初始化提示。
+- 广州候选镜像专项 263 项通过、1 项跳过，055 双镜像兼容演练通过。原库快照及恢复副本比对通过，148 张表一致。API 与 worker 共用 82c579bb 构建的 395bd5ae66c2 镜像，规则启用，worker 运行中、重启 0，内外网就绪 200、契约 0.69.0，匿名访问受保护接口返回 401。
+- GitHub Latest、标签和四项资产核对通过。官网切换初次探测遇到 404，重试通过，源站重建安装包摘要一致。合并公网核验两次超时，分开核验发布与站点均通过。两个下载入口各比对四处字节范围，旧 Windows 与 Android 下载均返回 200。证据位于本地运行目录 deepchat-release-1.0.30 的 windows、backend、site-stage 下，含 verified-canonical-assets.json 和 public-1.0.30-release.json、public-1.0.30-site.json。
+- 未实测覆盖安装、自动升级及真实模型。后续复测工作台引用旧回复与跨话题转写来源撤回。规则开启的旧测试差异见此前 P0/P1 记录。
