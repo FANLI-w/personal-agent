@@ -183,8 +183,9 @@ function ordinaryOwnerPrompt(s: ChatService, group: Conversation, turn: AgentTur
     preferences.push(preference)
     if (!fits(serialize())) preferences.pop()
   }
-  const topic = topicReference(s, turn.agentContactId, group.kind,
-    { now, conversationId: group.id, sequence: input.inputSequence, query })?.topic
+  const reference = topicReference(s, turn.agentContactId, group.kind,
+    { now, conversationId: group.id, sequence: input.inputSequence, query })
+  const topic = reference?.topic
   const attachTopic = (prompt: string) => JSON.stringify({ ...JSON.parse(prompt), currentTopic: topic })
   const currentTopic = topic && fits(attachTopic(serialize())) ? topic : undefined
   const render = () => currentTopic ? attachTopic(serialize()) : serialize()
@@ -207,8 +208,9 @@ function ordinaryOwnerPrompt(s: ChatService, group: Conversation, turn: AgentTur
     if (!fits(render())) messages = previous
   }
   delete input.relationshipTopicIds
-  if (currentTopic) {
+  if (currentTopic && reference?.entrySnapshot) {
     input.relationshipTopicIds = [currentTopic.id]
+    input.topicEntrySnapshot = reference.entrySnapshot
     console.log(`${topicReceipt(currentTopic)} index=off conversation=${group.id}`)
   }
   if (preferences.length) console.log(`CHAT_MEMORY conversation=${group.id} ${lifecycleReceipt({ preference: preferences.length, turn: 1 })} omitted=${personal.omitted || preferences.length < personal.records.length}`)
@@ -311,6 +313,10 @@ export class ChatWorker {
       const row = this.db.prepare("SELECT * FROM chat_turns WHERE status='queued' AND (json_extract(request_json,'$.continuous.dueAt') IS NULL OR json_extract(request_json,'$.continuous.dueAt')<=?) ORDER BY rowid LIMIT 1").get(this.clock())
       if (!row) return null
       const s = service(this.db, String(row.owner_id), this.config,String(row.id)), { turn, input, group } = s.checkTurnInput(String(row.id))
+      if (input.topicEntrySnapshot) {
+        delete input.topicEntrySnapshot
+        delete input.relationshipTopicIds
+      }
       const consultation = input.consultationVersion !== undefined
       const workbenchText = input.assistantProjectEntry ? currentTurnText(s, turn.id) : ''
       const workbenchRequest = workbenchText && !explicitTodoDestination(workbenchText) && (!input.personalFileDelegation || usesFileCollaborationPath(workbenchText))
@@ -495,7 +501,7 @@ export class ChatWorker {
       input.agentContextFingerprint=agentContext.fingerprint
       this.db.prepare('UPDATE chat_turns SET request_json=? WHERE id=?').run(JSON.stringify(input),turn.id)
       const habits = !consultation && (group.kind === 'group' || !personal.fingerprint)
-        ? currentHabit(this.db, s.c.actor.id, group.kind === 'group' ? group.id : '').content : ''
+        ? currentHabit(this.db, s.c.actor.id, group.kind === 'group' ? group.id : '', s).content : ''
       const contactColumns=['id','displayName','identity','availability','profile']
       const selectedTasks=input.context.filter(ref=>ref.kind==='task').map(ref=>s.c.task(ref.ref.id))
       let conversationSystem=group.kind==='group'?groupAssistantSystem:input.dailyChat?dailyChatSystem:chatModelSystem({group:group.kind==='personal'&&agentContext.agent.profile.role==='coordinator',inviteContact:false,inviteTask:false,runTask:false})
@@ -644,7 +650,9 @@ export class ChatWorker {
           const withTopic=JSON.stringify({...JSON.parse(prompt),currentTopic:reference.topic})
           const topicInstructions=system+'\n'+topicSystem
           if(withTopic.length<=100000&&input.budget.maxTokens-chatInputTokenBound(topicInstructions,withTopic)>=chatReplyTokenReserve(system,prompt,input.budget.maxTokens)){
-            prompt=withTopic;system=topicInstructions;input.relationshipTopicIds=[reference.topic.id];console.log(`${topicReceipt(reference.topic)} index=${indexWanted?'on':'off'} conversation=${group.id}`)
+            prompt=withTopic;system=topicInstructions;input.relationshipTopicIds=[reference.topic.id]
+            input.topicEntrySnapshot=reference.entrySnapshot
+            console.log(`${topicReceipt(reference.topic)} index=${indexWanted?'on':'off'} conversation=${group.id}`)
           }
         }
         if(reference?.index){
@@ -691,6 +699,7 @@ export class ChatWorker {
               todoOnly=true;assistantStickers=false;detailedPersona=undefined
               delete input.projectEntryInventory;delete input.librarySnapshot;delete input.libraryRead;delete input.memoryContextSources
               delete input.scopedMemoryRefs;delete input.relationshipMemorySources;delete input.relationshipTopicIds
+              delete input.topicEntrySnapshot
               saveDialogueSelection(s,turn.id,input,{messages:currentMessages,notes:{method:'source_quotes',scope:'current_conversation',summary:[],recalled:[]},tasks:[]},currentMessages.length<input.inputSequence)
             }else{
               context=previous.context;todoSystem=previous.todoSystem;inventory.tasks=previous.tasks;inventory.sources=previous.sources
@@ -738,6 +747,18 @@ export class ChatWorker {
       const inputTokenBound=chatInputTokenBound(system,prompt),remainingOutput=input.budget.maxTokens-inputTokenBound
       const missingTodoProtocol=todoProtocolRequired&&!input.personalTodos
       const admitted=!missingTodoProtocol && prompt.length <= (input.skill?256000:100000) && remainingOutput>=(input.intakeOutputLimitRecovery?1024:64)
+      delete input.topicReplyEntryIds
+      const entryIds = new Set(input.topicEntrySnapshot?.entryIds)
+      if (input.dialogueSources?.length) {
+        // A reply can repeat a topic entry received in an earlier turn's reply.
+        const inherited = this.db.prepare(`SELECT DISTINCT entry.value FROM json_each(?) source
+          JOIN chat_messages message ON message.id=source.value AND json_extract(message.document,'$.origin')='model'
+          JOIN chat_turns turn ON turn.id=json_extract(message.document,'$.turnId') AND turn.owner_id=?
+          JOIN json_each(turn.request_json,'$.topicReplyEntryIds') entry`)
+          .all(JSON.stringify(input.dialogueSources.map(source => source.id)), s.c.actor.id)
+        for (const row of inherited) entryIds.add(String(row.value))
+      }
+      if (entryIds.size) input.topicReplyEntryIds = [...entryIds]
       // Counts only, private to the requester-side runtime. Never copy prompt,
       // quoted text, model output, keys or other members' private receipts.
       input.modelInputDiagnostic={budgetMaxTokens:input.budget.maxTokens,inputTokenBound,maxOutputTokens:admitted?Math.min(4096,remainingOutput):0,admitted}

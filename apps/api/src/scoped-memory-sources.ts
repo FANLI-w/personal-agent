@@ -5,7 +5,7 @@ import type { ChatService } from './chat.js'
 import type { Config } from './config.js'
 import { ApiError } from './errors.js'
 import { isResearchDecision, relationshipSourcesCurrent, topicRelationshipSourcesCurrent } from './assistant-relationship-memory.js'
-import { readPersonalPreferences } from './personal-preferences.js'
+import { preferenceSourceCurrent, readPersonalPreferences } from './personal-preferences.js'
 import { appendMemoryEvents, readMemoryVersions, type MemoryEvent, type MemoryScope } from './scoped-memory-store.js'
 import { activeTopicBody, topicEntries } from './topic-store.js'
 
@@ -146,13 +146,7 @@ export function memorySourceCurrent(s: ChatService, scope: MemoryScope, event: M
   if (source.kind === 'preference' || source.kind === 'assistant_preference') {
     const current = readPersonalPreferences(s.db, owner).effective.find(row => row.id === source.id &&
       row.store === (source.kind === 'preference' ? 'personal' : 'assistant_personal'))
-    if (current?.status !== 'confirmed' || current.version !== event.version) return false
-    if (source.kind === 'preference') {
-      const row = s.db.prepare('SELECT source_message_id FROM personal_memories WHERE id=? AND member_id=?').get(source.id, owner)
-      return !row?.source_message_id || privateSourceCurrent(s, 'message', row.source_message_id)
-    }
-    const row = s.db.prepare('SELECT source_kind,source_id FROM assistant_memories WHERE id=? AND owner_id=?').get(source.id, owner)
-    return !!row && privateSourceCurrent(s, row.source_kind, row.source_id)
+    return current?.status === 'confirmed' && current.version === event.version && preferenceSourceCurrent(s, current)
   }
   if (source.kind === 'relationship') {
     const row = s.db.prepare('SELECT assistant_id,status FROM assistant_relationship_memories WHERE id=? AND owner_id=?').get(source.id, owner)

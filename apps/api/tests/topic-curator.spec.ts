@@ -448,6 +448,56 @@ it('drops a topic update when its source is withdrawn while the model is running
   expect(f.readTopic().entries).toEqual([])
 })
 
+it('drops curator patches when an individual entry loses its source and keeps the remaining short IDs stable', { timeout: 30000 }, async () => {
+  const f = await fixture()
+  const source = f.message('原始合成消息', 'human')
+  const withdrawn = 'WITHDRAWN_TOPIC_ENTRY'
+  const retained = 'READABLE_TOPIC_ENTRY'
+  const saved = f.call('updateAssistantTopic', { expectedVersion: 1, add: [
+    { section: 'next', text: withdrawn, sourceMessageId: source.id },
+    { section: 'next', text: retained },
+  ] }, f.topic.id).data
+  const run = async (call: ModelCall) => {
+    const turnId = f.queue()
+    expect(await new TopicCuratorWorker(f.db, f.config, Date.now, call).tick()).toBe(true)
+    return f.job(turnId)
+  }
+  const lost = await run(async input => {
+    const { currentTopic } = JSON.parse(input.prompt)
+    expect(currentTopic.entries).toEqual([
+      { id: 'n1', section: 'next', text: withdrawn },
+      { id: 'n2', section: 'next', text: retained },
+    ])
+    transaction(f.db, () => f.service.run('withdrawChatMessage', {
+      params: { id: f.conversation.id, messageId: source.id }, body: { expectedVersion: 1 },
+      query: {}, headers: { 'Idempotency-Key': randomUUID() },
+    }))
+    return result({ action: 'update_topic', topicId: f.topic.id, baseVersion: saved.version,
+      body: { retire: [{ id: 'n2', resolution: 'done' }] } })
+  })
+  expect(JSON.parse(lost.result_json!)).toMatchObject({ action: 'stale' })
+  expect(f.current().version).toBe(saved.version)
+
+  const guess = await run(async input => {
+    expect(JSON.parse(input.prompt).currentTopic.entries).toEqual([{ id: 'n2', section: 'next', text: retained }])
+    expect(input.prompt).not.toContain(withdrawn)
+    return result({ action: 'update_topic', topicId: f.topic.id, baseVersion: saved.version,
+      body: { replace: [{ id: 'n1', text: 'UNAUTHORIZED_EDIT' }] } })
+  })
+  expect(guess).toMatchObject({ status: 'failed', failure: 'CURATOR_APPLY_FAILED' })
+  expect(f.current().version).toBe(saved.version)
+
+  const valid = await run(async input => {
+    expect(JSON.parse(input.prompt).currentTopic.entries).toEqual([{ id: 'n2', section: 'next', text: retained }])
+    return result({ action: 'update_topic', topicId: f.topic.id, baseVersion: saved.version,
+      body: { retire: [{ id: 'n2', resolution: 'done' }] } })
+  })
+  expect(JSON.parse(valid.result_json!)).toMatchObject({ action: 'update_topic', version: saved.version + 1 })
+  expect(f.readTopic().entries).toEqual([expect.objectContaining({ text: retained, status: 'resolved' })])
+  expect(f.db.prepare('SELECT text,status FROM assistant_topic_entries WHERE source_id=?').get(source.id))
+    .toMatchObject({ text: withdrawn, status: 'active' })
+})
+
 it('fails invalid model output and unavailable models without touching the topic', { timeout: 30000 }, async () => {
   const f = await fixture(), turnId = f.queue()
   expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async () => ({ text: 'not json', failure: null, inputTokens: 1, outputTokens: 1, elapsedMs: 1 })).tick()).toBe(true)

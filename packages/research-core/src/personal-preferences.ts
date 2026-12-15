@@ -6,13 +6,16 @@ export function preferenceTopicKey(topic: string) {
     .trim()
     .replace(/\s+/g, " ")
     .toLocaleLowerCase();
-  const aliases: Record<string, string> = {
-    回答方式: "回复方式",
-    回复风格: "回复方式",
-    回答风格: "回复方式",
-    名字: "称呼",
-  };
-  return aliases[normalized] ?? normalized;
+  switch (normalized) {
+    case "回答方式":
+    case "回复风格":
+    case "回答风格":
+      return "回复方式";
+    case "名字":
+      return "称呼";
+    default:
+      return normalized;
+  }
 }
 
 export function effectivePersonalPreferences<

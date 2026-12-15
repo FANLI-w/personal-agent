@@ -6,11 +6,10 @@ import { ChatService, type TurnInput } from './chat.js'
 import { isMessageRetracted } from './chat-message-actions.js'
 import { callHarness, serviceFor, type ModelCall } from './execution-worker.js'
 import { ApiError } from './errors.js'
-import { applyTopicPatch, createTopic, pauseActiveTopic } from './assistant-topics.js'
+import { applyTopicPatch, createTopic, curatorTopicEntries, pauseActiveTopic } from './assistant-topics.js'
 import { personalModelKey, personalModelRuntime } from './personal-models.js'
 import { curatorSystem } from './topic-curator-prompt.js'
-import { topicEntries } from './topic-store.js'
-import { displayIds, TopicVerbPatch } from './topic-patch.js'
+import { TopicVerbPatch } from './topic-patch.js'
 import { applyRelationshipCuration, expireRelationshipMemories, privateRelationshipMessage, relationshipCuratorInput, relationshipCuratorSystem, topicRelationshipSourcesCurrent, trackTopicRelationshipSources } from './assistant-relationship-memory.js'
 import { applyOutreachCuration, expireOutreachDrafts, outreachCuratorInput, outreachCuratorSystem } from './assistant-outreach.js'
 import { waitForWorkerDatabase } from './worker-database.js'
@@ -160,7 +159,7 @@ export class TopicCuratorWorker {
     const currentTopic = topic && topicRelationshipSourcesCurrent(service, topic.id)
       ? {
           ...topic,
-          entries: Array.from(displayIds(topicEntries(service.db, topic.id)), ([id, { section, text }]) => ({ id, section, text })),
+          entries: curatorTopicEntries(service, topic.id).map(([id, { section, text }]) => ({ id, section, text })),
         }
       : null
     const currentIds = (request.continuous?.messageIds ?? [input.id]).slice(-9)

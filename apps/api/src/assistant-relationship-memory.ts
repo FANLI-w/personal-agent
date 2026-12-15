@@ -10,6 +10,7 @@ import { chatInputTokenBound, chatReplyTokenReserve } from './chat-model-input.j
 import { relatedScore } from './dialogue-context.js'
 import { fail } from './errors.js'
 import { assistantProactiveSettings } from './assistant-greetings.js'
+import { topicReplyEntriesCurrent } from './assistant-topics.js'
 
 type Kind = z.infer<typeof AssistantRelationshipMemoryKind>
 type Row = {
@@ -427,6 +428,7 @@ export function relationshipDerivedContextCurrent(s: ChatService, input: TurnInp
     .get(JSON.stringify(input.dialogueSources.map(source => source.id)), s.c.actor.id)
   return !suppressed &&
     (!input.relationshipMemorySources || relationshipSourcesCurrent(s, input.relationshipMemorySources)) &&
+    (!input.topicReplyEntryIds?.length || topicReplyEntriesCurrent(s, input.topicReplyEntryIds)) &&
     !input.relationshipTopicIds?.some(id => !topicPromptSourcesCurrent(s, id))
 }
 

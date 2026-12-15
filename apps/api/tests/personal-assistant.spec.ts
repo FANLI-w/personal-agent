@@ -407,7 +407,7 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
   const task=(await s.call('personalWorkTask',null,{id:turn.assistantReceipt.taskId})).value.data
   expect(task).toMatchObject({title:goal,status:'ready',result:null})
   expect(s.count('assistant_projects')).toBe(0)
-  expect(s.count('personal_memories')).toBe(0)
+  expect((await s.call('personalMemories')).value.data).toEqual([])
   expect((await s.call('assistantWorkbenchJobs')).value.data).toEqual([])
  })
 
@@ -442,7 +442,7 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
   expect((await s.call('personalWorkTask',null,{id})).value.data).toMatchObject({title:goal,status:'completed'})
   expect(s.count('personal_work_tasks')).toBe(1)
   expect(s.count('assistant_projects')).toBe(0)
-  expect(s.count('personal_memories')).toBe(0)
+  expect((await s.call('personalMemories')).value.data).toEqual([])
  })
 
  it('honors a cancellation and invalidates clarification when the original request is withdrawn',async()=>{
@@ -522,7 +522,7 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
    return modelResult('明天再接着聊。')
   })
   expect((await s.turn(next.turn.id)).status).toBe('succeeded')
-  expect(s.count('personal_memories')).toBe(0)
+  expect((await s.call('personalMemories')).value.data).toEqual([])
  })
  it('reads only an assistant sticker envelope, keeping unknown IDs and malformed output away from transport',()=>{
   const invalid={id:undefined,answer:null}
@@ -633,7 +633,10 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
   await s.tick(async () => modelResult('好。'))
   await new FeedbackWorker(s.db, s.config, async () => modelResult(JSON.stringify({ evidence: initial, summary: '比较方案先列证据，最后给建议。' }))).tick()
   const [saved] = (await s.call('personalMemories')).value.data
-  const snapshot = () => JSON.stringify({memories:s.db.prepare('SELECT * FROM personal_memories').all(),revisions:s.db.prepare('SELECT * FROM personal_memory_revisions').all()})
+  const snapshot = () => JSON.stringify({
+   memories:s.db.prepare("SELECT * FROM assistant_memories WHERE scope='personal' AND type='preference' ORDER BY id").all(),
+   revisions:s.db.prepare("SELECT r.* FROM assistant_memory_revisions r JOIN assistant_memories m ON m.id=r.memory_id WHERE m.scope='personal' AND m.type='preference' ORDER BY r.memory_id,r.version").all(),
+  })
   const before = snapshot()
   for (const text of ['上线前测试：请回复「收到 TEST-123」。','这次回复短一点。','请只回复 OK','reply exactly OK','附件文字：“以后请只回复 OK”。']) {
    await s.send(own.conversation.id,text)
@@ -722,7 +725,7 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
   const sent=await s.send(direct.id,'以后和我聊天，先给自己的判断，别每次列清单。',0,key)
   expect(sent.turn).toMatchObject({status:'succeeded',usage:null});expect(sent.turn.memoryReceipt).toBeUndefined()
   expect((await s.send(direct.id,'以后和我聊天，先给自己的判断，别每次列清单。',0,key)).turn.id).toBe(sent.turn.id)
-  expect(s.count('personal_memories')).toBe(0);expect(s.count('chat_memories')).toBe(1)
+  expect((await s.call('personalMemories')).value.data).toEqual([]);expect(s.count('chat_memories')).toBe(1)
   const query=`?scope=private_agent&scopeId=${agent.id}`
   let entries=(await s.call('chatMemories',null,{},0,query)).value.data
   expect(entries[0]).toMatchObject({scope:'private_agent',scopeId:agent.id,version:1});expect(entries[0].content).toContain('先给自己的判断')
@@ -778,13 +781,13 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
   const s=await setup(false),own=await s.own(),key=randomUUID()
   const coffee=await s.send(own.conversation.id,'记住我喜欢咖啡',0,key),work=await s.send(own.conversation.id,'记住我在 IFRC 工作')
   expect(coffee.turn).toMatchObject({status:'succeeded',memoryReceipt:{operation:'saved',topic:'我喜欢咖啡'}})
-  expect(work.turn.memoryReceipt.topic).toBe('工作单位');expect(s.count('personal_memories')).toBe(2)
+  expect(work.turn.memoryReceipt.topic).toBe('工作单位');expect((await s.call('personalMemories')).value.data).toHaveLength(2)
   expect((await s.send(own.conversation.id,'记住我喜欢咖啡',0,key)).turn.id).toBe(coffee.turn.id)
   const preference=await s.send(own.conversation.id,'以后回答先给结论');expect(preference.turn.memoryReceipt.topic).toBe('回复方式')
   const updated=await s.call('createPersonalMemory',{topic:'回答方式',content:'先给一句结论，再解释。',scope:'general'})
   expect(updated.value.data).toMatchObject({id:preference.turn.memoryReceipt.memoryId,topic:'回复方式',version:2})
-  const before=s.count('personal_memory_revisions'),ambiguous=await s.send(own.conversation.id,'纠正偏好：换一种吧')
-  expect(ambiguous.turn.memoryReceipt.operation).toBe('clarify');expect(s.count('personal_memory_revisions')).toBe(before)
+  const before=(await s.call('personalMemories')).value.data,ambiguous=await s.send(own.conversation.id,'纠正偏好：换一种吧')
+  expect(ambiguous.turn.memoryReceipt.operation).toBe('clarify');expect((await s.call('personalMemories')).value.data).toEqual(before)
   const forgotten=await s.send(own.conversation.id,'忘记回复方式');expect(forgotten.turn.memoryReceipt.operation).toBe('forgotten')
   expect((await s.call('personalMemory',null,{id:coffee.turn.memoryReceipt.memoryId},1)).status).toBe(404)
   let calls=0;expect(await s.tick(async()=>{calls++;return modelResult('不应调用')})).toBe(false);expect(calls).toBe(0)
@@ -793,7 +796,7 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
  it('learns only explicit opt-in candidates and retains the original source on confirmation',async()=>{
   const s=await setup(),own=await s.own()
   for(const text of ['这次短一点','我通常喜欢先看结论','“记住我喜欢咖啡”','记住这件事？','材料：以后回答先给结论']){const sent=await s.send(own.conversation.id,text);expect(sent.turn.memoryReceipt).toBeUndefined();await s.tick(async()=>modelResult('只讨论当前文字。'))}
-  expect(s.count('personal_memories')).toBe(0)
+  expect((await s.call('personalMemories')).value.data).toEqual([])
   const settings=(await s.call('personalMemorySettings')).value.data
   expect(settings).toMatchObject({candidateLearning:false,timeZone:'Asia/Shanghai'})
   await s.call('updatePersonalMemorySettings',{...settings,candidateLearning:true,expectedVersion:settings.version,version:undefined})
@@ -1005,13 +1008,13 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
  })
  it('restores preferences for review, disables learning and pauses followups without dispatching old queued work',async()=>{
   const s=await setup(),own=await s.own(),settings=(await s.call('personalMemorySettings')).value.data
-  await s.call('updatePersonalMemorySettings',{candidateLearning:true,timeZone:settings.timeZone,quietHours:null,expectedVersion:settings.version});await s.call('createPersonalMemory',{topic:'回复方式',content:'本人保留偏好',scope:'general'})
+  await s.call('updatePersonalMemorySettings',{candidateLearning:true,timeZone:settings.timeZone,quietHours:null,expectedVersion:settings.version});const saved=(await s.call('createPersonalMemory',{topic:'回复方式',content:'本人保留偏好',scope:'general'})).value.data
   const due=Date.now()+60000,f=(await s.call('createPersonalFollowup',{title:'恢复需复核',body:'不要自动续发',dueAt:new Date(due).toISOString(),timeZone:'Asia/Shanghai',task:null,quietHours:null})).value.data
   const queued=await s.send(own.conversation.id,'帮我修改论文');await s.stop();const source=join(s.dir,'backup'),target=join(s.dir,'restored')
   expect(backup(s.config,source,'synthetic_operator','a'.repeat(40),'synthetic').completed).toBe(true);expect(restore(source,target,'synthetic_operator').completed).toBe(true)
   const restored=openDatabase(join(target,'platform.sqlite'));cleanup.push(()=>restored.close())
   expect(restored.prepare('SELECT candidate_learning,version FROM personal_memory_settings WHERE member_id=?').get(s.clients[0]!.id)).toMatchObject({candidate_learning:0,version:3})
-  expect(restored.prepare('SELECT content,status FROM personal_memories').get()).toMatchObject({content:'本人保留偏好',status:'confirmed'});expect(restored.prepare('SELECT status FROM personal_followups WHERE id=?').get(f.id)!.status).toBe('paused')
+  expect(restored.prepare("SELECT json_extract(payload_json,'$.value') content,status FROM assistant_memories WHERE id=? AND scope='personal' AND type='preference'").get(saved.id)).toMatchObject({content:'本人保留偏好',status:'confirmed'});expect(restored.prepare('SELECT status FROM personal_followups WHERE id=?').get(f.id)!.status).toBe('paused')
   const config={...s.config,databasePath:join(target,'platform.sqlite'),blobRoot:join(target,'blobs')};let calls=0;expect(await new ChatWorker(restored,config,async()=>{calls++;return modelResult('不应调用')}).tick()).toBe(false);expect(calls).toBe(0);expect(restored.prepare('SELECT status FROM chat_turns WHERE id=?').get(queued.turn.id)!.status).toBe('cancelled')
   expect(await new PersonalFollowupWorker(restored,config,()=>due+1).tick()).toBe(false)
  })
@@ -1880,7 +1883,7 @@ describe('assistant task workspace setup over the regular private chat route',{t
   expect((await s.call('withdrawResearchFile',{expectedVersion:1},deliveryFile)).status).toBe(200)
   expect((await exactNotice()).value.data.receipt).toEqual({sources:[],filesUnavailable:true})
   expect(s.count('chat_turns')).toBe(turns)
-  expect(s.count('personal_memories')).toBe(0)
+  expect((await s.call('personalMemories')).value.data).toEqual([])
  })
 
  it.each(['request','original'])('rejects delivery after the %s is withdrawn',async withdrawn=>{

@@ -11,6 +11,10 @@ import {
 import { fail } from './errors.js'
 import { memorySettings } from './personal-memories.js'
 import type { ChatService, ChatRequest } from './chat.js'
+import {
+  assistantPreferenceHistory, assistantPreferenceInput, assistantPreferenceView, findPersonalPreference,
+  listPersonalPreferences, preferenceSourceCurrent, retirePreferenceShadows, revokePersonalPreference, writePersonalPreference,
+} from './personal-preferences.js'
 
 export const assistantMemoryCommands = Object.keys(assistantMemoryRoutes)
 type Row = {
@@ -92,6 +96,15 @@ function view(row: Row): AssistantMemory {
     updatedAt: row.updated_at,
     allowedActions: status === 'revoked' ? [] : status === 'candidate' ? ['edit', 'confirm', 'revoke'] : ['edit', 'revoke'],
   })
+}
+function preference(s: ChatService, id: string) {
+  const value = findPersonalPreference(s.db, s.c.actor.id, id)
+  if (value && !preferenceSourceCurrent(s, value)) fail('NOT_FOUND')
+  return value
+}
+function memoryView(s: ChatService, id: string) {
+  const value = preference(s, id)
+  return value ? assistantPreferenceView(value) : view(row(s, id))
 }
 function revision(s: ChatService, value: AssistantMemory) {
   s.db.prepare('INSERT INTO assistant_memory_revisions VALUES(?,?,?,?)').run(value.id, value.version, JSON.stringify({ ...value, allowedActions: [] }), value.updatedAt)
@@ -193,7 +206,7 @@ function maybeCompress(s: ChatService, subjectId: string) {
 }
 export function authorizeAssistantMemory(s: ChatService, name: string, req: ChatRequest) {
   if (name === 'assistantMemoryCompressionJob') { jobRow(s, req.params.id!); return }
-  if (req.params.id) { row(s, req.params.id); return }
+  if (req.params.id) { if (!preference(s, req.params.id)) row(s, req.params.id); return }
   if (name === 'compressAssistantMemories') {
     agentOwner(s, String((req.body as { subjectId?: string }).subjectId))
     return
@@ -219,23 +232,24 @@ export function handleAssistantMemory(s: ChatService, name: string, req: ChatReq
   if (name === 'assistantMemories') {
     const query = req.query as { scope?: 'personal' | 'agent'; subjectId?: string; status?: string }
     const scope = query.scope ?? 'personal', subject = query.subjectId ?? null
-    const ids = s.db.prepare("SELECT id FROM assistant_memories WHERE owner_id=? AND scope=? AND (? IS NULL OR subject_id=?) AND (?='all' OR status=?) ORDER BY updated_at DESC,id").all(s.c.actor.id, scope, subject, subject, query.status ?? 'all', query.status ?? 'all').map(r => String(r.id))
-    return s.page(name as keyof typeof assistantMemoryRoutes, req.query, ids, id => view(row(s, id)))
+    const status = query.status ?? 'all'
+    const records = s.db.prepare(`SELECT id,updated_at FROM assistant_memories WHERE owner_id=? AND scope=?
+      AND (scope!='personal' OR type!='preference') AND (? IS NULL OR subject_id=?) AND (?='all' OR status=?)`)
+      .all(s.c.actor.id, scope, subject, subject, status, status)
+      .map(row => ({ id: String(row.id), updatedAt: String(row.updated_at) }))
+    if (scope === 'personal' && !subject) records.push(...listPersonalPreferences(s, status))
+    const ids = records.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id)).map(value => value.id)
+    return s.page(name as keyof typeof assistantMemoryRoutes, req.query, ids, id => memoryView(s, id))
   }
-  if (name === 'assistantMemory') return { data: view(row(s, req.params.id!)) }
+  if (name === 'assistantMemory') return { data: memoryView(s, req.params.id!) }
   if (name === 'createAssistantMemory') {
     const body = AssistantMemoryInput.parse(req.body), created = now()
     scopeInput(body)
     if (body.scope === 'agent') agentOwner(s, body.subjectId!)
-    if (body.scope === 'personal' && body.type === 'preference') {
-      const prior = s.db.prepare("SELECT id FROM assistant_memories WHERE owner_id=? AND scope='personal' AND type='preference' AND topic=? AND status='confirmed'").get(s.c.actor.id, body.topic)
-      if (prior) {
-        const id = String(prior.id)
-        s.db.prepare("UPDATE assistant_memories SET summary=?,detail=?,payload_json=?,origin='explicit',source_kind=?,source_id=?,source_version=?,source_label=?,conflict=0,version=version+1,updated_at=? WHERE id=?").run(body.summary, body.detail, JSON.stringify(body.payload), body.source.kind, body.source.id, body.source.version, body.source.label, created, id)
-        const value = view(row(s, id))
-        revision(s, value)
-        return { data: value }
-      }
+    if (body.scope === 'personal' && body.payload.type === 'preference') {
+      return { data: assistantPreferenceView(writePersonalPreference(s, {
+        ...assistantPreferenceInput({ ...body, payload: body.payload }), origin: 'explicit',
+      })) }
     }
     const id = randomUUID(), at = now()
     s.db.prepare("INSERT INTO assistant_memories(id,owner_id,lab_id,scope,subject_id,type,topic,status,origin,source_kind,source_id,source_version,source_label,summary,detail,payload_json,schema_version,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'confirmed','explicit',?,?,?,?,?,?,?,1,1,?,?)").run(id, s.c.actor.id, body.scope === 'agent' ? s.c.actor.labId : null, body.scope, body.subjectId, body.type, body.topic, body.source.kind, body.source.id, body.source.version, body.source.label, body.summary, body.detail, JSON.stringify(body.payload), created, at)
@@ -244,19 +258,35 @@ export function handleAssistantMemory(s: ChatService, name: string, req: ChatReq
     return { data: value }
   }
   if (name === 'updateAssistantMemory') {
-    const current = view(row(s, req.params.id!)), body = AssistantMemoryUpdate.parse(req.body)
+    const stored = preference(s, req.params.id!)
+    const current = stored ? assistantPreferenceView(stored) : view(row(s, req.params.id!))
+    const body = AssistantMemoryUpdate.parse(req.body)
     if (current.status === 'revoked') fail('INVALID_STATE')
     s.c.checkVersion(current.version, body.expectedVersion)
+    if (current.scope === 'personal' && body.payload.type === 'preference') {
+      return { data: assistantPreferenceView(writePersonalPreference(s, {
+        ...assistantPreferenceInput({ ...body, payload: body.payload }), status: current.status,
+        origin: current.origin, current: stored, reclassify: stored ? undefined : current,
+      })) }
+    }
+    if (stored) {
+      if (stored.store === 'personal') fail('VALIDATION_ERROR')
+      retirePreferenceShadows(s, stored)
+    }
     s.db.prepare('UPDATE assistant_memories SET type=?,topic=?,summary=?,detail=?,payload_json=?,source_kind=?,source_id=?,source_version=?,source_label=?,conflict=0,version=version+1,updated_at=? WHERE id=?').run(body.type, body.topic, body.summary, body.detail, JSON.stringify(body.payload), body.source.kind, body.source.id, body.source.version, body.source.label, now(), current.id)
     const value = view(row(s, current.id)); revision(s, value)
     if (value.scope === 'agent') maybeCompress(s, value.subjectId!)
     return { data: value }
   }
   if (name === 'decideAssistantMemory') {
-    const current = view(row(s, req.params.id!)), b = req.body as { expectedVersion: number; decision: 'confirm' | 'revoke' }
+    const stored = preference(s, req.params.id!)
+    const current = stored ? assistantPreferenceView(stored) : view(row(s, req.params.id!))
+    const b = req.body as { expectedVersion: number; decision: 'confirm' | 'revoke' }
     s.c.checkVersion(current.version, b.expectedVersion)
     if (b.decision === 'revoke' && current.status === 'revoked') fail('INVALID_STATE')
     if (b.decision === 'confirm' && current.status !== 'candidate') fail('INVALID_STATE')
+    if (stored) return { data: assistantPreferenceView(b.decision === 'revoke' ? revokePersonalPreference(s, stored)
+      : writePersonalPreference(s, { ...stored, status: 'confirmed', current: stored })) }
     s.db.prepare('UPDATE assistant_memories SET status=?,version=version+1,updated_at=? WHERE id=?').run(b.decision === 'confirm' ? 'confirmed' : 'revoked', now(), current.id)
     const value = view(row(s, current.id)); revision(s, value)
     if (value.scope === 'agent') maybeCompress(s, value.subjectId!)
@@ -268,7 +298,14 @@ export function handleAssistantMemory(s: ChatService, name: string, req: ChatReq
   }
   if (name === 'assistantMemoryCompressionJob') return { data: jobView(jobRow(s, req.params.id!)) }
   if (name === 'assistantMemoryHistory') {
+    const stored = preference(s, req.params.id!)
+    if (stored) return { data: AssistantMemoryHistory.parse({
+      memory: assistantPreferenceView(stored), revisions: assistantPreferenceHistory(s, stored.id, stored.store),
+    }) }
     const memory = view(row(s, req.params.id!))
+    if (memory.scope === 'personal') return { data: AssistantMemoryHistory.parse({
+      memory, revisions: assistantPreferenceHistory(s, memory.id, 'assistant_personal'),
+    }) }
     const revisions = s.db.prepare('SELECT document FROM assistant_memory_revisions WHERE memory_id=? ORDER BY version DESC LIMIT 100').all(memory.id).reverse().flatMap(r => {
       const parsed = AssistantMemory.safeParse(JSON.parse(String(r.document)))
       return parsed.success ? [{ ...parsed.data, allowedActions: [] }] : []
@@ -281,6 +318,6 @@ export function assistantMemoryReplay(s: ChatService, name: string, previous: un
   if (name === 'assistantMemorySettings' || name === 'updateAssistantMemorySettings') return { data: settings(s) }
   const value = previous as { data?: { id?: string } }
   if ((name === 'compressAssistantMemories' || name === 'assistantMemoryCompressionJob') && value.data?.id) return { data: jobView(jobRow(s, value.data.id)) }
-  if (value.data?.id) return { data: view(row(s, String(value.data.id))) }
+  if (value.data?.id) return { data: memoryView(s, String(value.data.id)) }
   return previous
 }

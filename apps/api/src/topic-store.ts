@@ -50,15 +50,25 @@ export function legacyTopicNotes(bodyJson: string): AssistantTopicBody['notes'] 
  * Ordering and caps live here so injection has one implementation: decisions and
  * constraints take the newest three, next and open questions the first three.
  */
-export function topicSlices(entries: readonly TopicEntryRow[]): TopicSlices {
+export function topicSliceRows<T extends TopicEntryRow>(entries: readonly T[]) {
   const active = (section: Section) => entries
     .filter(entry => entry.section === section && entry.status === 'active')
     .sort((left, right) => Number(left.position) - Number(right.position))
   return {
-    decisions: active('decision').slice(-3).map(entry => String(entry.text)),
-    constraints: active('constraint').slice(-3).map(entry => String(entry.text)),
-    next: active('next').slice(0, 3).map(entry => String(entry.text)),
-    openQuestions: active('open_question').slice(0, 3).map(entry => String(entry.text)),
+    decisions: active('decision').slice(-3),
+    constraints: active('constraint').slice(-3),
+    next: active('next').slice(0, 3),
+    openQuestions: active('open_question').slice(0, 3),
+  }
+}
+
+export function topicSlices(entries: readonly TopicEntryRow[]): TopicSlices {
+  const { decisions, constraints, next, openQuestions } = topicSliceRows(entries)
+  return {
+    decisions: decisions.map(entry => String(entry.text)),
+    constraints: constraints.map(entry => String(entry.text)),
+    next: next.map(entry => String(entry.text)),
+    openQuestions: openQuestions.map(entry => String(entry.text)),
   }
 }
 

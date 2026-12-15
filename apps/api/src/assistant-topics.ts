@@ -20,7 +20,7 @@ import { assertAllowed } from './subjects.js'
 import type { ChatService, ChatRequest } from './chat.js'
 import { relationshipSourceSuppressed, topicRelationshipSourcesCurrent } from './assistant-relationship-memory.js'
 import { isMessageRetracted } from './chat-message-actions.js'
-import { planTopicPatch, TopicVerbPatch } from './topic-patch.js'
+import { displayIds, planTopicPatch, TopicVerbPatch } from './topic-patch.js'
 import {
   activeTopicBody, legacyTopicProjection, legacyTopicNotes, normalizeEntryText, planLegacyTopicEntries,
   saveTopicEntries, topicBodyBytes, topicBodyLimit, topicEntries, type StoredEntry,
@@ -99,6 +99,22 @@ export function topicEntryVisibility(s: ChatService) {
   const entry = (value: StoredEntry) => value.status !== 'revoked' &&
     (value.source_kind !== 'message' || (!!value.source_id && message(value.source_id)))
   return { message, entry }
+}
+
+export function curatorTopicEntries(s: ChatService, topicId: string) {
+  const { entry } = topicEntryVisibility(s)
+  // Keep the planner's ordinals stable when a source is withdrawn.
+  return Array.from(displayIds(topicEntries(s.db, topicId))).filter(([, value]) => entry(value))
+}
+
+export function topicReplyEntriesCurrent(s: ChatService, ids: string[]) {
+  const rows = s.db.prepare(`SELECT entry.* FROM json_each(?) id
+    JOIN assistant_topic_entries entry ON entry.id=id.value
+    JOIN assistant_topics topic ON topic.id=entry.topic_id AND topic.owner_id=?`)
+    .all(JSON.stringify(ids), s.c.actor.id) as (StoredEntry & { topic_id: string })[]
+  return rows.length === ids.length &&
+    [...new Set(rows.map(row => row.topic_id))].every(id => topicRelationshipSourcesCurrent(s, id)) &&
+    rows.every(topicEntryVisibility(s).entry)
 }
 
 function topicVisibility(s: ChatService, id: string) {
@@ -286,6 +302,11 @@ export function applyTopicPatch(s: ChatService, patch: AssistantTopicPatch, subj
   if (patch.baseVersion !== undefined && current.version !== patch.baseVersion) fail('VERSION_CONFLICT')
   const parsed = TopicVerbPatch.safeParse(patch.body ?? {})
   if (!parsed.success) fail('VALIDATION_ERROR')
+  const targets = [...parsed.data.replace ?? [], ...parsed.data.retire ?? []]
+  if (targets.length) {
+    const visible = new Map(curatorTopicEntries(s, current.id))
+    if (targets.some(({ id }) => !visible.has(id))) fail('VALIDATION_ERROR')
+  }
   return applyVerbTopicPatch(s, current, patch, parsed.data, 'curator')
 }
 
