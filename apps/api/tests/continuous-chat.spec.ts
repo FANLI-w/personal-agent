@@ -34,8 +34,8 @@ async function setup({ownerPrompt=false,desktopFiles=false}={}){
  mkdirSync(config.blobRoot);const db=openDatabase(config.databasePath,true);migrate(db);clean.push(()=>db.close())
  let app=createServer(config),url=await app.listen({host:'127.0.0.1',port:0});clean.push(()=>app.close())
  const actors:{cookie:string;csrf:string;id:string;username:string}[]=[]
- const call=async(name:RouteName,body:unknown=null,id?:string,actor=0,key:string=randomUUID(),query?:URLSearchParams)=>{
-  const route=routes[name],response=await fetch(url+route.path.replace('{id}',id??'')+(query?`?${query}`:''),{method:route.method,headers:{origin:config.origin,'content-type':'application/json','idempotency-key':key,...(desktopFiles?{'x-acceptcat-file-delegation':'files-v1'}:{}),...(actors[actor]?{cookie:actors[actor]!.cookie,'x-csrf-token':actors[actor]!.csrf}:{})},...(route.method==='GET'?{}:{body:JSON.stringify(body)})})
+ const call=async(name:RouteName,body:unknown=null,id?:string,actor=0,key:string=randomUUID(),query?:URLSearchParams,messageId?:string)=>{
+  const route=routes[name],response=await fetch(url+route.path.replace('{id}',id??'').replace('{messageId}',messageId??'')+(query?`?${query}`:''),{method:route.method,headers:{origin:config.origin,'content-type':'application/json','idempotency-key':key,...(desktopFiles?{'x-acceptcat-file-delegation':'files-v1'}:{}),...(actors[actor]?{cookie:actors[actor]!.cookie,'x-csrf-token':actors[actor]!.csrf}:{})},...(route.method==='GET'?{}:{body:JSON.stringify(body)})})
   return {status:response.status,value:await response.json() as any,cookie:response.headers.get('set-cookie')?.split(';')[0]??''}
  }
  const password='12345678'
@@ -336,6 +336,97 @@ describe('continuous local chat: actual HTTP/SQLite, synthetic ModelCall only',{
   expect((await s.call('chatTurn',null,sent.value.data.turn.id,1)).value.data).toMatchObject({status:'succeeded'})
  })
 
+ it.each([true,false])('fences an ordinary reply if an injected topic entry loses its source (owner rules %s)', async ownerPrompt => {
+  const s=await setup({ownerPrompt,desktopFiles:true}),view=new URLSearchParams({view:'entries'})
+  // Source conversation is separate. A reply fenced here cannot depend on
+  // current-batch or same-conversation history withdrawal.
+  const specialist=(await s.call('createPersonalAgent',profile)).value.data
+  const direct=(await s.call('createDirectConversation',{contactId:specialist.id})).value.data
+  const original=await s.call('sendChatMessage',{text:'合成的独立来源'},direct.id)
+  expect(original.status).toBe(201)
+  const source=original.value.data.message
+  const hidden='WITHDRAWN_ENTRY_CANARY',visible='READABLE_ENTRY_CANARY'
+  const created=await s.call('createAssistantTopic',{assistantId:s.own.agent.id,title:'核对合成结论',summary:'验证逐条权限',
+   add:[{section:'decision',text:hidden,sourceMessageId:source.id},{section:'decision',text:visible}],
+  },undefined,0,randomUUID(),view)
+  expect(created.status,JSON.stringify(created.value)).toBe(201)
+  const topic=AssistantTopicWithEntries.parse(created.value.data)
+  const prior=await s.send('对照实验的样本如何编号？')
+  const ranPrior=await s.tick(async input=>{
+   expect(JSON.parse(input.prompt).currentTopic.decisions).toEqual([hidden,visible])
+   return result('上轮回复引用 '+hidden)
+  })
+  expect(ranPrior,JSON.stringify(await s.turn(prior.turn.id))).toBe(true)
+  expect(await s.turn(prior.turn.id)).toMatchObject({status:'succeeded'})
+  const edited=await s.call('updateAssistantTopic',{expectedVersion:topic.version,summary:'新版摘要'},topic.id)
+  expect(edited.status,JSON.stringify(edited.value)).toBe(200)
+  s.db.prepare('UPDATE assistant_topics SET last_active_at=? WHERE id=?').run(new Date(Date.now()-25*3600000).toISOString(),topic.id)
+  const inherited=await s.send('图表该用什么纵轴？')
+  expect(await s.tick(async input=>{
+   expect(JSON.parse(input.prompt).currentTopic).toBeUndefined()
+   expect(input.prompt).toContain('上轮回复引用 '+hidden)
+   return result('转述上轮的 '+hidden)
+  })).toBe(true)
+  expect(await s.turn(inherited.turn.id)).toMatchObject({status:'succeeded'})
+  s.db.prepare('UPDATE assistant_topics SET last_active_at=? WHERE id=?').run(new Date().toISOString(),topic.id)
+
+  const sent=await s.send('这个实验的采样间隔应该是多少？')
+  let prompt='',withdrawStatus=0,draftBeforeWithdrawal='',draftAfterWithdrawal=''
+  expect(await s.tick(async (input,_signal,_credential,onDelta)=>{
+   prompt=input.prompt
+   onDelta?.('草稿引用 '+hidden)
+   draftBeforeWithdrawal=(await s.progress(sent.turn.id)).text
+   const withdrawn=await s.call('withdrawChatMessage',{expectedVersion:1},direct.id,0,randomUUID(),undefined,source.id)
+   withdrawStatus=withdrawn.status
+   draftAfterWithdrawal=(await s.progress(sent.turn.id)).text
+   return result('不能发布已失去来源的结论。')
+  })).toBe(true)
+  expect(withdrawStatus).toBe(200)
+  expect(draftBeforeWithdrawal).toBe('草稿引用 '+hidden)
+  expect(draftAfterWithdrawal).toBe('')
+  expect(JSON.parse(prompt).currentTopic.decisions).toEqual([hidden,visible])
+  expect(prompt).toContain('上轮回复引用 '+hidden)
+  expect(prompt).toContain('转述上轮的 '+hidden)
+  const stopped=await s.turn(sent.turn.id)
+  expect(stopped).toMatchObject({status:'cancelled',failure:'INPUT_CHANGED',outputMessageId:null})
+  expect(stopped.allowedActions).not.toContain('retry')
+  const next=await s.send('图表如何呈现实验的采集条件？')
+  expect(await s.tick(async input=>{
+   expect(JSON.parse(input.prompt).currentTopic.decisions).toEqual([visible])
+   expect(input.prompt).not.toContain(hidden)
+   return result('保留仍可读取的合成结论。')
+  })).toBe(true)
+  expect(await s.turn(next.turn.id)).toMatchObject({status:'succeeded'})
+ })
+
+ it('retries an older turn with topic IDs and drops a late reply after an owner topic edit', async () => {
+  const s=await setup({ownerPrompt:true,desktopFiles:true})
+  const created=await s.call('createAssistantTopic',{assistantId:s.own.agent.id,title:'核对对照实验',summary:'最初摘要',
+   add:[{section:'decision',text:'先核对采集条件'}],
+  })
+  expect(created.status).toBe(201)
+  const topic=created.value.data
+  const sent=await s.send('两批样本的记录格式怎么统一？')
+  expect(await s.tick(async()=>result('',{failure:'MODEL_FAILED'}))).toBe(true)
+  const failed=await s.turn(sent.turn.id)
+  expect(failed).toMatchObject({status:'failed',failure:'MODEL_FAILED'})
+  s.db.prepare("UPDATE chat_turns SET request_json=json_remove(request_json,'$.topicEntrySnapshot','$.topicReplyEntryIds') WHERE id=?").run(sent.turn.id)
+  const retried=await s.call('retryChatTurn',{expectedVersion:failed.version,budget:{maxTokens:15000,maxSeconds:60}},sent.turn.id)
+  expect(retried.status,JSON.stringify(retried.value)).toBe(202)
+
+  let updateStatus=0
+  expect(await s.tick(async input=>{
+   expect(JSON.parse(input.prompt).currentTopic).toMatchObject({id:topic.id,version:topic.version,decisions:['先核对采集条件']})
+   const edited=await s.call('updateAssistantTopic',{expectedVersion:topic.version,summary:'新版摘要'},topic.id)
+   updateStatus=edited.status
+   return result('这条回答不能写回。')
+  })).toBe(true)
+  expect(updateStatus).toBe(200)
+  const stopped=await s.turn(retried.value.data.id)
+  expect(stopped).toMatchObject({status:'cancelled',failure:'INPUT_CHANGED',outputMessageId:null})
+  expect(stopped.allowedActions).not.toContain('retry')
+ })
+
  it('E6: gives the model the owner’s confirmed preferences from both stores', async () => {
   const s=await setup({ownerPrompt:true,desktopFiles:true})
   const log=captureChatLogs()
@@ -385,14 +476,14 @@ describe('continuous local chat: actual HTTP/SQLite, synthetic ModelCall only',{
   expect(await s.progress(sent.turn.id)).toMatchObject({phase:'final',text:reply})
  })
 
- it('E9 baseline: stores the original words through the legacy preference command without a model call', async () => {
+ it('E9 stores the original words as a confirmed personal preference without a model call', async () => {
   const s=await setup({ownerPrompt:true,desktopFiles:true})
   const log=captureChatLogs()
   const text='以后回答简短一点'
   const sent=await s.send(text)
   expect(sent.turn).toMatchObject({status:'succeeded',usage:null,memoryReceipt:{operation:'saved',topic:'回复方式',status:'confirmed'}})
-  expect(s.db.prepare('SELECT member_id,content,origin,source_message_id FROM personal_memories WHERE id=?').get(sent.turn.memoryReceipt.memoryId))
-   .toEqual({member_id:s.actors[0]!.id,content:text,origin:'explicit',source_message_id:sent.message.id})
+  expect(s.db.prepare("SELECT owner_id,json_extract(payload_json,'$.value') value,origin,source_kind,source_id FROM assistant_memories WHERE id=? AND scope='personal' AND type='preference'").get(sent.turn.memoryReceipt.memoryId))
+   .toEqual({owner_id:s.actors[0]!.id,value:text,origin:'explicit',source_kind:'message',source_id:sent.message.id})
   const output=s.db.prepare('SELECT document FROM chat_messages WHERE id=?').get(sent.turn.outputMessageId)
   expect(JSON.parse(String(output?.document))).toMatchObject({origin:'service',turnId:sent.turn.id})
   const model=vi.fn<ModelCall>(async()=>result('合成模型不应被调用。'))
@@ -400,7 +491,8 @@ describe('continuous local chat: actual HTTP/SQLite, synthetic ModelCall only',{
   expect(model).not.toHaveBeenCalled()
   expect(log).not.toHaveBeenCalledWith(expect.stringMatching(/^CHAT_PROMPT\b/))
   expect(s.count('chat_attempts')).toBe(0)
-  expect(s.count('assistant_memories')).toBe(0)
+  expect(s.count('assistant_memories')).toBe(1)
+  expect(s.count('personal_memories')).toBe(0)
   expect((await s.call('personalConversation',{})).value.data.agent.profile).toEqual(s.own.agent.profile)
  })
 

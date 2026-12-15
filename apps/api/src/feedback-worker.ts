@@ -76,7 +76,7 @@ export class FeedbackWorker {
     try {
       if (!learningCurrent(this.db, row)) { finish(); return true }
       const s = service()
-      const prior = currentHabit(this.db, row.member_id, row.scope)
+      const prior = currentHabit(this.db, row.member_id, row.scope, s)
       const text = readSource(s, row)?.trim()
       if (!text || !prior.writable || (!row.scope && !safeRelationshipText(text))) { finish(); return true }
       const feedback = reusablePreferenceFeedback(text.slice(0, 6000))
@@ -93,7 +93,7 @@ export class FeedbackWorker {
         if (!update || !feedback.includes(update.evidence) || update.summary === prior.content ||
             (!row.scope && !safeRelationshipText(update.summary))) { finish(); return }
         const current = service()
-        const latest = currentHabit(this.db, row.member_id, row.scope)
+        const latest = currentHabit(this.db, row.member_id, row.scope, current)
         if (this.db.prepare("SELECT 1 FROM chat_turns WHERE owner_id=? AND status IN ('queued','running') UNION ALL SELECT 1 FROM execution_jobs WHERE owner_id=? AND status IN ('queued','running') LIMIT 1").get(row.member_id, row.member_id)) {
           // Yield to new foreground work without consuming the model retry budget.
           this.db.prepare('UPDATE assistant_feedback SET attempts=?,available_at=? WHERE seq=? AND attempts=?').run(row.attempts, Date.now()+1000, row.seq, row.attempts+1)

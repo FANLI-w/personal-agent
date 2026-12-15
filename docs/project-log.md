@@ -4000,3 +4000,9 @@ HTTP 回归通过真实上传接口和正常附件回复，使用截图原话创
 - pnpm run ci 复跑通过，109 个文件、1449 项通过、1 项跳过。首次全仓检查的 CHAT1 数量断言仍为 119，已校正为 120 并核对新增 GET。话题与契约专项 38 项、桌面端专项 11 项通过。合成浏览器检查覆盖展开、刷新、失败清空、返回与旧服务兼容。
 - 额外用临时测试配置开启规则。原测试在修改前有 9 项失败，涉及旧提示词断言和协调预算等。中间版本扩大到 17 项，修复团队提议、返回格式、指定记忆回顾等问题后复查旧断言仍有 12 项失败，其中新增 3 项要求普通对话携带旧待办或项目协议。按新隔离边界另验这三种情形（含待办开关两种配置）4 项通过。最后三组专项 22、25、5 项通过，包含 Word 委托、HTML 回传、历史接续、资料检索和团队提议。旧断言对照结果单独保留，不能据此宣称所有规则开启组合通过。
 - 本地运行记录在 D:/deepseek-agent/.runtime/owner-v1-p01/，包括 ci.log、ci-final.log、personal-before.log、after.log、recheck-original.log、isolation.log、final-on.log、history-on.log 和 word-on.log。均为本地合成数据，默认 Harness 校验未调用真实模型。后续应实测更多自然表达、E6/E7 回复与已安装客户端。
+
+## 2026-12-15 · 本人私聊 P2
+
+- 开发分支 codex/owner-v1-p2 在 #369 的 5bdaedd0 上提交 6836deae。个人偏好新旧接口共享版本、候选确认、别名处理和来源复核。普通聊天跟踪实际引用的话题条目，整理器过滤不可见条目并拒绝隐藏编号。未改数据库结构。部署基线沿用 Windows 1.0.29、广州 7fa47c2a、契约 0.68.0，未部署。
+- 首轮 CI 有 4 项失败，涉及旧表断言和测试登录导致原会话失效。修正测试后偏好兼容与反馈 39 项通过、桌面工作台上下文 9 项通过。最终 pnpm run ci 通过，契约 0.69.0，Vitest 109 个文件、1463 项通过、1 项跳过。证据保存在本地运行目录 owner-v1-p2 下的 ci.log、ci-final.log、deepchat-owner-v1-p2-pref-suite.log 和 native.log。
+- 使用合成数据和本地 HTTP、SQLite。Harness 仅验证默认构建、类型与缺凭据边界。未跑真实模型、安装版或物理合表。旧回复缺少新增的来源标记。工作台显式引用与跨话题整理的撤回传播仍待核实，见[权限核对](development/owner-permissions.md)和[迁移说明](development/personal-preference-migration.md)。

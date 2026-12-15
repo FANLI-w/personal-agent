@@ -1,9 +1,10 @@
 import type { AssistantTopicState } from '@research-agent-platform/contracts'
 import type { ChatService } from './chat.js'
+import { hash } from './auth.js'
 import { chatInputTokenBound, chatReplyTokenReserve } from './chat-model-input.js'
 import { topicRelationshipSourcesCurrent } from './assistant-relationship-memory.js'
 import { topicEntryVisibility } from './assistant-topics.js'
-import { topicEntries, topicSlices, type StoredEntry, type TopicSlices } from './topic-store.js'
+import { topicEntries, topicSliceRows, type StoredEntry } from './topic-store.js'
 
 /**
  * The active topic is selected by lifecycle, not by similarity: one personal
@@ -35,7 +36,9 @@ const indexBudget = 1200
 
 export type TopicIndexEntry = { id: string; title: string; summary: string; state: Exclude<AssistantTopicState, 'closed'> }
 /** The index lists active and paused topics; the body, when present, is the expanded active one. */
-export type TopicReference = { topic?: TopicContext; index?: { entries: TopicIndexEntry[]; omitted: number } }
+export type TopicEntrySnapshot = { topicId: string; version: number; entriesFingerprint: string; entryIds: string[] }
+export type TopicReference = { index?: { entries: TopicIndexEntry[]; omitted: number } } &
+  ({ topic: TopicContext; entrySnapshot: TopicEntrySnapshot } | { topic?: undefined; entrySnapshot?: undefined })
 
 const personalAgent = (s: ChatService, assistantId: string) => {
   try {
@@ -47,20 +50,36 @@ const personalAgent = (s: ChatService, assistantId: string) => {
 type ActiveRow = { id: string; version: number; title: string; summary: string; context: string; last_active_at: string }
 const reviewPattern = /(?:之前|以前|上次|当时|回顾|为什么|定过|说过|决定)/
 
-const contextOf = (row: ActiveRow, entries: readonly StoredEntry[], detail: boolean, review: boolean): TopicContext => {
-  const slices: TopicSlices = detail ? topicSlices(entries) : { decisions: [], constraints: [], next: [], openQuestions: [] }
+function readableEntries(s: ChatService, topicId: string) {
+  return topicEntries(s.db, topicId).filter(topicEntryVisibility(s).entry)
+}
+
+export function topicEntrySnapshotCurrent(s: ChatService, assistantId: string, snapshot: TopicEntrySnapshot) {
+  const row = s.db.prepare("SELECT version FROM assistant_topics WHERE id=? AND owner_id=? AND assistant_id=? AND state='active'")
+    .get(snapshot.topicId, s.c.actor.id, assistantId)
+  return row?.version === snapshot.version &&
+    hash(JSON.stringify(readableEntries(s, snapshot.topicId))) === snapshot.entriesFingerprint
+}
+
+const contextOf = (row: ActiveRow, entries: readonly StoredEntry[], detail: boolean, review: boolean) => {
+  const { decisions, constraints, next, openQuestions } = topicSliceRows(detail ? entries : [])
   const resolved = review
-    ? entries.filter(entry => entry.status === 'resolved').sort((left, right) => Number(left.position) - Number(right.position)).slice(-2).map(entry => entry.text)
+    ? entries.filter(entry => entry.status === 'resolved').sort((left, right) => Number(left.position) - Number(right.position)).slice(-2)
     : []
-  return {
+  const texts = (rows: StoredEntry[]) => rows.map(entry => entry.text)
+  const context: TopicContext = {
     id: String(row.id),
     version: Number(row.version),
     title: String(row.title),
     summary: String(row.summary),
     context: String(row.context),
-    ...slices,
-    resolved,
+    decisions: texts(decisions),
+    constraints: texts(constraints),
+    next: texts(next),
+    openQuestions: texts(openQuestions),
+    resolved: texts(resolved),
   }
+  return { context, entryIds: [...decisions, ...constraints, ...next, ...openQuestions, ...resolved].map(entry => entry.id) }
 }
 
 /** The previous assistant turn's topic refs decide whether this turn continues the topic. */
@@ -102,7 +121,7 @@ export function topicReference(s: ChatService, assistantId: string, conversation
   if (conversationKind !== 'personal' || !personalAgent(s, assistantId)) return undefined
   const active = s.db.prepare("SELECT id,version,title,summary,context,last_active_at FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state='active'")
     .get(s.c.actor.id, assistantId) as ActiveRow | undefined
-  const reference: TopicReference = {}
+  let reference: TopicReference = {}
   if (active && topicRelationshipSourcesCurrent(s, active.id) && Date.parse(active.last_active_at) >= (options.now ?? Date.now()) - freshMs) {
     const auto = options.conversationId !== undefined && options.sequence !== undefined
     const review = auto && !!options.query && reviewPattern.test(options.query)
@@ -111,8 +130,10 @@ export function topicReference(s: ChatService, assistantId: string, conversation
     const continuation = auto
       ? !prior || Number(active.version) === 1 || prior.ids.includes(String(active.id)) || touched
       : true
-    const entries = topicEntries(s.db, active.id).filter(topicEntryVisibility(s).entry)
-    reference.topic = contextOf(active, entries, continuation || review, review)
+    const entries = readableEntries(s, active.id)
+    const { context, entryIds } = contextOf(active, entries, continuation || review, review)
+    reference = { topic: context,
+      entrySnapshot: { topicId: active.id, version: active.version, entriesFingerprint: hash(JSON.stringify(entries)), entryIds } }
   }
   if (options.includeIndex) {
     const rows = s.db.prepare("SELECT id,title,summary,state,count(*) OVER () AS total FROM assistant_topics WHERE owner_id=? AND assistant_id=? AND state IN ('active','paused') ORDER BY last_active_at DESC,id DESC LIMIT ?")
@@ -133,8 +154,8 @@ export function resumeTopicContext(s: ChatService, assistantId: string, topicId:
     WHERE id=? AND owner_id=? AND assistant_id=? AND state IN ('active','paused')`)
     .get(topicId, s.c.actor.id, assistantId) as ActiveRow | undefined
   if (!row || !topicRelationshipSourcesCurrent(s, row.id)) return undefined
-  const entries = topicEntries(s.db, row.id).filter(topicEntryVisibility(s).entry)
-  return contextOf(row, entries, true, false)
+  const entries = readableEntries(s, row.id)
+  return contextOf(row, entries, true, false).context
 }
 
 /** The index is optional reference: it must fit its own cap and leave the reply reserve. */

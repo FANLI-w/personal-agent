@@ -1,33 +1,25 @@
-import { randomUUID } from 'node:crypto'
-import { PersonalMemory,PersonalMemoryInput,PersonalMemorySettings,personalAssistantRoutes,type Contact,type Conversation,type ChatMessage,type RequestFor } from '@research-agent-platform/contracts'
+import { PersonalMemoryInput,PersonalMemorySettings,personalAssistantRoutes,type Contact,type Conversation,type ChatMessage,type RequestFor } from '@research-agent-platform/contracts'
 import { hash } from './auth.js'
 import { memoryBudget } from '@research-agent-platform/constitution'
 import { fail } from './errors.js'
 import type { ChatService,ChatRequest } from './chat.js'
 import {contextTerms,relatedScore} from './dialogue-context.js'
-import { personalPreferencesFingerprint, readPersonalPreferences } from './personal-preferences.js'
+import { findPersonalPreference, listPersonalPreferences, personalMemoryView, personalPreferencesFingerprint, preferenceSourceCurrent, preferenceTopicKey, readPersonalPreferences, revokePersonalPreference, writePersonalPreference } from './personal-preferences.js'
 import { assistantProactiveSettings, rescheduleAssistantGreeting, updateAssistantProactiveSettings } from './assistant-greetings.js'
 export const personalCommands=Object.keys(personalAssistantRoutes)
 export function memorySettings(s:ChatService){s.db.prepare('INSERT INTO personal_memory_settings(member_id) VALUES(?) ON CONFLICT DO NOTHING').run(s.c.actor.id);const r=s.db.prepare('SELECT * FROM personal_memory_settings WHERE member_id=?').get(s.c.actor.id)!;return PersonalMemorySettings.parse({candidateLearning:r.candidate_learning===1,timeZone:r.time_zone,quietHours:r.quiet_hours_json?JSON.parse(String(r.quiet_hours_json)):null,version:r.version})}
-export function memory(s:ChatService,id:string){const r=s.db.prepare('SELECT * FROM personal_memories WHERE id=? AND member_id=?').get(id,s.c.actor.id);if(!r)fail('NOT_FOUND');return PersonalMemory.parse({id:r.id,topic:r.topic,content:r.content,scope:r.scope,status:r.status,origin:r.origin,sourceMessageId:r.source_message_id,version:r.version,createdAt:r.created_at,updatedAt:r.updated_at,allowedActions:r.status==='revoked'?[]:r.status==='candidate'?['edit','confirm','revoke']:['edit','revoke']})}
-function revision(s:ChatService,id:string,automaticHabit=false){const value=memory(s,id);s.db.prepare('INSERT INTO personal_memory_revisions VALUES(?,?,?,?)').run(id,value.version,JSON.stringify({...value,allowedActions:[],...(automaticHabit?{automaticHabit:true}:{})}),value.updatedAt);return value}
-export function revokeMemory(s:ChatService,id:string){const value=memory(s,id);if(value.status==='revoked')fail('INVALID_STATE');s.db.prepare("UPDATE personal_memories SET status='revoked',version=version+1,updated_at=? WHERE id=?").run(new Date().toISOString(),id);return revision(s,id)}
+function preference(s:ChatService,id:string) {
+ const value=findPersonalPreference(s.db,s.c.actor.id,id)
+ if(!value||!preferenceSourceCurrent(s,value))fail('NOT_FOUND')
+ return value
+}
+export function memory(s:ChatService,id:string){return personalMemoryView(preference(s,id))}
+export function revokeMemory(s:ChatService,id:string){return personalMemoryView(revokePersonalPreference(s,preference(s,id)))}
 export function saveMemory(s:ChatService,value:unknown,origin:'explicit'|'feedback'|'inferred'='explicit',source:ChatMessage|null=null,id?:string,automaticHabit=false){
- const body=PersonalMemoryInput.parse(value),status=origin==='inferred'?'candidate':'confirmed',now=new Date().toISOString()
- const aliases:Record<string,string>={'回答方式':'回复方式','回复风格':'回复方式','回答风格':'回复方式','名字':'称呼'}
- body.topic=aliases[body.topic]??body.topic
- let old=id?memory(s,id):s.db.prepare('SELECT id,source_message_id FROM personal_memories WHERE member_id=? AND topic=? AND status=? ORDER BY updated_at DESC LIMIT 1').get(s.c.actor.id,body.topic,status)
- if(id&&old&&'status' in old&&old.status==='revoked')fail('INVALID_STATE')
- if(status==='confirmed'){
-  const other=s.db.prepare("SELECT id FROM personal_memories WHERE member_id=? AND topic=? AND status='confirmed'").get(s.c.actor.id,body.topic)
-  if(other&&other.id!==old?.id)revokeMemory(s,String(other.id))
-  if(!old&&Number(s.db.prepare("SELECT count(*) n FROM personal_memories WHERE member_id=? AND status='confirmed'").get(s.c.actor.id)!.n)>=50)fail('RATE_LIMITED')
- }else if(!old&&Number(s.db.prepare("SELECT count(*) n FROM personal_memories WHERE member_id=? AND status='candidate'").get(s.c.actor.id)!.n)>=20)fail('RATE_LIMITED')
- const target=old?.id?String(old.id):randomUUID()
- const sourceId=source?.id??(old?('sourceMessageId' in old?old.sourceMessageId:old.source_message_id):null)??null
- if(old)s.db.prepare('UPDATE personal_memories SET topic=?,scope=?,status=?,origin=?,source_message_id=?,content=?,version=version+1,updated_at=? WHERE id=?').run(body.topic,body.scope,status,origin,sourceId,body.content,now,target)
- else s.db.prepare('INSERT INTO personal_memories VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(target,s.c.actor.id,body.topic,body.scope,status,origin,source?.id??null,body.content,1,now,now)
- return revision(s,target,automaticHabit)
+ const body=PersonalMemoryInput.parse(value)
+ return personalMemoryView(writePersonalPreference(s,{...body,origin,status:origin==='inferred'?'candidate':'confirmed',
+  current:id?preference(s,id):undefined,automaticHabit,independentOfMessage:!source&&!automaticHabit,
+  source:source?{kind:'message',id:source.id,version:null,label:null}:undefined}))
 }
 export function handleMemory(s:ChatService,name:string,req:ChatRequest):unknown{
  if(name==='assistantProactiveSettings')return {data:assistantProactiveSettings(s.db,s.c.actor.id)}
@@ -41,13 +33,19 @@ export function handleMemory(s:ChatService,name:string,req:ChatRequest):unknown{
   return {data:memorySettings(s)}
  }
  if(name==='personalMemories'){
-  const ids=s.db.prepare("SELECT id FROM personal_memories WHERE member_id=? AND (?='all' OR status=?) ORDER BY updated_at DESC,id").all(s.c.actor.id,req.query.status??'all',req.query.status??'all').map(r=>String(r.id))
+  const ids=listPersonalPreferences(s,String(req.query.status??'all')).map(value=>value.id)
   return s.page(name as keyof typeof personalAssistantRoutes,req.query,ids,id=>{const value=memory(s,id);if(req.query.status!=='all'&&value.status!==req.query.status)fail('NOT_FOUND');return value})
  }
  if(name==='personalMemory')return {data:memory(s,req.params.id!)}
  if(name==='createPersonalMemory')return {data:saveMemory(s,req.body)}
  if(name==='updatePersonalMemory'){const b=req.body as {expectedVersion:number};s.c.checkVersion(memory(s,req.params.id!).version,b.expectedVersion);const {expectedVersion:_,...body}=req.body as Record<string,unknown>;return {data:saveMemory(s,body,'feedback',null,req.params.id)}}
- if(name==='decidePersonalMemory'){const value=memory(s,req.params.id!),b=req.body as {expectedVersion:number;decision:'confirm'|'revoke'};s.c.checkVersion(value.version,b.expectedVersion);if(b.decision==='revoke')return {data:revokeMemory(s,value.id)};if(value.status!=='candidate')fail('INVALID_STATE');return {data:saveMemory(s,{topic:value.topic,content:value.content,scope:value.scope},'feedback',null,value.id)}}
+ if(name==='decidePersonalMemory'){
+  const value=preference(s,req.params.id!),b=req.body as {expectedVersion:number;decision:'confirm'|'revoke'}
+  s.c.checkVersion(value.version,b.expectedVersion)
+  if(b.decision==='revoke')return {data:personalMemoryView(revokePersonalPreference(s,value))}
+  if(value.status!=='candidate')fail('INVALID_STATE')
+  return {data:personalMemoryView(writePersonalPreference(s,{...value,current:value,status:'confirmed',origin:'feedback'}))}
+ }
  return undefined
 }
 export function ownLocalMemoryScope(s:ChatService,agent:Contact,group:Conversation){return ['personal','direct'].includes(group.kind)&&agent.identity.kind==='personal_agent'&&agent.identity.ownerMemberId===s.c.actor.id&&!agent.agentRuntime}
@@ -55,9 +53,9 @@ export function ownLocalMemoryScope(s:ChatService,agent:Contact,group:Conversati
 export const memoryRecordLimit = 12
 export function personalMemoryContext(s:ChatService,agent:Contact,group:Conversation,text:string){
  if(!ownLocalMemoryScope(s,agent,group))return {fingerprint:null,records:[],omitted:false}
- const settings=memorySettings(s),fingerprint=personalPreferencesFingerprint(s.db,s.c.actor.id,settings.version)
+ const settings=memorySettings(s),fingerprint=personalPreferencesFingerprint(s.db,s.c.actor.id,settings.version,s)
  const match=(topic:string)=>{const target=(text+' '+agent.displayName+' '+agent.profile.capabilityDescription).normalize('NFKC').toLocaleLowerCase();return contextTerms(topic).some(term=>target.includes(term))}
- const candidates=readPersonalPreferences(s.db,s.c.actor.id).effective.filter(v=>v.status==='confirmed'&&(v.scope==='general'||match(v.topic))).sort((a,b)=>Number(['交流与工作习惯','回复方式','称呼','语言'].includes(b.topic))-Number(['交流与工作习惯','回复方式','称呼','语言'].includes(a.topic))||relatedScore(b.topic+' '+b.content,text)-relatedScore(a.topic+' '+a.content,text)||b.updatedAt.localeCompare(a.updatedAt)||a.id.localeCompare(b.id)).map(v=>({id:v.id,topic:v.topic,content:v.content,scope:v.scope,origin:v.origin}))
+ const candidates=readPersonalPreferences(s.db,s.c.actor.id).effective.filter(v=>v.status==='confirmed'&&preferenceSourceCurrent(s,v)&&(v.scope==='general'||match(v.topic))).sort((a,b)=>Number(['交流与工作习惯','回复方式','称呼','语言'].includes(b.topic))-Number(['交流与工作习惯','回复方式','称呼','语言'].includes(a.topic))||relatedScore(b.topic+' '+b.content,text)-relatedScore(a.topic+' '+a.content,text)||b.updatedAt.localeCompare(a.updatedAt)||a.id.localeCompare(b.id)).map(v=>({id:v.id,topic:v.topic,content:v.content,scope:v.scope,origin:v.origin}))
  const records:typeof candidates=[];let bytes=0
  for(const record of candidates){const size=Buffer.byteLength(JSON.stringify(record),'utf8');if(records.length>=memoryRecordLimit||bytes+size>memoryBudget)continue;records.push(record);bytes+=size}
  return {fingerprint,records,omitted:records.length<candidates.length}
@@ -75,7 +73,15 @@ export function memoryCommand(s:ChatService,text:string,message:ChatMessage,pers
  const value=text.trim(),first=value.split(/[，,。;；\n]/)[0]!
  if(/[?？]$/.test(first)||/[，,。;；]\s*(?:但|不过|其实)?\s*(?:只是引用|只是举例|不要保存|别保存|不要记住|别记住|不是真的)/.test(value))return null
  const forget=/^(?:请)?(?:忘记|删除记忆)\s*[:：]?\s*(.+?)\s*[。.]?$/.exec(value)
- if(forget){let topic=forget[1]!.trim();topic=memoryTopic(topic)??topic;const matches=s.db.prepare("SELECT id FROM personal_memories WHERE member_id=? AND status!='revoked' AND (id=? OR topic=?)").all(s.c.actor.id,topic,topic);if(matches.length!==1)return {receipt:{operation:'clarify' as const,memoryId:null,topic:null,status:null,version:0,question:'请明确要忘记的记忆主题或编号。'},text:'请明确要忘记的记忆主题或编号；尚未修改。'};const saved=revokeMemory(s,String(matches[0]!.id));return {receipt:{operation:'forgotten' as const,memoryId:saved.id,topic:saved.topic,status:saved.status,version:saved.version,question:null},text:`已撤回本人记忆“${saved.topic}”。`}}
+ if(forget){
+  const target=forget[1]!.trim(),direct=findPersonalPreference(s.db,s.c.actor.id,target)
+  const topic=preferenceTopicKey(memoryTopic(target)??target)
+  const matches=direct&&direct.status!=='revoked'&&preferenceSourceCurrent(s,direct)?[direct]:
+   listPersonalPreferences(s,'all').filter(v=>v.status!=='revoked'&&preferenceTopicKey(v.topic)===topic)
+  if(matches.length!==1)return {receipt:{operation:'clarify' as const,memoryId:null,topic:null,status:null,version:0,question:'请明确要忘记的记忆主题或编号。'},text:'请明确要忘记的记忆主题或编号；尚未修改。'}
+  const saved=revokeMemory(s,matches[0]!.id)
+  return {receipt:{operation:'forgotten' as const,memoryId:saved.id,topic:saved.topic,status:saved.status,version:saved.version,question:null},text:`已撤回本人记忆“${saved.topic}”。`}
+ }
  const explicit=/^(?:请)?记住\s*[:：]?\s*(.+)$/.exec(value),correction=/^(?:请)?(?:纠正|更正)(?:我的)?(?:偏好|记忆)\s*[:：]\s*(.+)$/.exec(value),future=/^以后(?:请)?(?:回答|回复|称呼我|叫我|写作|分析|处理材料)[^?？]+$/.test(value)
  // A directly stated, durable reply preference can arrive in ordinary conversation.
  const statedStyle = personalAssistant && directlyStatedReplyStyle(value) && assistantProactiveSettings(s.db,s.c.actor.id).learnFromChat
@@ -88,6 +94,6 @@ export function memoryCommand(s:ChatService,text:string,message:ChatMessage,pers
  // Unclassified explicit facts are independent records, not one mutable bucket.
  // The suffix keeps different long facts with the same prefix distinct.
  topic??=content.length<=70?content:content.slice(0,60)+'…'+hash(content).slice(0,8)
- const existed=s.db.prepare("SELECT 1 FROM personal_memories WHERE member_id=? AND topic=? AND status='confirmed'").get(s.c.actor.id,topic),saved=saveMemory(s,{topic,content,scope},inferred?'inferred':correction?'feedback':'explicit',message)
+ const existed=readPersonalPreferences(s.db,s.c.actor.id).effective.some(v=>v.status==='confirmed'&&preferenceTopicKey(v.topic)===preferenceTopicKey(topic)&&preferenceSourceCurrent(s,v)),saved=saveMemory(s,{topic,content,scope},inferred?'inferred':correction?'feedback':'explicit',message)
  return {receipt:{operation:inferred?'candidate' as const:existed?'corrected' as const:'saved' as const,memoryId:saved.id,topic:saved.topic,status:saved.status,version:saved.version,question:null},text:inferred?`已记为待确认候选“${topic}”，确认后才用于后续聊天。`:`已${existed?'更新':'保存'}本人长期记忆“${topic}”。`}
 }

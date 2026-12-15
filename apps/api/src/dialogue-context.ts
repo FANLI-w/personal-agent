@@ -3,7 +3,7 @@ import type {ChatService} from './chat.js'
 import {hash} from './auth.js'
 import {personalWork} from './workspace.js'
 import {libraryHistoryCurrent} from './research-chat-context.js'
-import { personalPreferencesFingerprint, readPersonalPreferences } from './personal-preferences.js'
+import { findPersonalPreference, personalPreferencesFingerprint, preferenceSourceCurrent, readPersonalPreferences } from './personal-preferences.js'
 import { relationshipSourceSuppressed, relationshipDerivedContextCurrent, type RelationshipSource } from './assistant-relationship-memory.js'
 import { scopedMemoryReferencesCurrent, type ScopedMemoryRef } from './scoped-memory-context.js'
 
@@ -47,7 +47,7 @@ export function readableDialogueMessage(s:ChatService,id:string,fileMessageId?:s
     for(const source of (input.memoryContextSources??[]) as NonNullable<DialogueSelection['memoryContextSources']>){
      if(source.kind==='personal'||source.kind==='assistant_personal'){
       effectivePersonal??=readPersonalPreferences(s.db,s.c.actor.id).effective
-      if(!effectivePersonal.some(value=>value.id===source.id&&value.store===source.kind&&value.version===source.version&&value.status==='confirmed'))return null
+      if(!effectivePersonal.some(value=>value.id===source.id&&value.store===source.kind&&value.version===source.version&&value.status==='confirmed'&&preferenceSourceCurrent(s,value)))return null
       continue
      }
      const r=source.kind==='assistant'
@@ -60,7 +60,7 @@ export function readableDialogueMessage(s:ChatService,id:string,fileMessageId?:s
     // personal-memory-derived content conservatively after any memory change.
     if(!input.memoryContextSources&&input.personalMemoryFingerprint&&receipt.owner_id===s.c.actor.id){
      const settings=s.db.prepare('SELECT version FROM personal_memory_settings WHERE member_id=?').get(s.c.actor.id)
-     if(personalPreferencesFingerprint(s.db,s.c.actor.id,Number(settings?.version??1))!==input.personalMemoryFingerprint)return null
+     if(personalPreferencesFingerprint(s.db,s.c.actor.id,Number(settings?.version??1),s)!==input.personalMemoryFingerprint)return null
     }
    }
   }
@@ -166,9 +166,8 @@ export function saveDialogueSelection(s:ChatService,turnId:string,input:Dialogue
 }
 export function memoryContextSources(s:ChatService,personal:{id:string}[],agent:{id:string;version:number}[]):NonNullable<DialogueSelection['memoryContextSources']>{
  return [...personal.map(m=>{
-  const legacy=s.db.prepare('SELECT version FROM personal_memories WHERE id=? AND member_id=?').get(m.id,s.c.actor.id)
-  const value=legacy??s.db.prepare("SELECT version FROM assistant_memories WHERE id=? AND owner_id=? AND scope='personal' AND type='preference'").get(m.id,s.c.actor.id)
-  return {id:m.id,version:Number(value!.version),kind:legacy?'personal' as const:'assistant_personal' as const}
+  const value=findPersonalPreference(s.db,s.c.actor.id,m.id)!
+  return {id:m.id,version:value.version,kind:value.store}
  }),...agent.map(m=>({id:m.id,version:m.version,kind:s.db.prepare("SELECT 1 FROM assistant_memories WHERE id=? AND owner_id=? AND scope='agent'").get(m.id,s.c.actor.id)?'assistant' as const:'agent' as const}))]
 }
 

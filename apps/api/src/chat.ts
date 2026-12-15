@@ -24,6 +24,7 @@ import { Contact, Conversation, ConversationMember, ConversationViewerState, Cha
 import { assistantMemoryCommands, assistantMemoryReplay, authorizeAssistantMemory, handleAssistantMemory } from './assistant-memories.js'
 import { listRelationshipMemories, recordRelationshipCompletion, relationshipLearningVersion, relationshipMemoryReceipt, relationshipSourcesCurrent, relationshipTurn, topicPromptSourcesCurrent, updateRelationshipMemory } from './assistant-relationship-memory.js'
 import { assistantTopicCommands, assistantTopicReplay, authorizeAssistantTopic, handleAssistantTopic } from './assistant-topics.js'
+import { topicEntrySnapshotCurrent, type TopicEntrySnapshot } from './topic-context.js'
 import type { RequestFor } from '@research-agent-platform/contracts'
 import { Collaboration } from './collaboration.js'
 import { AiService, canonical, instant } from './ai.js'
@@ -56,6 +57,8 @@ import {workspaceCommands,workspaceAuthorize,workspaceHandle,workspaceReplay,isS
 export type ChatCommand = keyof typeof chatRoutes | keyof typeof agentIntegrationRoutes | keyof typeof personalAssistantRoutes | keyof typeof assistantMemoryRoutes | keyof typeof assistantRelationshipMemoryRoutes | keyof typeof assistantTopicRoutes | keyof typeof workspaceRoutes | 'imCreateGroup' | 'imInviteContact'
 type Resource = z.infer<typeof ChatResource>
 export type TurnInput = DialogueSelection & {
+  topicEntrySnapshot?: TopicEntrySnapshot
+  topicReplyEntryIds?: string[]
   ordinaryOwnerPrompt?: true
   assistantContinuation?: AssistantContinuationState
   assistantTopicResume?: AssistantTopicResume
@@ -280,6 +283,7 @@ export class ChatService {
     if(exact&&input.dialogueTaskSources&&!taskSourcesCurrent(this,input.dialogueTaskSources))fail('VERSION_CONFLICT')
     if(exact&&input.relationshipMemorySources&&!relationshipSourcesCurrent(this,input.relationshipMemorySources))fail('VERSION_CONFLICT')
     if(exact&&input.relationshipTopicIds?.some(id=>!topicPromptSourcesCurrent(this,id)))fail('VERSION_CONFLICT')
+    if(exact&&input.topicEntrySnapshot&&!topicEntrySnapshotCurrent(this,turn.agentContactId,input.topicEntrySnapshot))fail('VERSION_CONFLICT')
     if(exact&&input.scopedMemoryRefs?.length&&!scopedMemoryReferencesCurrent(this,input.scopedMemoryRefs))fail('VERSION_CONFLICT')
     if(exact&&input.assistantTopicResume){
       if(!input.dailyChat||input.externalAgent||input.assistantMode||input.assistantProjectEntry||input.fileSource||input.context.length||input.skill||input.purpose||input.projectExecution||input.scheduledFollowupId)fail('FORBIDDEN')
