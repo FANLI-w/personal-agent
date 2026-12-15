@@ -1,5 +1,12 @@
 # 新 AI 接手：当前项目状态
 
+## 2026-12-15 · Windows 1.0.30 正式发布
+
+[正式版](https://github.com/luoyan96/personal-agent/releases/tag/v1.0.30) 对应 61b64da1（#371）。#369、#370 已合并。广州 API 与 worker 运行 82c579bb，契约 0.69.0，规则已启用，保留原库 055。下方 P0 至 P2 记录描述发布前状态。
+
+- 个人助理区分讨论与明确委托，桌面话题列表可只读查看整理记录。个人偏好共用读写规则，历史记录留在原表。见[权限核对](development/owner-permissions.md)。
+- 官网两个入口、GitHub Latest、更新清单及差分文件已核验。尚未实测覆盖安装、自动升级或真实模型对话。跨话题整理及工作台显式引用旧回复的撤回传播仍需验证。
+
 ## 2026-12-15 · 个人偏好与话题来源 P2（开发分支）
 
 基于 #369 的 5bdaedd0，代码 6836deae。聊天和新旧记忆接口共用个人偏好读写，历史 ID 和版本保留，新建偏好只写类型化记忆。话题整理过滤不可读条目，普通聊天在执行期间和复用历史回复时核对关联来源。详见[兼容与迁移](development/personal-preference-migration.md)和[权限核对](development/owner-permissions.md)。
