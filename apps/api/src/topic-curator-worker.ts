@@ -28,7 +28,7 @@ const CuratorOutput = z.strictObject({
   reason: z.enum(['smalltalk', 'duplicate', 'no_increment']).optional(),
 })
 type CuratorOutput = z.infer<typeof CuratorOutput>
-type Result = { action: string; topicId?: string; version?: number; reason?: string; shaped?: ShapeCounts; bytes?: number }
+type Result = { action: string; topicId?: string; version?: number; reason?: string; shaped?: ShapeCounts; bytes?: number; modelSource?: 'personal' }
 type ShapeCounts = { trimmed: number; dropped: number }
 
 const leaseMs = 60_000
@@ -245,7 +245,7 @@ export class TopicCuratorWorker {
       .run(JSON.stringify(result), at, job.id, job.attempts, this.clock())
   }
 
-  private fail(job: Job, failure: string, result?: Result) {
+  private fail(job: Job, failure: string, result?: Partial<Result>) {
     const at = new Date(this.clock()).toISOString()
     this.db.prepare("UPDATE assistant_topic_curator_jobs SET status='failed',lease_until=NULL,failure=?,result_json=?,updated_at=? WHERE id=? AND status='running' AND attempts=? AND lease_until>?")
       .run(failure, result ? JSON.stringify(result) : null, at, job.id, job.attempts, this.clock())
@@ -280,6 +280,7 @@ export class TopicCuratorWorker {
       }).catch(() => controller.abort()).finally(() => { heartbeatFlight = undefined })
     }, 10_000)
     let phase: 'model' | 'apply' = 'model'
+    let modelSource: Result['modelSource']
     try {
       const prepared = await waitForWorkerDatabase(() => transaction(this.db, () => {
         if (!this.owns(job)) return { owned: false as const }
@@ -294,8 +295,9 @@ export class TopicCuratorWorker {
       if (!prepared.owned) return true
       if (!prepared.enabled) { await waitForWorkerDatabase(() => this.fail(job, 'MODEL_UNAVAILABLE')); return true }
       if (!prepared.input) { await waitForWorkerDatabase(() => this.finish(job, { action: 'stale' })); return true }
+      modelSource = prepared.runtime.source
       const text = await this.complete(prepared, controller.signal)
-      if (!text) { await waitForWorkerDatabase(() => this.fail(job, 'MODEL_UNAVAILABLE')); return true }
+      if (!text) { await waitForWorkerDatabase(() => this.fail(job, 'MODEL_UNAVAILABLE', { modelSource })); return true }
       const raw = parseJson(text)
       // The optional relationship and outreach results are validated independently of the topic patch.
       const { relationship, outreach, ...topicOutput } = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
@@ -319,7 +321,7 @@ export class TopicCuratorWorker {
         const stale = JSON.stringify(currentEvidence) !== JSON.stringify(preparedEvidence) ||
           !runtime.enabled || runtime.fingerprint !== prepared.runtime.fingerprint ||
           (output.action === 'update_topic' && output.topicId !== activeId)
-        if (stale) { this.finish(job, { action: 'stale' }); return }
+        if (stale) { this.finish(job, { action: 'stale', modelSource }); return }
         const result: Result = prepared.input!.relationshipOnly ? { action: 'relationship_only' } : this.apply(service, job, output)
         if (result.topicId && result.version) trackTopicRelationshipSources(service, result.topicId, prepared.input!.messages.map(message => message.id))
         if (prepared.input!.relationship) {
@@ -332,19 +334,21 @@ export class TopicCuratorWorker {
           applyOutreachCuration(service, job.conversation_id, job.assistant_id, preparedOutreach, outreach,
             topic, prepared.input!.messages.filter(message => message.role === 'user'), this.clock())
         }
-        this.finish(job, shaped.counts.trimmed || shaped.counts.dropped ? { ...result, shaped: shaped.counts } : result)
+        this.finish(job, { ...result, modelSource,
+          ...(shaped.counts.trimmed || shaped.counts.dropped ? { shaped: shaped.counts } : {}) })
       })).catch(error => {
         if (!(error instanceof ApiError) || error.code !== 'PAYLOAD_TOO_LARGE') throw error
         // The transaction has rolled back topic and revision writes. Record the split signal separately.
         const bytes = Buffer.byteLength(JSON.stringify(output.body ?? {}), 'utf8')
-        return waitForWorkerDatabase(() => this.fail(job, 'PAYLOAD_TOO_LARGE', { action: 'over_limit', bytes }))
+        return waitForWorkerDatabase(() => this.fail(job, 'PAYLOAD_TOO_LARGE', { action: 'over_limit', bytes, modelSource }))
       })
       // The committed, source-checked curation is the only model output used
       // to update Markdown. A failed mirror is retried by the regular sweep.
       await waitForWorkerDatabase(() => transaction(this.db, () => syncScopedMemory(this.db, this.config, { kind: 'personal', id: job.owner_id })))
         .catch(() => { console.error('Scoped assistant memory reconciliation failed.') })
     } catch {
-      await waitForWorkerDatabase(() => this.fail(job, phase === 'apply' ? 'CURATOR_APPLY_FAILED' : 'INVALID_MODEL_OUTPUT'))
+      await waitForWorkerDatabase(() => this.fail(job, phase === 'apply' ? 'CURATOR_APPLY_FAILED' : 'INVALID_MODEL_OUTPUT',
+        modelSource ? { modelSource } : undefined))
     } finally {
       clearInterval(heartbeat); controller.abort(); await heartbeatFlight
     }

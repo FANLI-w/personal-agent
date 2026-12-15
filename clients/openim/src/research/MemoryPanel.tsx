@@ -133,6 +133,7 @@ export function MemoryPanel(props: MemoryPanelProps) {
           key={props.scopeId}
           assistantId={props.scopeId}
           canViewEntries={availability.supports(66)}
+          canInspect={props.canManage && availability.supports(69)}
         />
       ) : (
         <MemoryPanelBody

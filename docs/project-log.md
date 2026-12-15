@@ -3993,3 +3993,10 @@ HTTP 回归通过真实上传接口和正常附件回复，使用截图原话创
 - 集成检查初跑 18 项失败，涉及超时、启动与文件解析。单独复跑 27/27 通过，最终 pnpm run ci 109 个文件、1434 通过、1 跳过。Windows Foundation 49259375460 首轮连续聊天超时，原提交重跑通过。桌面专项 51 项和更新器 7 项通过。解包启动达到就绪状态，仍有 preload 日志初始化重复警告。默认 Harness 检查没有调用真实模型。
 - #367 合并后按 ca000c41 发布 v1.0.29，打包工作流 49259375556。GitHub 四份资产与本地校验一致。未签名 Windows x64 安装包 425325197 字节，SHA-256 为 5ece8f335186bae8ac3cfd755eaeb6686c7ca64bf955c4539f580d7dc6d8fec1。官网及旧入口已核验页面、下载响应与分段样本。保留 1.0.28 和 Android 下载。
 - 本机证据位于 D:/deepseek-agent/.runtime/deepchat-release-1.0.29/ 下的 integrated-ci.log、integrated-final.log、windows/verified-canonical-assets.json 和 site-stage/public-1.0.29-release.json、site-stage/public-1.0.29-site.json。源站切换时曾出现一次 404，最终返回 SITE129_OK。合并核验超时（check-all.log），分项核验通过，两个入口各 4 处分段与安装包一致。待真实账号复测完整邀请码加入、图片复制、旧工作接续与客户端升级。
+
+## 2026-12-14 · 本人私聊 P0/P1 验证（未部署）
+
+- 代码 8d6777ad、94d058a5，基于 d611bfe6。线上仍为 Windows 1.0.29、广州服务 7fa47c2a。未修改生产数据。
+- pnpm run ci 复跑通过，109 个文件、1449 项通过、1 项跳过。首次全仓检查的 CHAT1 数量断言仍为 119，已校正为 120 并核对新增 GET。话题与契约专项 38 项、桌面端专项 11 项通过。合成浏览器检查覆盖展开、刷新、失败清空、返回与旧服务兼容。
+- 额外用临时测试配置开启规则。原测试在修改前有 9 项失败，涉及旧提示词断言和协调预算等。中间版本扩大到 17 项，修复团队提议、返回格式、指定记忆回顾等问题后复查旧断言仍有 12 项失败，其中新增 3 项要求普通对话携带旧待办或项目协议。按新隔离边界另验这三种情形（含待办开关两种配置）4 项通过。最后三组专项 22、25、5 项通过，包含 Word 委托、HTML 回传、历史接续、资料检索和团队提议。旧断言对照结果单独保留，不能据此宣称所有规则开启组合通过。
+- 本地运行记录在 D:/deepseek-agent/.runtime/owner-v1-p01/，包括 ci.log、ci-final.log、personal-before.log、after.log、recheck-original.log、isolation.log、final-on.log、history-on.log 和 word-on.log。均为本地合成数据，默认 Harness 校验未调用真实模型。后续应实测更多自然表达、E6/E7 回复与已安装客户端。

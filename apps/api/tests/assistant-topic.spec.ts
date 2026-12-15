@@ -132,6 +132,76 @@ it('hides another member topic and rejects unknown agents', { timeout: 30000 }, 
   expect((await s.call('createAssistantTopic', owner, { assistantId: 'missing_agent', title: '无效', summary: '无效' })).status).toBe(404)
 })
 
+it('inspects only the owned agent, sanitizes jobs, and keeps bounded queue health read-only', { timeout: 30000 }, async () => {
+  const s = await fixture(), owner = await s.member('owner'), other = await s.member('other')
+  const second = (await s.call('createPersonalAgent', owner, { displayName: 'Second synthetic agent', introduction: '合成助理', capabilityDescription: '整理话题', personality: '简洁' })).value.data
+  const conversation = (await s.call('createDirectConversation', owner, { contactId: owner.agentId })).value.data
+  const otherConversation = (await s.call('createDirectConversation', other, { contactId: other.agentId })).value.data
+  const ownTopicInput = { assistantId: owner.agentId, title: '合成实验', summary: '合成摘要', context: '合成背景' }
+  const source = (await s.call('sendChatMessage', owner, { text: '合成来源' }, { id: conversation.id })).value.data.message
+  const withdrawnSource = (await s.call('sendChatMessage', owner, { text: '待撤回合成来源' }, { id: conversation.id })).value.data.message
+  const created = await s.call('createAssistantTopic', owner, { ...ownTopicInput, add: [
+    { section: 'decision', text: '保留的可读条目', sourceMessageId: source.id },
+    { section: 'next', text: 'WITHDRAWN_ENTRY_CANARY', sourceMessageId: withdrawnSource.id },
+  ] }, {}, entryView)
+  expect(created.status, created.text).toBe(201)
+  const topic = created.value.data
+  const foreign = (await s.call('createAssistantTopic', other, { assistantId: other.agentId, title: 'FOREIGN_TOPIC_CANARY', summary: '其他话题' })).value.data
+  expect((await s.call('withdrawChatMessage', owner, { expectedVersion: 1 }, { id: conversation.id, messageId: withdrawnSource.id })).status).toBe(200)
+
+  const insertTurn = s.db.prepare("INSERT INTO chat_turns(id,conversation_id,owner_id,root_id,status,fence,request_json,document) VALUES(?,?,?,?,'succeeded',0,'{}','{}')")
+  const insertJob = s.db.prepare('INSERT INTO assistant_topic_curator_jobs(id,owner_id,assistant_id,conversation_id,turn_id,status,result_json,failure,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
+  const at = (minute: number) => `2026-12-14T00:${String(minute).padStart(2, '0')}:00.000Z`
+  const job = (id: string, minute: number, status: string, result?: object, failure: string | null = null,
+    member = owner, assistantId = owner.agentId, conversationId = conversation.id) => {
+    const turnId = randomUUID()
+    insertTurn.run(turnId, conversationId, member.id, turnId)
+    insertJob.run(id, member.id, assistantId, conversationId, turnId, status, result ? JSON.stringify(result) : null, failure, at(0), at(minute))
+  }
+  const olderTopic = s.db.prepare(`INSERT INTO assistant_topics
+    (id,owner_id,assistant_id,title,title_status,summary,body_json,context,state,origin,version,created_at,updated_at,last_active_at)
+    SELECT ?,owner_id,assistant_id,title,title_status,summary,body_json,context,'closed',origin,version,created_at,updated_at,?
+    FROM assistant_topics WHERE id=?`)
+  for (let index = 0; index < 31; index++) {
+    olderTopic.run(`older_${index}`, at(0), topic.id)
+    job(`pending_${index}`, index + 1, 'queued')
+  }
+  job('newest', 42, 'succeeded', { action: 'update_topic', topicId: topic.id, modelSource: 'personal', prompt: 'PRIVATE_PROMPT_CANARY' })
+  job('undocumented', 41, 'failed', { action: 'RAW_ACTION_CANARY', topicId: foreign.id, modelSource: 'PRIVATE_MODEL_CANARY' }, 'RAW_FAILURE_CANARY')
+  job('older_success', 0, 'succeeded', { action: 'no_change' })
+  job('running', 39, 'running')
+  job('another_assistant', 50, 'queued', undefined, null, owner, second.id)
+  job('another_owner', 52, 'failed', undefined, 'LEASE_EXPIRED', other, other.agentId, otherConversation.id)
+  s.db.prepare('DELETE FROM chat_contact_profiles WHERE contact_id=?').run(owner.agentId)
+
+  const query = `?assistantId=${owner.agentId}`
+  expect((await s.call('assistantTopicInspection', { cookie: '', csrf: '', id: '' }, null, {}, query)).status).toBe(401)
+  expect((await s.call('assistantTopicInspection', other, null, {}, query)).status).toBe(404)
+  expect((await s.call('assistantTopicInspection', owner, null, {}, `${query}&ownerId=${other.id}`)).status).toBe(400)
+  const inspected = await s.call('assistantTopicInspection', owner, null, {}, query)
+  expect(inspected.status, inspected.text).toBe(200)
+  const data = inspected.value.data
+  expect(data).toMatchObject({ assistantId: owner.agentId,
+    health: { pendingCount: 32, lastSucceededAt: at(42), lastFailedAt: at(41) },
+  })
+  expect(data.topics).toHaveLength(20)
+  expect(data.topics[0]).toMatchObject({ ...ownTopicInput, state: 'active', origin: 'owner', version: 1, lastActiveAt: topic.lastActiveAt,
+    entries: [expect.objectContaining({ text: '保留的可读条目' })],
+  })
+  expect(data.jobs).toHaveLength(30)
+  expect(data.jobs.slice(0, 2)).toEqual([
+    { id: 'newest', status: 'succeeded', action: 'update_topic', topicId: topic.id, failure: null, modelSource: 'personal', createdAt: at(0), updatedAt: at(42) },
+    { id: 'undocumented', status: 'failed', action: null, topicId: null, failure: 'UNKNOWN', modelSource: null, createdAt: at(0), updatedAt: at(41) },
+  ])
+  expect(inspected.text).not.toMatch(/CANARY|sourceMessageId|source_id|allowedActions|another_assistant|another_owner|older_success/)
+  expect(s.db.prepare('SELECT 1 FROM chat_contact_profiles WHERE contact_id=?').get(owner.agentId)).toBeUndefined()
+
+  s.db.prepare('INSERT INTO assistant_topic_memory_sources VALUES (?,?)').run(topic.id, withdrawnSource.id)
+  const unreadable = await s.call('assistantTopicInspection', owner, null, {}, query)
+  expect(unreadable.value.data.topics[0]).toMatchObject({ title: '话题来源不可用', context: '', entries: [] })
+  expect(unreadable.value.data.jobs[0].topicId).toBeNull()
+})
+
 it('hides a topic with withdrawn provenance across the index, details, history and replay', { timeout: 30000 }, async () => {
   const s = await fixture(), owner = await s.member('owner'), other = await s.member('other')
   const input = { assistantId: owner.agentId, title: '私有合成标题', summary: '私有合成摘要', context: '私有合成背景',

@@ -402,7 +402,7 @@ it('applies an update_topic patch and consumes one job', { timeout: 30000 }, asy
   })
   expect(await worker.tick()).toBe(true)
   expect(f.job(turnId)).toMatchObject({ status: 'succeeded' })
-  expect(JSON.parse(f.job(turnId).result_json!)).toMatchObject({ action: 'update_topic', version: 2 })
+  expect(JSON.parse(f.job(turnId).result_json!)).toMatchObject({ action: 'update_topic', version: 2, modelSource: 'personal' })
   expect(f.current()).toMatchObject({ version: 2, title: '新标题', summary: '新摘要', title_status: 'provisional' })
   expect(f.readTopic().context).toBe('原来的背景')
   expect(prompt).toContain('上一轮合成回复')
@@ -452,10 +452,11 @@ it('fails invalid model output and unavailable models without touching the topic
   const f = await fixture(), turnId = f.queue()
   expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async () => ({ text: 'not json', failure: null, inputTokens: 1, outputTokens: 1, elapsedMs: 1 })).tick()).toBe(true)
   expect(f.job(turnId).failure).toBe('INVALID_MODEL_OUTPUT')
+  expect(JSON.parse(f.job(turnId).result_json!)).toEqual({ modelSource: 'personal' })
   expect(f.current()).toMatchObject({ version: 1, summary: '初始摘要' })
   const g = await fixture(false), otherTurn = g.queue()
   expect(await new TopicCuratorWorker(g.db, g.config).tick()).toBe(true)
-  expect(g.job(otherTurn).failure).toBe('MODEL_UNAVAILABLE')
+  expect(g.job(otherTurn)).toMatchObject({ failure: 'MODEL_UNAVAILABLE', result_json: null })
 })
 
 it('shapes over-long output instead of rejecting the patch', { timeout: 30000 }, async () => {

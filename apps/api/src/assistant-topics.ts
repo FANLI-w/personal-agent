@@ -7,7 +7,11 @@ import {
   AssistantTopicInput,
   AssistantTopicUpdate,
   AssistantTopicWithEntries,
+  TopicCuratorAction,
+  TopicCuratorFailure,
   assistantTopicRoutes,
+  type AssistantTopicInspection,
+  type TopicCuratorJob,
   type AssistantTopic as AssistantTopicValue,
 } from '@research-agent-platform/contracts'
 import type { ActorFacts } from '@research-agent-platform/constitution'
@@ -22,7 +26,7 @@ import {
   saveTopicEntries, topicBodyBytes, topicBodyLimit, topicEntries, type StoredEntry,
 } from './topic-store.js'
 
-export const assistantTopicCommands = Object.keys(assistantTopicRoutes)
+export const assistantTopicCommands = Object.keys(assistantTopicRoutes).filter(name => name !== 'assistantTopicInspection')
 
 type Row = {
   id: string
@@ -112,39 +116,46 @@ function topicVisibility(s: ChatService, id: string) {
 type TopicVisibility = ReturnType<typeof topicVisibility>
 
 function snapshot(s: ChatService, value: Row, visibility?: TopicVisibility): TopicSnapshot {
-  const state = value.state
   const unavailable = visibility?.current === false
   const rows = (visibility?.entries ?? topicEntries(s.db, value.id))
     .filter(entry => entry.status !== 'revoked' && !visibility?.hidden.has(entry.id))
-  const context = unavailable ? '' : value.context
   const legacyNotes = unavailable ? [] : legacyTopicNotes(value.body_json)
   const notes = visibility ? visibility.notes(legacyNotes) : legacyNotes
-  const active = rows.filter(entry => entry.status === 'active')
-  const resolved = rows.filter(entry => entry.status === 'resolved')
-  const room = Math.max(0, 100 - active.length)
-  const visible = [...active, ...(room > 0 ? resolved.slice(-room) : [])]
-    .sort((left, right) => left.section.localeCompare(right.section) || Number(left.position) - Number(right.position))
+  const { context, ...topic } = topicEntryView(value, rows, !unavailable)
+  const state = value.state
   return TopicSnapshot.parse({
-    id: value.id,
-    assistantId: value.assistant_id,
-    title: unavailable ? unavailableTopic.title : value.title,
-    titleStatus: value.title_status,
-    summary: unavailable ? unavailableTopic.summary : value.summary,
+    ...topic,
     context,
-    entries: visible.map(entryView),
     body: legacyTopicProjection(context, rows, notes).body,
-    state,
-    origin: value.origin,
-    version: value.version,
-    lastActiveAt: value.last_active_at,
-    createdAt: value.created_at,
-    updatedAt: value.updated_at,
     allowedActions: [
       ...(!unavailable && state !== 'closed' ? ['edit'] : []),
       ...(state !== 'closed' ? ['close'] : []),
       ...(state !== 'active' ? ['resume'] : []),
     ],
   })
+}
+
+function topicEntryView(value: Omit<Row, 'body_json'>, rows: StoredEntry[], current: boolean) {
+  const active = rows.filter(entry => entry.status === 'active')
+  const resolved = rows.filter(entry => entry.status === 'resolved')
+  const room = Math.max(0, 100 - active.length)
+  const visible = [...active, ...(room > 0 ? resolved.slice(-room) : [])]
+    .sort((left, right) => left.section.localeCompare(right.section) || Number(left.position) - Number(right.position))
+  return {
+    id: value.id,
+    assistantId: value.assistant_id,
+    title: current ? value.title : unavailableTopic.title,
+    titleStatus: value.title_status,
+    summary: current ? value.summary : unavailableTopic.summary,
+    context: current ? value.context : '',
+    entries: visible.map(entryView),
+    state: value.state,
+    origin: value.origin,
+    version: value.version,
+    lastActiveAt: value.last_active_at,
+    createdAt: value.created_at,
+    updatedAt: value.updated_at,
+  }
 }
 
 function view(value: TopicSnapshot | AssistantTopicValue, includeEntries: boolean) {
@@ -356,6 +367,43 @@ export function authorizeAssistantTopic(s: ChatService, name: string, req: ChatR
   if (!assistantId) fail('VALIDATION_ERROR')
   agentOwner(s, assistantId)
   if (name === 'createAssistantTopic') assertAllowed('personal', 'memory', { owner: true }, 'write')
+}
+
+export function readAssistantTopicInspection(s: ChatService, assistantId: string): { data: AssistantTopicInspection } {
+  const contact = s.baseContact(assistantId)
+  const ownerId = s.c.actor.id
+  if (contact.identity.kind !== 'personal_agent' || contact.identity.ownerMemberId !== ownerId) fail('NOT_FOUND')
+
+  const topics = (s.db.prepare(`SELECT id,assistant_id,title,title_status,summary,context,state,origin,version,created_at,updated_at,last_active_at
+    FROM assistant_topics WHERE owner_id=? AND assistant_id=?
+    ORDER BY CASE WHEN state='active' THEN 0 ELSE 1 END,last_active_at DESC,id DESC LIMIT 20`)
+    .all(ownerId, assistantId) as Omit<Row, 'body_json'>[]).map(topic => {
+    const visibility = topicVisibility(s, topic.id)
+    return topicEntryView(topic, visibility.entries.filter(entry => !visibility.hidden.has(entry.id)), visibility.current)
+  })
+  const jobs = (s.db.prepare(`SELECT job.id,job.status,job.failure,job.created_at,job.updated_at,topic.id AS topic_id,
+    json_extract(job.result_json,'$.action') AS action,json_extract(job.result_json,'$.modelSource') AS model_source
+    FROM assistant_topic_curator_jobs job LEFT JOIN assistant_topics topic
+      ON topic.id=json_extract(job.result_json,'$.topicId') AND topic.owner_id=job.owner_id AND topic.assistant_id=job.assistant_id
+    WHERE job.owner_id=? AND job.assistant_id=? ORDER BY job.updated_at DESC,job.id DESC LIMIT 30`)
+    .all(ownerId, assistantId) as Array<{
+      id: string; status: TopicCuratorJob['status']; failure: unknown; created_at: string; updated_at: string
+      topic_id: string | null; action: unknown; model_source: unknown
+    }>).map((job): TopicCuratorJob => ({
+    id: job.id,
+    status: job.status,
+    action: TopicCuratorAction.safeParse(job.action).data ?? null,
+    topicId: job.topic_id && topicRelationshipSourcesCurrent(s, job.topic_id) ? job.topic_id : null,
+    failure: job.status === 'failed' ? TopicCuratorFailure.safeParse(job.failure).data ?? 'UNKNOWN' : null,
+    modelSource: job.model_source === 'personal' ? 'personal' : null,
+    createdAt: job.created_at,
+    updatedAt: job.updated_at,
+  }))
+  const health = s.db.prepare(`SELECT COUNT(CASE WHEN status IN ('queued','running') THEN 1 END) AS pendingCount,
+    MAX(CASE WHEN status='succeeded' THEN updated_at END) AS lastSucceededAt,
+    MAX(CASE WHEN status='failed' THEN updated_at END) AS lastFailedAt
+    FROM assistant_topic_curator_jobs WHERE owner_id=? AND assistant_id=?`).get(ownerId, assistantId) as AssistantTopicInspection['health']
+  return { data: { assistantId, topics, jobs, health } }
 }
 
 export function handleAssistantTopic(s: ChatService, name: string, req: ChatRequest): unknown {
