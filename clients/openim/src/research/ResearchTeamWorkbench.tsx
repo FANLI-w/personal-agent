@@ -1,7 +1,7 @@
 import { Alert, Button, Drawer, Input, Segmented, Select } from "antd";
 import type { TeamTaskNodeModel } from "@research-agent-platform/contracts";
-import { DownOutlined, FilterOutlined, RightOutlined } from "@ant-design/icons";
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { DownOutlined, FilterOutlined, ReloadOutlined, RightOutlined, TeamOutlined } from "@ant-design/icons";
+import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { researchApi, ResearchApiError } from "./api";
 import { useResearchStore } from "./store";
 import { useResearchRead } from "./useResearchRead";
@@ -238,13 +238,16 @@ export function ResearchTeamWorkbench({
       )}
     </div>
   );
-  const toolbar = (
+  const today = taskDate(new Date());
+  const toolbar = (quickCreate?: ReactNode) => (
     <div className="blue-team-tools">
+      {quickCreate && <h2>组会全景</h2>}
       <Button type="text" icon={<FilterOutlined />} aria-expanded={filtersOpen}
         onClick={() => setFiltersOpen(!filtersOpen)}>筛选{scope === "mine" || stage !== "all" || direction || filter !== "all" || query ? "（已启用）" : ""}</Button>
-      <Button type="text" loading={read.loading} onClick={() => void read.refresh()}>刷新</Button>
-      {read.data && <Button type="text" onClick={() => setMembersOpen(true)}>成员分工</Button>}
-      <time dateTime={taskDate(new Date())}>{taskDate(new Date())}</time>
+      <Button type="text" icon={<ReloadOutlined />} loading={read.loading} onClick={() => void read.refresh()}>刷新</Button>
+      {read.data && <Button type="text" icon={<TeamOutlined />} onClick={() => setMembersOpen(true)}>成员分工</Button>}
+      {quickCreate}
+      <time dateTime={today}>{today}</time>
     </div>
   );
   const filters = filtersOpen && (
@@ -284,7 +287,7 @@ export function ResearchTeamWorkbench({
       {layout === "week" ? (
         <TaskWorkspace weekly list={
           <>
-            {toolbar}{filters}
+            {toolbar()}{filters}
             <TaskWeekSchedule onClearSelection={() => onSelectTask()} items={visible.flatMap((group) => group.matches.map((row) => ({
               id: row.task.id,
               title: row.task.title,
@@ -299,7 +302,6 @@ export function ResearchTeamWorkbench({
         </TaskWorkspace>
       ) : treeMode ? (
         <section className="blue-team-list blue-team-tree" aria-label="课题组任务树">
-          {toolbar}{filters}{notices}
           <TeamTaskTree
             key={`${generation}:${actor.member.labId}`}
             labId={actor.member.labId}
@@ -320,12 +322,20 @@ export function ResearchTeamWorkbench({
             onRootCreationHandled={onRootCreationHandled}
             onOpenTask={onSelectTask}
             onRefresh={refreshTree}
+            onClearFilters={() => {
+              setScope("lab");
+              setStage("all");
+              setFilter("all");
+              setSearch("");
+              setDirection(undefined);
+            }}
+            renderToolbar={(quickCreate) => <>{toolbar(quickCreate)}{filters}{notices}</>}
             rowsTruncated={Boolean(read.data?.truncated)}
           />
         </section>
       ) : (
         <section className="blue-team-list" aria-label="课题组任务列表">
-          {toolbar}{filters}{notices}
+          {toolbar()}{filters}{notices}
           {visible.length > 0 && (
             <div className="blue-team-columns blue-team-column-labels" aria-hidden>
               <span>任务</span><span>负责人</span><span>状态</span><span>截止日期</span>

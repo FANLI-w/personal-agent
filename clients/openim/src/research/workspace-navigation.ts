@@ -12,8 +12,18 @@ export function agentDirectoryLocation(params: URLSearchParams): string {
 }
 
 export function relocatedMyWorkspace(params: URLSearchParams): string | undefined {
-  if (["agents", "skills"].includes(params.get("view") || ""))
+  const view = params.get("view");
+  if (view === "agents" || view === "skills")
     return agentDirectoryLocation(params);
+  if (view === "memory" || view === "rules" || view === "consultation") {
+    const next = new URLSearchParams(params);
+    next.set("view", "assistant-settings");
+    if (view === "memory") next.set("assistantTab", "memory");
+    if (view === "consultation") next.set("assistantTab", "consulting");
+    if (view === "rules") next.delete("assistantTab");
+    const hash = view === "rules" ? "#assistant-fixed-requirements" : "";
+    return `/me?${next}${hash}`;
+  }
 }
 
 export function relocatedWorkspace(params: URLSearchParams): string | undefined {

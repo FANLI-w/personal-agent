@@ -87,7 +87,7 @@ async function fixture(file) {
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     antd: Object.fromEntries(
-      ["Alert", "Button", "Dropdown", "Modal", "Segmented", "Select"].map((k) => [
+      ["Alert", "Button", "Dropdown", "Modal", "Popconfirm", "Segmented", "Select"].map((k) => [
         k,
         k,
       ]),
@@ -142,8 +142,8 @@ async function fixture(file) {
         },
         data: !enabled
           ? undefined
-          : id === "personal-work-rules"
-          ? { data: { records: f.records } }
+          : id.startsWith("personal-work-rules:")
+          ? { data: { records: f.records, canPublish: f.canPublish } }
           : id === "lab-work-rules"
           ? {
               data: {
@@ -242,19 +242,17 @@ test("personal rules show an actionable empty state and save without a scope dis
   const f = await fixture("PersonalRules.tsx");
   f.records = [];
   let tree = f.render();
-  assert(nodes(tree).some((n) => n.type === "h3" && text(n) === "还没有固定要求"));
+  assert(nodes(tree).some((n) => n.type === "p" && text(n) === "还没有固定要求。"));
   assert(!nodes(tree).some((n) => n.type === "details"));
-  button(tree, "新增要求").props.onClick();
-  tree = f.render();
-  for (const [label, value] of [
-    ["规则标题", "研究记录"],
-    ["规则正文", "先列原始证据。"],
+  button(tree, "添加固定要求").props.onClick();
+  for (const [field, value] of [
+    ["名称", "研究记录"],
+    ["具体内容", "先列原始证据。"],
   ]) {
-    nodes(tree)
-      .find((n) => n.props?.["aria-label"] === label)
-      .props.onChange({ target: { value } });
+    const label = nodes(f.render()).find((n) => n.type === "label" && text(n) === field);
+    nodes(label).find((n) => n.props?.onChange).props.onChange({ target: { value } });
   }
-  button(f.render(), "保存").props.onClick();
+  nodes(f.render()).find((n) => n.type === "form").props.onSubmit({ preventDefault() {} });
   await new Promise(setImmediate);
   const { name, options } = f.writes[0];
   assert.equal(name, "savePersonalWorkRule");
@@ -263,6 +261,18 @@ test("personal rules show an actionable empty state and save without a scope dis
   assert.equal(options.body.title, "研究记录");
   assert.equal(options.body.content, "先列原始证据。");
   assert.equal(f.requests, 1);
+});
+
+test("personal rules require a confirmation before sending a versioned revocation", async () => {
+  const f = await fixture("PersonalRules.tsx");
+  const row = nodes(f.render()).find((n) => n.type === "article" && text(n).includes("active_rule"));
+  const confirmation = nodes(row).find((n) => n.type === "Popconfirm");
+  assert.equal(confirmation.props.title, "撤回这条固定要求？");
+  assert.equal(f.writes.length, 0);
+  await confirmation.props.onConfirm();
+  assert.equal(f.writes[0].options.body.action, "revoke");
+  assert.equal(f.writes[0].options.body.recordId, "active_rule");
+  assert.equal(f.writes[0].options.body.expectedVersion, 4);
 });
 
 test("active rules never offer confirm again, candidate confirms its exact id/version", async () => {

@@ -1,6 +1,7 @@
 import "./task-work-page.scss";
+import "./personal-task-list.scss";
 
-import { CommentOutlined, PaperClipOutlined, ProfileOutlined, UserOutlined } from "@ant-design/icons";
+import { CalendarOutlined, CheckCircleOutlined, CheckOutlined, CommentOutlined, EditOutlined, LockOutlined, PaperClipOutlined, ProfileOutlined, RedoOutlined, StarOutlined, UserOutlined } from "@ant-design/icons";
 import { Alert, App, Button, Input, Select } from "antd";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -180,6 +181,7 @@ export function TaskWorkPage({
   memberNames,
   deliveryOpen,
   materialsOpen = false,
+  onTodoStateChanged,
 }: TaskTarget & {
   children: (refresh: () => Promise<void>) => ReactNode;
   onChanged: () => Promise<void>;
@@ -187,6 +189,7 @@ export function TaskWorkPage({
   memberNames?: Map<string, string>;
   deliveryOpen?: boolean;
   materialsOpen?: boolean;
+  onTodoStateChanged?: () => void;
 }) {
   const bridge = window.electronAPI?.localDsh;
   const navigate = useNavigate();
@@ -220,6 +223,12 @@ export function TaskWorkPage({
     materialsRef = useRef<HTMLElement>(null),
     planRef = useRef<HTMLElement>(null),
     follow = useRef(true);
+  const [todoEdit, setTodoEdit] = useState<{
+    version: number;
+    title: string;
+    dueDate: string;
+    notes: string;
+  }>();
   useEffect(() => {
     flight.current = false;
     setBusy(false);
@@ -230,6 +239,7 @@ export function TaskWorkPage({
     setPreview("");
     setCollection("");
     setNotice("");
+    setTodoEdit(undefined);
     setError("");
     setConnectionError("");
     setShowTaskDetails(Boolean(deliveryOpen));
@@ -271,6 +281,17 @@ export function TaskWorkPage({
   const todoTask = kind === "personal" && task && "personalTodo" in task && task.personalTodo
       ? task : undefined;
   const personalTodo = !!todoTask;
+  const nativeStatusReady = !personalTodo && (kind === "research" || Boolean(task));
+  const todoSourceConversation = todoTask?.sourceConversationId;
+  const todoSourceMessage = todoTask?.sourceMessageId;
+  const todoSource = useResearchRead(
+    (signal) => researchApi("chatMessageDetails", {
+      params: { id: todoSourceConversation!, messageId: todoSourceMessage! },
+      signal,
+    }),
+    `todo-source:${todoSourceConversation}:${todoSourceMessage}`,
+    Boolean(todoSourceConversation && todoSourceMessage && !todoTask?.summaryOnly),
+  );
   const workbenchJob = task && "workbenchJob" in task ? task.workbenchJob : undefined;
   const serviceStatus = task && "status" in task ? task.status : "";
   const personalResult =
@@ -336,7 +357,7 @@ export function TaskWorkPage({
     );
   };
   const refresh = async () => {
-    if (personalTodo || !bridge?.taskStatus) return;
+    if (!nativeStatusReady || !bridge?.taskStatus) return;
     const { isCurrent } = operation.capture();
     const current = () =>
       isCurrent() && taskStatusRouteMatches(window.location.hash, target);
@@ -360,7 +381,7 @@ export function TaskWorkPage({
     }
   };
   useEffect(() => {
-    if (personalTodo) return;
+    if (!nativeStatusReady) return;
     const { isCurrent } = operation.capture();
     let cancelled = false,
       reading = false;
@@ -386,7 +407,7 @@ export function TaskWorkPage({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [operation.scope, bridge, personalTodo]);
+  }, [operation.scope, bridge, nativeStatusReady]);
   const rows = taskEventRows(state?.events || []);
   useEffect(() => {
     if (follow.current && transcript.current)
@@ -573,38 +594,134 @@ export function TaskWorkPage({
       返回个人助理
     </Button>
   );
-  const completeTodo = () => command(async () => {
+  const toggleTodo = (route: "completePersonalTodo" | "reopenPersonalTodo") => {
+    if (flight.current) return;
     const { isCurrent } = operation.capture();
-    try {
-      await researchApi("completePersonalTodo", {
-        params: { id: taskId }, body: { expectedVersion: currentVersion() },
-      });
-    } catch (failure) {
-      if (isCurrent()) {
-        detail.invalidate();
-        await detail.refresh();
-        if (isCurrent()) await onChanged();
+    if (!isCurrent()) return;
+    void command(async () => {
+      try {
+        await researchApi(route, {
+          params: { id: taskId }, body: { expectedVersion: currentVersion() },
+        });
+      } catch (failure) {
+        if (isCurrent()) {
+          detail.invalidate();
+          await detail.refresh();
+          if (isCurrent()) await onChanged();
+        }
+        throw failure;
       }
-      throw failure;
-    }
-    if (isCurrent()) detail.invalidate(true);
-  });
+      if (isCurrent()) detail.invalidate();
+    }, true).then(() => {
+      if (isCurrent()) onTodoStateChanged?.();
+    }).catch(() => {});
+  };
   if (todoTask) {
+    const assistant = todoTask.todoSource === "assistant" || Boolean(todoSourceConversation);
+    const due = todoTask.dueDate;
+    const notes = todoTask.notes ?? (todoTask.goal !== todoTask.title ? todoTask.goal : undefined);
+    const message = todoSource.data?.data;
+    const excerpt = message && !message.withdrawn ? message.message.text?.trim() || "" : "";
+    const canComplete = actions.includes("complete");
+    const canReopen = actions.includes("reopen");
     return (
-      <section className="task-work-page" aria-label="个人待办">
-        <header className="task-work-heading">
-          <div className="task-work-title-row">
-            <h2>{todoTask.title}</h2>
-            <span className="workspace-status">{completed ? statusLabel : "待完成"}</span>
-            {actions.includes("complete") && (
-              <Button type="primary" size="small" loading={busy} onClick={() => void completeTodo()}>标为完成</Button>
-            )}
-            {cancelAction}
-            {returnToAssistant}
-          </div>
+      <section className="personal-todo-detail" aria-label="个人待办">
+        <header className="personal-todo-detail-bar">
+          <span><ProfileOutlined aria-hidden />任务详情</span>
+          {actions.includes("edit") && !todoEdit && (
+            <Button icon={<EditOutlined aria-hidden />} disabled={busy} onClick={() => setTodoEdit({
+              version: todoTask.version, title: todoTask.title, dueDate: due || "", notes: todoTask.notes || "",
+            })}>编辑</Button>
+          )}
         </header>
-        {commandError}
-        {todoTask.goal !== todoTask.title && <SafeMessageMarkdown text={todoTask.goal || ""} />}
+        <div className="personal-todo-detail-body">
+          {commandError}
+          {todoEdit ? (
+            <form className="personal-todo-edit" onSubmit={(event) => {
+              event.preventDefault();
+              if (busy || !todoEdit.title.trim()) return;
+              const { isCurrent } = operation.capture();
+              void command(async () => {
+                try {
+                  await researchApi("updatePersonalTodo", {
+                    params: { id: taskId },
+                    body: {
+                      expectedVersion: todoEdit.version,
+                      title: todoEdit.title.trim(),
+                      dueDate: todoEdit.dueDate || null,
+                      notes: todoEdit.notes.trim(),
+                    },
+                  });
+                } catch (failure) {
+                  if (isCurrent()) {
+                    detail.invalidate();
+                    await detail.refresh();
+                  }
+                  throw failure;
+                }
+                if (isCurrent()) {
+                  detail.invalidate();
+                  setTodoEdit(undefined);
+                }
+              });
+            }}>
+              <label>标题<Input autoFocus required disabled={busy} value={todoEdit.title} maxLength={200}
+                onChange={(event) => setTodoEdit({ ...todoEdit, title: event.target.value })} /></label>
+              <label>截止日期<Input type="date" disabled={busy} value={todoEdit.dueDate}
+                onChange={(event) => setTodoEdit({ ...todoEdit, dueDate: event.target.value })} /></label>
+              <label>备注<Input.TextArea rows={5} maxLength={8000} disabled={busy} value={todoEdit.notes}
+                onChange={(event) => setTodoEdit({ ...todoEdit, notes: event.target.value })} /></label>
+              <div>
+                <Button disabled={busy} onClick={() => { setTodoEdit(undefined); setError(""); }}>取消</Button>
+                <Button type="primary" htmlType="submit" loading={busy} disabled={!todoEdit.title.trim()}>保存</Button>
+              </div>
+            </form>
+          ) : (
+            <>
+              <div className="personal-todo-detail-heading">
+                <span className="personal-todo-glyph"><ProfileOutlined aria-hidden /></span>
+                <div>
+                  <span>{assistant ? <StarOutlined aria-hidden /> : <LockOutlined aria-hidden />}
+                    {assistant ? "个人助理" : "个人待办"}</span>
+                  <h2>{todoTask.title}</h2>
+                </div>
+              </div>
+              <dl className="personal-todo-facts">
+                <div><dt><CheckCircleOutlined aria-hidden />状态</dt>
+                  <dd><span data-completed={serviceStatus === "completed"}>{completed ? statusLabel : "待开始"}</span></dd></div>
+                <div><dt><CalendarOutlined aria-hidden />截止日期</dt>
+                  <dd>{due ? <time dateTime={due}>
+                    {`${due.slice(0, 4)} 年 ${Number(due.slice(5, 7))} 月 ${Number(due.slice(8))} 日`}
+                  </time> : "未设置"}</dd></div>
+              </dl>
+              <section className="personal-todo-note" aria-label="备注">
+                <h3>备注</h3>
+                {notes ? <SafeMessageMarkdown text={notes} /> : <p>暂无备注</p>}
+              </section>
+            </>
+          )}
+          {todoSourceConversation && todoSourceMessage && (
+            <section className="personal-todo-source" aria-label="来源">
+              <h3>来源</h3>
+              <div>
+                <strong><StarOutlined aria-hidden />个人助理 · 对话</strong>
+                {excerpt ? <blockquote>{excerpt.length > 500 ? excerpt.slice(0, 500) + "…" : excerpt}</blockquote> :
+                  <p>{message?.withdrawn ? "原消息已撤回" : todoSource.error ? "原消息暂不可用" :
+                    message ? "原消息没有文字摘录" : "正在读取原消息…"}</p>}
+                {returnToAssistant}
+              </div>
+            </section>
+          )}
+        </div>
+        {!todoEdit && (canComplete || canReopen || canCancel) && (
+          <footer className="personal-todo-detail-footer">
+            {canComplete && <Button type="primary" icon={<CheckOutlined aria-hidden />} loading={busy}
+              onClick={() => void toggleTodo("completePersonalTodo")}>标为完成</Button>}
+            {canReopen && <Button icon={<RedoOutlined aria-hidden />} loading={busy}
+              onClick={() => void toggleTodo("reopenPersonalTodo")}>重新打开</Button>}
+            {cancelAction}
+          </footer>
+        )}
       </section>
     );
   }

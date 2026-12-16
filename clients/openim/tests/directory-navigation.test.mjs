@@ -29,10 +29,24 @@ test('saved private skill and catalog links retain their exact target/revision s
 });
 
 test('other personal settings and relocated material/task routes retain their destinations', () => {
-  for (const view of ['profile', 'labs', 'capabilities', 'models', 'memory', 'preferences', 'version'])
+  for (const view of ['profile', 'labs', 'capabilities', 'models', 'assistant-settings', 'preferences', 'version'])
     assert.equal(relocatedMyWorkspace(new URLSearchParams({ view })), undefined);
   assert.equal(relocatedWorkspace(new URLSearchParams('view=capabilities')), '/me?view=capabilities');
   assert.equal(relocatedWorkspace(new URLSearchParams('view=reports')), '/library?panel=reports');
   assert.equal(relocatedWorkspace(new URLSearchParams('view=library')), '/library');
   assert.equal(relocatedWorkspace(new URLSearchParams('view=scheduled')), '/workbench?view=tasks');
+});
+
+test('saved personal assistant links land at the matching settings tab or section', () => {
+  const habits = target(relocatedMyWorkspace(new URLSearchParams('view=rules')));
+  assert.equal(habits.pathname, '/me');
+  assert.equal(habits.searchParams.get('view'), 'assistant-settings');
+  assert.equal(habits.searchParams.has('assistantTab'), false);
+  assert.equal(habits.hash, '#assistant-fixed-requirements');
+  for (const [view, tab] of [['memory', 'memory'], ['consultation', 'consulting']]) {
+    const result = target(relocatedMyWorkspace(new URLSearchParams({ view })));
+    assert.equal(result.pathname, '/me');
+    assert.equal(result.searchParams.get('view'), 'assistant-settings');
+    assert.equal(result.searchParams.get('assistantTab'), tab);
+  }
 });

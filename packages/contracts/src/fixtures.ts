@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import * as m from './models.js'
 import { routes } from './routes.js'
+import type { PersonalWorkTask } from './workspace.js'
 
 const at = '2026-09-21T08:00:00+08:00'
 export const unknownSchedule = { suggested: null, hardDeadline: null, committed: null, estimatedHumanHours: null, checkpoint: null }
@@ -39,8 +40,35 @@ export const fixtures = {
   privateCapabilityOther: { schema: m.page(m.Capability), value: { data: [], nextCursor: null } },
 } as const
 
-// Generate structural examples for every endpoint, separate from authored semantic
-// scenarios above. They are synthetic schema examples, never a service fallback.
+const todoOwner = { contactId: 'contact_synthetic_A', displayName: 'Synthetic A', kind: 'human', status: 'accepted' } as const
+const createdTodo: PersonalWorkTask = {
+  id: 'todo_synthetic', title: '检查合成实验记录', goal: '检查合成实验记录',
+  owner: todoOwner, participants: [todoOwner], status: 'ready', summaryOnly: false,
+  personalTodo: true, todoSource: 'manual', dueDate: null, notes: '', fileDeliverySupported: false,
+  conversationId: null, sourceConversationId: null, sourceMessageId: null, agentContactId: null,
+  turnId: null, result: null, version: 1, createdAt: at, updatedAt: at,
+  allowedActions: ['complete', 'cancel', 'edit'],
+}
+const todoEdit = { expectedVersion: createdTodo.version, title: '核对合成实验记录', dueDate: '2026-09-24', notes: '对照合成样本清单核对编号。' }
+const editedTodo: PersonalWorkTask = {
+  ...createdTodo, title: todoEdit.title, goal: todoEdit.title, dueDate: todoEdit.dueDate,
+  notes: todoEdit.notes, version: 2, updatedAt: '2026-09-21T08:05:00+08:00',
+}
+const completedTodo: PersonalWorkTask = {
+  ...editedTodo, status: 'completed', version: 3, updatedAt: '2026-09-24T16:40:00+08:00', allowedActions: ['reopen'],
+}
+const personalTodoExamples = {
+  createPersonalTodo: { body: { title: createdTodo.title }, task: createdTodo },
+  updatePersonalTodo: { body: todoEdit, task: editedTodo },
+  completePersonalTodo: { body: { expectedVersion: editedTodo.version }, task: completedTodo },
+  reopenPersonalTodo: {
+    body: { expectedVersion: completedTodo.version },
+    task: { ...editedTodo, version: 4, updatedAt: '2026-09-24T16:45:00+08:00' },
+  },
+} as const
+
+// Generate synthetic endpoint examples and replace structural defaults when an
+// example needs to show specific business state.
 type JsonShape = { const?: unknown; enum?: unknown[]; anyOf?: JsonShape[]; oneOf?: JsonShape[]; type?: string; properties?: Record<string, JsonShape>; required?: string[]; minItems?: number; items?: JsonShape; minimum?: number; exclusiveMinimum?: number; minLength?: number; format?: string; pattern?: string; default?: unknown }
 function sample(s: JsonShape, key = ''): unknown {
   if ('const' in s) return s.const
@@ -83,6 +111,14 @@ export const endpointExamples = Object.fromEntries(Object.entries(routes).map(([
   if (name.startsWith('save') && name.endsWith('ScopedMemory'))
     (request as { body: unknown }).body = memoryEntry
   const response = name === 'content' || name === 'researchFileContent' || name === 'assistantWorkbenchChatSourceContent' ? new Uint8Array([120]) : sample(z.toJSONSchema(route.response, { unrepresentable: 'any' }) as JsonShape)
+  if (name === 'createPersonalTodo' || name === 'updatePersonalTodo' || name === 'completePersonalTodo' || name === 'reopenPersonalTodo') {
+    const { body, task } = personalTodoExamples[name]
+    const todoRequest = request as { body: unknown; params: { id?: string } }
+    const todoResponse = response as { data: unknown }
+    todoRequest.body = body
+    if (name !== 'createPersonalTodo') todoRequest.params.id = task.id
+    todoResponse.data = task
+  }
   if (name === 'assistantWorkbenchChatSource') (response as { data: { filename: string } }).data.filename = 'synthetic.md'
   if (name.endsWith('ScopedMemory')) (response as { data: unknown }).data = {
     current: `# 当前记忆\n\n## ${memoryEntry.title}\n\n${memoryEntry.text}\n`,

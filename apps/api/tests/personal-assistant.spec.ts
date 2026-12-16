@@ -374,6 +374,36 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
   expect(s.count('personal_work_tasks')).toBe(2)
  })
 
+ it('keeps title-only personal to-dos private, editable and compatible with older clients',async()=>{
+  const s=await setup()
+  const v1={'X-AcceptCat-Personal-Todo':'todo-v1'}
+  const v2={...v1,'X-AcceptCat-Task-Files':'files-v1','X-AcceptCat-Personal-Todo-Editing':'todo-v2'}
+  const key=randomUUID()
+  const create=()=>s.call('createPersonalTodo',{title:' 核对封面 '},{},0,'',key,v2)
+  const first=await create()
+  expect(first.status).toBe(201)
+  const {id}=first.value.data
+  expect(first.value.data).toMatchObject({title:'核对封面',personalTodo:true,todoSource:'manual',version:1,sourceMessageId:null,conversationId:null,fileDeliverySupported:false,notes:'',dueDate:null})
+  expect((await create()).value.data.id).toBe(id)
+  expect((await s.call('createPersonalTodo',{title:'  '})).status).toBe(400)
+  const change={expectedVersion:1,title:'核对封面色样',notes:'仅本人可见',dueDate:'2026-12-17'}
+  expect((await s.call('updatePersonalTodo',change,{id},1)).status).toBe(404)
+  expect((await s.call('updatePersonalTodo',{...change,dueDate:'2026-02-30'},{id})).status).toBe(400)
+  expect((await s.call('updatePersonalTodo',change,{id},0,'',randomUUID(),v2)).value.data).toMatchObject({version:2,title:change.title,notes:change.notes,dueDate:change.dueDate})
+  expect((await s.call('updatePersonalTodo',change,{id})).value.error.code).toBe('VERSION_CONFLICT')
+  const card=async(headers:Record<string,string>)=>(await s.call('workbench',null,{},0,'',randomUUID(),headers)).value.data.find((c:{taskId:string})=>c.taskId===id)
+  expect(await card(v2)).toMatchObject({todoSource:'manual',personalTodo:true,dueDate:change.dueDate})
+  expect(await card(v1)).not.toHaveProperty('personalTodo')
+  const old=(await s.call('personalWorkTask',null,{id},0,'',randomUUID(),v1)).value.data
+  expect(old.allowedActions).toEqual(['complete','cancel'])
+  for(const field of ['notes','dueDate','todoSource'])expect(old).not.toHaveProperty(field)
+  expect((await s.call('completePersonalTodo',{expectedVersion:2},{id})).value.data.status).toBe('completed')
+  expect((await s.call('updatePersonalTodo',{...change,expectedVersion:3},{id})).value.error.code).toBe('INVALID_STATE')
+  expect((await s.call('reopenPersonalTodo',{expectedVersion:3},{id},1)).status).toBe(404)
+  expect((await s.call('reopenPersonalTodo',{expectedVersion:3},{id},0,'',randomUUID(),v2)).value.data).toMatchObject({version:4,notes:change.notes,dueDate:change.dueDate,allowedActions:['complete','cancel','edit']})
+  expect(s.count('personal_work_tasks')).toBe(1)
+ })
+
  it('completes a personal to-do through the owner task route with version and idempotency checks',async()=>{
   const s=await setup(),own=await s.own(),params={id:own.conversation.id}
   const text='待办清单里添一条：确认标注备份格式'

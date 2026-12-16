@@ -1,7 +1,7 @@
 import { Alert, Button, Dropdown, Input, Modal, Segmented, Select } from "antd";
-import { CalendarOutlined, DownOutlined, FileTextOutlined, PlusOutlined, SearchOutlined } from "@ant-design/icons";
+import { CalendarOutlined, EllipsisOutlined, PlusOutlined, SettingOutlined } from "@ant-design/icons";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Navigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import type { PersonalFollowup, TeamTaskNodeModel, WorkbenchCard } from "@research-agent-platform/contracts";
 import { useResearchRead } from "./useResearchRead";
 import { useResearchStore } from "./store";
@@ -15,12 +15,12 @@ import {
   WorkspaceTaskDetail,
 } from "./TaskWorkspace";
 import { transientReadFailure } from "./read-errors";
-import { collectTaskInbox, workbenchNextAction } from "./task-inbox";
+import { collectTaskInbox, todoDateGroups } from "./task-inbox";
 import { collectTeamWorkspace } from "./team-progress";
 import SafeMessageMarkdown from "./SafeMessageMarkdown";
 import "./workspace.scss";
 import "./blue-task-page.scss";
-import { TaskWeekSchedule, taskDateTime, taskSchedule } from "./TaskWeekSchedule";
+import { TaskWeekSchedule, taskDate, taskDateTime, taskDeadline, taskSchedule } from "./TaskWeekSchedule";
 import { PersonalAssistantPanel } from "./PersonalAssistantPanel";
 import { useWorkspaceAvailability } from "./useWorkspaceAvailability";
 import { WorkspaceUnavailable } from "./WorkspaceUnavailable";
@@ -32,6 +32,8 @@ import { emptySchedule } from "./task-planning";
 import { useOwnAssistantConversation } from "./useOwnAssistantConversation";
 import { workbenchTaskPath, workbenchTaskTarget } from "./workbench-links";
 import { workbenchView, personalTaskTitle, type WorkbenchTab } from "./workbench-view";
+import { PersonalTaskList, type TaskSort } from "./PersonalTaskList";
+import { currentTimeZone } from "./personal-time";
 
 const emptyTaskForm = {
   goal: "",
@@ -149,7 +151,7 @@ export function DesktopWorkbench() {
     valid: requestedValid,
   } = workbenchTaskTarget(params);
   const [taskSearch, setTaskSearch] = useState("");
-  const [taskSort, setTaskSort] = useState<"recent" | "oldest" | "title">("recent");
+  const [taskSort, setTaskSort] = useState<TaskSort>("recent");
   const [reminderId, setReminderId] = useState<string>();
   const [remindersOpen, setRemindersOpen] = useState(false);
   const generation = useResearchStore((s) => s.generation),
@@ -165,7 +167,7 @@ export function DesktopWorkbench() {
       collectTaskInbox(
         (cursor, signal) =>
           researchApi("workbench", {
-            query: { category: filter, cursor, limit: 100 },
+            query: { category: "all", cursor, limit: 100 },
             signal,
           }),
         actor?.spaceKind === "laboratory" && availability.supports(23)
@@ -182,7 +184,7 @@ export function DesktopWorkbench() {
           : undefined,
         signal,
       ),
-    `workbench:${filter}:${actor?.member.labId}:${availability.supports(23)}`,
+    `workbench:${actor?.member.labId}:${availability.supports(23)}`,
     tab === "tasks" && supported && !!actor,
     { timeoutMs: 10000, keepDataOnError: transientReadFailure },
   );
@@ -248,23 +250,18 @@ export function DesktopWorkbench() {
     setForm(emptyTaskForm);
   }, [generation]);
   const query = taskSearch.trim().toLocaleLowerCase();
-  const cards = (read.data?.data || [])
-    .filter((card) => (filter === "completed" || card.category !== "completed") &&
-      (!query || [card.title, card.goal, card.owner.displayName, ...card.participants.map((person) => person.displayName)]
+  const completed = filter === "completed";
+  const allCards = read.data?.data || [];
+  const completedCount = allCards.filter((card) => card.category === "completed").length;
+  const cards = allCards
+    .filter((card) => card.status !== "cancelled" && (card.category === "completed") === completed &&
+      (!query || [card.title, card.goal, card.owner.displayName, ...card.participants.map((person) => person.displayName),
+        card.source === "research_task" ? "团队任务" : card.source === "followup" ? "定时安排" :
+          card.todoSource === "assistant" ? "个人助理" : card.personalTodo ? "个人待办" : "个人协作"]
         .join(" ").toLocaleLowerCase().includes(query)))
     .sort((a, b) => taskSort === "title" ? a.title.localeCompare(b.title, "zh-CN") :
       taskSort === "oldest" ? Date.parse(a.updatedAt) - Date.parse(b.updatedAt) :
       Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-  const review = (card: WorkbenchCard) =>
-    !card.summaryOnly && card.allowedActions.includes("review") &&
-    !!card.result && !card.result.accepted && !card.result.changesRequested;
-  const groups = [
-    { key: "review", label: "待我验收", items: cards.filter(review) },
-    { key: "follow", label: "跟进中", items: cards.filter((card) =>
-        !review(card) && ["ongoing", "awaiting_me"].includes(card.category)) },
-    { key: "scheduled", label: "定时安排", items: cards.filter((card) => card.category === "scheduled") },
-    { key: "completed", label: "已完成", items: cards.filter((card) => card.category === "completed") },
-  ];
   const memberNames = new Map(members.data?.data.map((member) => [member.id, member.displayName]));
   for (const { contact } of contacts) {
     const identity = contact.identity;
@@ -274,6 +271,18 @@ export function DesktopWorkbench() {
   if (actor) memberNames.set(actor.member.id, actor.member.displayName);
   const researchRow = (card: WorkbenchCard) =>
     card.source === "research_task" && card.taskId ? read.data?.researchRows.get(card.taskId) : undefined;
+  const deadline = (card: WorkbenchCard) => {
+    if (card.dueDate) return card.dueDate;
+    const row = researchRow(card);
+    return row ? taskDeadline(row.task.schedule) : undefined;
+  };
+  const groups = todoDateGroups(cards, taskDate(new Date()), completed, deadline);
+  const cardMemberName = (card: WorkbenchCard) => {
+    const row = researchRow(card);
+    return memberNames.get(row?.acceptedAssignment?.memberId || row?.pendingInvitation?.memberId || "") ||
+      card.participants.find((person) => person.kind === "human" && person.status === "accepted")?.displayName ||
+      card.owner.displayName;
+  };
   const selectedReminder = reminders.data?.data.find((item) => item.id === reminderId);
   const matches = (card: WorkbenchCard) => requestedTask
     ? card.taskId === requestedTask && (card.source === "research_task" ? "research" : "personal") === requestedKind
@@ -327,11 +336,25 @@ export function DesktopWorkbench() {
     }
     setParams(next, { replace });
   };
-  const firstReview = groups[0].items[0];
+  const firstCard = groups.find((group) => group.items.length)?.items[0];
+  const visibleSelection = cards.some(matches);
   useEffect(() => {
-    if (tab === "tasks" && layout === "list" && !requestedTask && !selected && !creating && firstReview)
-      select(firstReview, true);
-  }, [tab, layout, requestedTask, selected?.id, creating, firstReview?.taskId]);
+    if (tab === "tasks" && layout === "list" && !creating && firstCard &&
+        ((!requestedTask && !selected) || (query && !visibleSelection)))
+      select(firstCard, true);
+  }, [tab, layout, requestedTask, selected?.id, creating, firstCard?.id, query, visibleSelection]);
+
+  const refreshCards = async () => {
+    read.invalidate();
+    await read.refresh();
+  };
+  const clearSelection = () => {
+    const next = new URLSearchParams(params);
+    for (const key of ["task", "taskKind", "delivery", "materials"]) next.delete(key);
+    setSelected(undefined);
+    setReminderId(undefined);
+    setParams(next, { replace: true });
+  };
 
   const canCreate = !!form.goal.trim() && (creating === "personal" ||
     (teamCreationAvailable && !!form.deliverable.trim() && !!form.acceptanceCriteria.trim()));
@@ -435,6 +458,52 @@ export function DesktopWorkbench() {
     setFailure("");
     setBusy(false);
   };
+  const creationMenu = {
+    items: [
+      { key: "personal", label: "新建个人协作任务", disabled: !actor },
+      { key: "research", label: "新建课题组任务", disabled: !teamCreationAvailable },
+      ...(tab === "team" && teamTreeAvailable ? [
+        { key: "direction", label: "新建方向" },
+        { key: "project", label: "新建项目" },
+      ] : []),
+    ],
+    onClick: ({ key }: { key: string }) => {
+      if (key === "personal" || key === "research") startTask(key);
+      else if (key === "direction" || key === "project") startTeamNode(key);
+    },
+  };
+  const taskDetail = requestedTask ? (
+    requestedValid ? (
+      <WorkspaceTaskDetail
+        key={`${generation}:${requestedKind}:${requestedTask}`}
+        taskId={requestedTask}
+        kind={requestedKind === "research" ? "research" : "personal"}
+        reviewContext={
+          (requestedKind === "research" && read.data?.planGoals?.get(requestedTask)) ||
+          "我的待办"
+        }
+        memberNames={memberNames}
+        deliveryOpen={params.get("delivery") === "1"}
+        materialsOpen={params.get("materials") === "1"}
+        onChanged={refreshCards}
+        onTodoStateChanged={layout === "list" ? clearSelection : undefined}
+      />
+    ) : (
+      <Alert type="warning" message="任务链接无效，请从列表重新选择。" />
+    )
+  ) : activeCard ? (
+    <WorkbenchOverview key={`${activeCard.source}:${activeCard.id}`} card={activeCard} />
+  ) : layout === "week" && selectedReminder ? (
+    <section className="workspace-task-detail" aria-label="定时安排详情">
+      <header><h2>{selectedReminder.title}</h2></header>
+      <p className="workspace-muted">{selectedReminder.status === "paused" ? "已暂停" : taskDateTime(
+        selectedReminder.status === "active" ? selectedReminder.nextDeliveryAt :
+          selectedReminder.lastRun?.scheduledAt || selectedReminder.dueAt,
+      )}</p>
+      <SafeMessageMarkdown text={selectedReminder.body} />
+      <Button onClick={() => setRemindersOpen(true)}>管理任务与提醒</Button>
+    </section>
+  ) : null;
   return (
     <div className="social-workspace workspace-workbench blue-task-page">
       <header className="workspace-heading">
@@ -450,38 +519,25 @@ export function DesktopWorkbench() {
               { label: "团队任务", value: "team" },
             ]}
           />}
+          {(tab === "team" || tab === "tasks" && layout === "week") && (
+            <Button icon={<CalendarOutlined aria-hidden />} aria-pressed={layout === "week"}
+              onClick={() => setLayout(layout === "week" ? "list" : "week")}>
+              {layout === "week" ? tab === "team" && teamTreeAvailable ? "任务树" : "返回列表" : "周安排"}
+            </Button>
+          )}
+          {tab === "team" && (
+            <Button type="primary" icon={<PlusOutlined aria-hidden />} disabled={!teamCreationAvailable}
+              onClick={() => startTask("research")}>新建任务</Button>
+          )}
           {tab !== "history" && (
-            <>
-            <Segmented
-              className="blue-task-layout-control"
-              aria-label="任务布局"
-              value={layout}
-              onChange={(value) => setLayout(String(value))}
-              options={[
-                { label: tab === "team" && teamTreeAvailable ? "任务树" : "列表", value: "list" },
-                { label: "周安排", value: "week" },
-              ]}
-            />
-            <Dropdown
-              trigger={["click"]}
-              menu={{
-                items: [
-                  { key: "personal", label: "新建个人任务", disabled: !actor },
-                  { key: "research", label: "新建课题组任务", disabled: !teamCreationAvailable },
-                  ...(tab === "team" && teamTreeAvailable ? [
-                    { key: "direction", label: "新建方向" },
-                    { key: "project", label: "新建项目" },
-                  ] : []),
-                ],
-                onClick: ({ key }) => {
-                  if (key === "personal" || key === "research") startTask(key);
-                  else if (key === "direction" || key === "project") startTeamNode(key);
-                },
-              }}
-            >
-              <Button type="primary" icon={<PlusOutlined aria-hidden />} disabled={!supported}>新建任务</Button>
+            <Dropdown trigger={["click"]} menu={creationMenu}>
+              <Button aria-label="更多任务操作" icon={<EllipsisOutlined />} disabled={!supported} />
             </Dropdown>
-            </>
+          )}
+          {tab === "tasks" && (
+            <Link className="blue-task-settings-link" to="/me?view=assistant-settings">
+              <SettingOutlined aria-hidden />个人助理设置
+            </Link>
           )}
         </div>
       </header>
@@ -547,27 +603,60 @@ export function DesktopWorkbench() {
               </div>
             </section>
           )
+        ) : layout === "list" ? (
+          <PersonalTaskList
+            key={generation}
+            groups={groups}
+            deadline={deadline}
+            activeCount={allCards.filter((card) => card.category !== "completed" && card.status !== "cancelled").length}
+            completedCount={completedCount}
+            truncated={Boolean(read.data?.truncated)}
+            completed={completed}
+            writable={!!actor && availability.supports(70)}
+            loading={read.loading}
+            loaded={Boolean(read.data)}
+            search={taskSearch}
+            sort={taskSort}
+            notices={<>
+              {read.data?.truncated && <Alert type="warning" message="当前仅显示已读取的任务。" />}
+              <TaskReadNotice error={read.error} stale={!!read.data} loading={read.loading} onRetry={read.refresh} />
+              {!read.data && !read.error && <p className="workspace-task-list-note" role="status">正在读取任务…</p>}
+            </>}
+            matches={matches}
+            memberName={cardMemberName}
+            onSearch={setTaskSearch}
+            onSort={setTaskSort}
+            onCategory={(showCompleted) => {
+              if (showCompleted === completed) return;
+              setSelected(undefined);
+              setParams(showCompleted ? { view: "tasks", category: "completed" } : { view: "tasks" });
+            }}
+            onOpenWeek={() => setLayout("week")}
+            onSelect={select}
+            onRefresh={refreshCards}
+            onCreated={(id) => {
+              setTaskSearch("");
+              setSelected(undefined);
+              setParams(new URLSearchParams(workbenchTaskPath(id).split("?")[1]));
+            }}
+            onStateChanged={(card) => { if (matches(card)) clearSelection(); }}
+          >
+            {(!query || visibleSelection) && taskDetail}
+          </PersonalTaskList>
         ) : (
           <TaskWorkspace
-            weekly={layout === "week"}
-            list={layout === "week" ? (
+            weekly
+            list={
               <TaskWeekSchedule
-                onClearSelection={() => {
-                  const next = new URLSearchParams(params);
-                  next.delete("task");
-                  next.delete("taskKind");
-                  next.delete("delivery");
-                  setSelected(undefined);
-                  setReminderId(undefined);
-                  setParams(next, { replace: true });
-                }}
+                onClearSelection={clearSelection}
                 items={[
                   ...cards.filter((card) => card.source !== "followup" || !reminders.data)
                     .map((card) => ({
                       id: card.id,
                       title: card.title,
                       note: card.goal,
-                      when: taskSchedule(researchRow(card)?.task.schedule),
+                      when: card.dueDate ? { kind: "date" as const, date: card.dueDate, timezone: currentTimeZone() } :
+                        taskSchedule(researchRow(card)?.task.schedule),
                       selected: matches(card),
                       onSelect: () => select(card),
                     })),
@@ -600,127 +689,9 @@ export function DesktopWorkbench() {
                   {(read.data?.truncated || reminders.data?.truncated) && <Alert type="warning" message="周安排计数仅包含已读取的事项。" />}
                 </>}
               />
-            ) : (
-              <>
-                <div className="blue-task-list-tools">
-                  <Input
-                    aria-label="查找我的任务"
-                    placeholder="搜索任务"
-                    suffix={<SearchOutlined aria-hidden />}
-                    allowClear
-                    value={taskSearch}
-                    onChange={(e) => setTaskSearch(e.target.value)}
-                  />
-                  <Dropdown
-                    trigger={["click"]}
-                    menu={{
-                      selectedKeys: [taskSort],
-                      items: [
-                        { key: "recent", label: "按更新时间" },
-                        { key: "oldest", label: "最早更新优先" },
-                        { key: "title", label: "按任务名称" },
-                        { type: "divider" },
-                        { key: "refresh", label: "刷新" },
-                      ],
-                      onClick: ({ key }) => {
-                        if (key === "refresh") void read.refresh();
-                        else setTaskSort(key as typeof taskSort);
-                      },
-                    }}
-                  >
-                    <Button type="text" aria-label="任务排序" loading={read.loading}>
-                      {{ recent: "按更新时间", oldest: "最早更新优先", title: "按任务名称" }[taskSort]} <DownOutlined />
-                    </Button>
-                  </Dropdown>
-                </div>
-                {read.data?.truncated && <Alert type="warning" message="当前仅显示已读取的任务。" />}
-                <TaskReadNotice error={read.error} stale={!!read.data} loading={read.loading} onRetry={read.refresh} />
-                {!read.data && !read.error && <p className="workspace-task-list-note" role="status">正在读取任务…</p>}
-                {groups.filter((group) => group.items.length).map((group) => (
-                  <details key={group.key} className="blue-task-inbox-group" open>
-                    <summary>
-                      {group.label}{!read.data?.truncated && `（${group.items.length}）`}
-                    </summary>
-                    {group.items.map((card) => {
-                      const row = researchRow(card);
-                      const delivery = row?.latestDeliverable;
-                      const name = delivery
-                        ? memberNames.get(delivery.submittedBy) || "提交人姓名待读取"
-                        : memberNames.get(row?.acceptedAssignment?.memberId || "") ||
-                          card.participants.find((person) => person.kind === "human" && person.status === "accepted")?.displayName ||
-                          card.owner.displayName;
-                      const date = card.updatedAt;
-                      return (
-                        <button type="button" key={card.id} className="blue-task-inbox-row" aria-pressed={matches(card)}
-                          title={workbenchNextAction(card)} onClick={() => select(card)}>
-                          {card.source === "followup" ? <CalendarOutlined aria-hidden /> : <FileTextOutlined aria-hidden />}
-                          <span className="blue-task-inbox-copy">
-                            <strong>{card.title}</strong>
-                            <small>{name}{delivery ? ` · 第 ${delivery.revision} 版` : ""}
-                              {(card.status === "changes_requested" || card.result?.changesRequested) &&
-                                <span className="blue-task-needs-revision"> · 待修改</span>}
-                            </small>
-                          </span>
-                          <time dateTime={date}>{taskDateTime(date)}</time>
-                        </button>
-                      );
-                    })}
-                  </details>
-                ))}
-                {read.data && !cards.length && <p className="workspace-task-list-note">
-                  {query ? "没有符合搜索条件的任务。" : filter === "completed" ? "还没有已完成的任务。" : "暂时没有要推进的任务。"}
-                </p>}
-                {read.data && (
-                  <Button type="link" size="small" onClick={() => {
-                    setParams(filter === "completed" ? { view: "tasks" } : { view: "tasks", category: "completed" });
-                    setTaskSearch("");
-                    setSelected(undefined);
-                  }}>
-                    {filter === "completed" ? "返回待办" : "查看已完成"}
-                  </Button>
-                )}
-              </>
-            )}
+            }
           >
-            {requestedTask ? (
-              requestedValid ? (
-                <WorkspaceTaskDetail
-                  key={`${generation}:${requestedKind}:${requestedTask}`}
-                  taskId={requestedTask}
-                  kind={requestedKind === "research" ? "research" : "personal"}
-                  reviewContext={
-                    (requestedKind === "research" && read.data?.planGoals?.get(requestedTask)) ||
-                    "我的待办"
-                  }
-                  memberNames={memberNames}
-                  deliveryOpen={params.get("delivery") === "1"}
-                  materialsOpen={params.get("materials") === "1"}
-                  onChanged={async () => {
-                    read.invalidate();
-                    await read.refresh();
-                  }}
-                />
-              ) : (
-                <Alert type="warning" message="任务链接无效，请从列表重新选择。" />
-              )
-            ) : activeCard ? (
-              <WorkbenchOverview
-                key={`${activeCard.source}:${activeCard.id}`}
-                card={activeCard}
-              />
-            ) : layout === "week" && selectedReminder ? (
-              <section className="workspace-task-detail" aria-label="定时安排详情">
-                <header><h2>{selectedReminder.title}</h2></header>
-                <p className="workspace-muted">{selectedReminder.status === "paused" ? "已暂停" : taskDateTime(
-                  selectedReminder.status === "active" ? selectedReminder.nextDeliveryAt :
-                    selectedReminder.lastRun?.scheduledAt || selectedReminder.dueAt,
-                )}</p>
-                <SafeMessageMarkdown text={selectedReminder.body} />
-                <Button onClick={() => setRemindersOpen(true)}>管理任务与提醒</Button>
-              </section>
-            ) : read.data ? (
-              <div className="workspace-empty"><h2>选择一项任务</h2></div>
-            ) : null}
+            {taskDetail || (read.data && <div className="workspace-empty"><h2>选择一项任务</h2></div>)}
           </TaskWorkspace>
         )}
       </div>

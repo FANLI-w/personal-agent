@@ -22,8 +22,8 @@ async function loadTeamModule(name) {
 }
 const teamProgress = await loadTeamModule("team-progress");
 const { collectTeamWorkspace, teamDirections } = teamProgress;
-const { collectTeamTaskTree, teamTaskForest, filterTeamTaskForest, teamParentOptions } =
-  await loadTeamModule("team-task-tree");
+const tree = await loadTeamModule("team-task-tree");
+const { collectTeamTaskTree, teamTaskForest, filterTeamTaskForest, layoutTeamTaskForest, splitTeamTaskRoots, teamParentOptions } = tree;
 const row = (id, planId, status = "unassigned", extra = {}) => ({
   task: planId
     ? { id, planId, title: id, status, dependencies: [] }
@@ -286,4 +286,84 @@ test("moving a container offers ancestors and sibling branches without offering 
     treeNode("other_project", "direction", "project"),
   ], "project");
   assert.deepEqual(options.map(({ value }) => value), ["", "direction", "other_project"]);
+});
+
+test("the canvas keeps independent roots aligned, separates unclassified tasks and removes only collapsed descendants", () => {
+  const { hierarchy, unclassified } = splitTeamTaskRoots(teamTaskForest([
+    treeNode("first"),
+    treeNode("second"),
+    treeNode("unclassified", null, "task"),
+    treeNode("project", "first", "project"),
+    treeNode("first-task", "project", "task"),
+    treeNode("second-task", "project", "task"),
+    treeNode("third-task", "second", "task"),
+  ]));
+  assert.deepEqual(unclassified.map(({ id }) => id), ["unclassified"]);
+  const layout = layoutTeamTaskForest(hierarchy, new Set());
+  const byID = new Map(layout.nodes.map((node) => [node.node.id, node]));
+  const first = byID.get("first"), second = byID.get("second");
+  const project = byID.get("project"), thirdTask = byID.get("third-task");
+  assert.equal(first.top, second.top);
+  assert.ok(first.left + first.width < second.left);
+  assert.equal(project.top, thirdTask.top);
+  assert.ok(project.left + project.width < thirdTask.left);
+  assert.ok(layout.links.find(({ from }) => from.node.id === "project").to.length === 2);
+  assert.ok(layout.nodes.every((node) => node.left + node.width < layout.width && node.top + node.height < layout.height));
+  const collapsed = layoutTeamTaskForest(hierarchy, new Set(["project"]));
+  assert.ok(collapsed.nodes.find(({ node }) => node.id === "project").hasChildren);
+  assert.deepEqual(collapsed.nodes.map(({ node }) => node.id), ["first", "project", "second", "third-task"]);
+});
+
+test("quick creation sends only a root task title and reveals the saved draft in the unclassified strip", async () => {
+  const source = await readFile(new URL("../src/research/TeamTaskTree.tsx", import.meta.url), "utf8");
+  const states = [], refs = [], calls = [];
+  let cursor = 0, refCursor = 0;
+  const draft = treeNode("draft-id", null, "task", "核对结果");
+  const jsx = (type, props) => ({ type, props });
+  const select = (state) => (selector) => selector(state);
+  const imports = {
+    react: {
+      useState(initial) { const at = cursor++; if (!(at in states)) states[at] = initial; return [states[at], (value) => { states[at] = value; }]; },
+      useRef(current) { const at = refCursor++; return refs[at] ||= { current }; },
+      useMemo: (evaluate) => evaluate(), useEffect() {}, useId: () => "unclassified",
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "@/store": {
+      useContactStore: select({ friendList: [] }),
+      useConversationStore: select({ conversationList: [] }),
+      useUserStore: select({ selfInfo: {} }),
+    },
+    antd: { Input: "Input" },
+    "./api": { researchApi: async (...args) => { calls.push(args); return { data: draft }; } },
+    "./research-team": team,
+    "./store": { useResearchStore: select({ contacts: [] }) },
+    "./team-task-tree": tree,
+    "./usePersonalOperation": { usePersonalOperation: () => ({ capture: () => ({ isCurrent: () => true }) }) },
+  };
+  const module = { exports: {} };
+  vm.runInThisContext(`(function(module,exports,require){${ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText}\n})`)(module, module.exports, (name) => imports[name] || {});
+  const props = {
+    labId: "lab-1", actorId: "member-1", data: { nodes: [], truncated: false },
+    rows: [], matchingRows: new Map(), people: new Map(), search: "",
+    draftMatches: () => true, filterTasks: false, onClearFilters: () => calls.push("reset"),
+    onRefresh: () => calls.push("refresh"), renderToolbar: (input) => input,
+  };
+  const flatten = (node) => Array.isArray(node) ? node.flatMap(flatten) :
+    node && typeof node === "object" ? [node, ...flatten(node.props?.children)] : [];
+  const render = () => { cursor = 0; refCursor = 0; return flatten(module.exports.TeamTaskTree(props)); };
+  render().find(({ type }) => type === "Input").props.onChange({ target: { value: "  核对结果  " } });
+  render().find(({ type }) => type === "form").props.onSubmit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, [
+    ["createTeamTaskNode", { params: { id: "lab-1" }, body: { kind: "task", title: "核对结果", parentId: null } }],
+    "reset", "refresh",
+  ]);
+  props.data = { nodes: [treeNode("earlier-draft", null, "task", "已有任务"), draft], truncated: false };
+  const treeView = render();
+  assert.equal(treeView.find(({ type }) => type === "Input").props.value, "");
+  assert.equal(treeView.find(({ props }) => props?.className === "team-canvas-unclassified-label").props["aria-expanded"], true);
+  assert.deepEqual(treeView.filter(({ type }) => type === "strong").map(({ props }) => props.children), ["核对结果", "已有任务"]);
+  assert.equal(treeView.some(({ type }) => type?.name === "TreeCanvas"), false);
 });

@@ -1,34 +1,44 @@
 import "./team-task-tree.scss";
+import "./team-task-canvas.scss";
 import {
+  CalendarOutlined,
   DownOutlined,
+  ExpandOutlined,
   FileTextOutlined,
   FolderOutlined,
   MinusOutlined,
   NodeIndexOutlined,
   PlusOutlined,
   RightOutlined,
+  UserOutlined,
 } from "@ant-design/icons";
-import { Alert, Button, Dropdown } from "antd";
+import { Alert, Button, Dropdown, Input } from "antd";
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
+  type ReactNode,
 } from "react";
 import type {
   ResearchWorkspaceRow,
   TeamTaskNodeModel,
 } from "@research-agent-platform/contracts";
-import { isFullTask, teamDeadline, teamTaskStatus } from "./research-team";
+import OIMAvatar from "@/components/OIMAvatar";
+import { useContactStore, useConversationStore, useUserStore } from "@/store";
+import { researchApi } from "./api";
+import { isFullTask, teamTaskStatus } from "./research-team";
+import { useResearchStore } from "./store";
 import { taskDate, taskDeadline } from "./TaskWeekSchedule";
 import {
   filterTeamTaskForest,
+  layoutTeamTaskForest,
+  splitTeamTaskRoots,
   teamNodeLabel,
   teamTaskForest,
   teamTaskSearchText,
-  type TeamTaskBranch,
 } from "./team-task-tree";
 import {
   TeamNodeCreate,
@@ -36,23 +46,13 @@ import {
   TeamTaskPlacement,
   type TeamNodeCreation,
 } from "./TeamTaskNodeEditor";
+import { usePersonalOperation } from "./usePersonalOperation";
 import { workspaceStatusLabel } from "./workspace-labels";
 
-type BranchControls = {
-  rows: Map<string, ResearchWorkspaceRow>;
-  people: Map<string, string>;
-  closed: ReadonlySet<string>;
-  selectedTask?: string;
-  onToggle: (id: string) => void;
-  onOpen: (node: TeamTaskNodeModel) => void;
-  onCreate: (creation: TeamNodeCreation) => void;
-  onMove: (id: string) => void;
-};
-
 const kindIcons = {
-  direction: <NodeIndexOutlined aria-hidden />,
-  project: <FolderOutlined aria-hidden />,
-  task: <FileTextOutlined aria-hidden />,
+  direction: NodeIndexOutlined,
+  project: FolderOutlined,
+  task: FileTextOutlined,
 };
 
 const nodeKinds = Object.entries(teamNodeLabel).map(([key, label]) => ({
@@ -60,169 +60,111 @@ const nodeKinds = Object.entries(teamNodeLabel).map(([key, label]) => ({
   label: `新建${label}`,
 }));
 
-function TaskCardMetadata({
+const statusLabels: Record<string, string> = {
+  ready: "待开始",
+  in_review: "待验收",
+  changes_requested: "待修改",
+  draft: "草稿",
+  unavailable: "状态待读取",
+};
+
+function useTeamAvatars(actorId: string) {
+  const contacts = useResearchStore((state) => state.contacts);
+  const friends = useContactStore((state) => state.friendList);
+  const conversations = useConversationStore((state) => state.conversationList);
+  const selfAvatar = useUserStore((state) => state.selfInfo.faceURL);
+  return useMemo(() => {
+    const byUser = new Map<string, string>();
+    for (const { userID, faceURL } of conversations) {
+      if (userID && faceURL) byUser.set(userID, faceURL);
+    }
+    for (const { userID, faceURL } of friends) {
+      if (faceURL) byUser.set(userID, faceURL);
+    }
+    const avatars = new Map<string, string>();
+    for (const { contact, userID } of contacts) {
+      const src = byUser.get(userID);
+      if (src && contact.identity.kind === "human")
+        avatars.set(contact.identity.memberId, src);
+    }
+    if (selfAvatar) avatars.set(actorId, selfAvatar);
+    return avatars;
+  }, [actorId, contacts, conversations, friends, selfAvatar]);
+}
+
+function taskMetadata({
   row,
   draft,
   people,
+  avatars,
 }: {
   row?: ResearchWorkspaceRow;
   draft?: TeamTaskNodeModel["draft"];
   people: Map<string, string>;
+  avatars: Map<string, string>;
 }) {
   const task = row?.task;
   const status = task ? teamTaskStatus(task) : draft ? "draft" : "unavailable";
   const statusLabel = task?.allowedActions.includes("claim")
     ? "待认领"
-    : (
-        {
-          ready: "待开始",
-          in_review: "待验收",
-          changes_requested: "待修改",
-          draft: "草稿",
-          unavailable: "状态待读取",
-        } as Record<string, string>
-      )[status] ||
-      workspaceStatusLabel[status] ||
-      status;
+    : statusLabels[status] || workspaceStatusLabel[status] || status;
   const memberId =
     row?.acceptedAssignment?.memberId ||
     row?.pendingInvitation?.memberId ||
     (task && isFullTask(task) ? task.leadId : draft?.memberId);
+  const ownerName = memberId ? people.get(memberId) : undefined;
   const due = draft?.deadline;
   const date = task
     ? taskDeadline(task.schedule)
-    : due
-    ? due.kind === "date"
+    : due?.kind === "date"
       ? due.date
-      : taskDate(due.at)
-    : undefined;
-  return (
-    <div className="team-tree-node-meta">
-      <span className="team-tree-node-status" data-status={status}>
-        {statusLabel}
-      </span>
-      {(memberId || date) && (
-        <span className="team-tree-node-byline">
-          {memberId && (
-            <span title={people.get(memberId)}>
-              {people.get(memberId) || "成员待读取"}
-            </span>
-          )}
-          {date && (
-            <time
-              dateTime={date}
-              title={task ? teamDeadline(task).label : `截止 ${date}`}
-            >
-              {date}
-            </time>
-          )}
+      : due
+        ? taskDate(due.at)
+        : undefined;
+  const hardDeadline = task?.schedule.hardDeadline;
+  const deadlineLabel = task && (!hardDeadline?.confirmed || hardDeadline.source === "suggestion")
+    ? "承诺"
+    : "截止";
+  const ownerLabel = memberId
+    ? ownerName || "成员姓名待读取"
+    : (task && !isFullTask(task)) || status === "unavailable"
+      ? "负责人暂不可见"
+      : "未分配";
+  return {
+    status: <span className="team-canvas-status" data-status={status}>{statusLabel}</span>,
+    byline: (
+      <span className="team-canvas-byline">
+        <span className="team-canvas-owner" title={ownerLabel}>
+          <span aria-hidden="true">
+            <OIMAvatar
+              shape="circle"
+              size={26}
+              src={memberId ? avatars.get(memberId) : undefined}
+              text={ownerName ? Array.from(ownerName).slice(-2).join("") : undefined}
+              icon={ownerName ? undefined : <UserOutlined />}
+            />
+          </span>
+          <span>{ownerLabel}</span>
         </span>
-      )}
-    </div>
-  );
+        <span className="team-canvas-due">
+          <CalendarOutlined aria-hidden />
+          {date ? (
+            <time dateTime={date}>
+              {date} {deadlineLabel}
+            </time>
+          ) : status === "unavailable" ? "截止日期待读取" : "无截止日期"}
+        </span>
+      </span>
+    ),
+  };
 }
 
-function TreeBranch({
-  branch,
-  controls,
-}: {
-  branch: TeamTaskBranch;
-  controls: BranchControls;
-}) {
-  const { node, children } = branch;
-  const leaf = node.kind === "task";
-  const open = children.length > 0 && !controls.closed.has(node.id);
-  const row = node.taskId ? controls.rows.get(node.taskId) : undefined;
-  return (
-    <li className="team-tree-branch">
-      <article
-        className={`team-tree-node is-${node.kind}`}
-        aria-current={
-          Boolean(node.taskId && node.taskId === controls.selectedTask) || undefined
-        }
-      >
-        <div className="team-tree-node-head">
-          <span className="team-tree-node-kind">
-            {kindIcons[node.kind]}
-            {node.kind === "direction" && !node.parentId
-              ? "主方向"
-              : teamNodeLabel[node.kind]}
-          </span>
-          <div className="team-tree-node-tools">
-            {children.length > 0 && (
-              <button
-                type="button"
-                className="team-tree-icon"
-                aria-expanded={open}
-                aria-controls={open ? `team-tree-children-${node.id}` : undefined}
-                aria-label={`${open ? "收起" : "展开"} ${node.title}`}
-                title={open ? "收起下级" : "展开下级"}
-                onClick={() => controls.onToggle(node.id)}
-              >
-                {open ? <DownOutlined aria-hidden /> : <RightOutlined aria-hidden />}
-              </button>
-            )}
-            {!leaf && (
-              <Dropdown
-                trigger={["click"]}
-                menu={{
-                  items: nodeKinds,
-                  onClick: ({ key }) =>
-                    controls.onCreate({
-                      kind: key as TeamTaskNodeModel["kind"],
-                      parentId: node.id,
-                    }),
-                }}
-              >
-                <button
-                  type="button"
-                  className="team-tree-icon"
-                  aria-label={`在 ${node.title} 下新建`}
-                  title="新建下级"
-                >
-                  <PlusOutlined aria-hidden />
-                </button>
-              </Dropdown>
-            )}
-            {leaf && node.taskId && node.canEdit && (
-              <button
-                type="button"
-                className="team-tree-icon"
-                aria-label={`移动 ${node.title}`}
-                title="移动任务"
-                onClick={() => controls.onMove(node.id)}
-              >
-                <NodeIndexOutlined aria-hidden />
-              </button>
-            )}
-          </div>
-        </div>
-        <button
-          type="button"
-          className="team-tree-node-title"
-          title={node.title}
-          onClick={() => controls.onOpen(node)}
-        >
-          {node.title}
-        </button>
-        {leaf && (
-          <TaskCardMetadata row={row} draft={node.draft} people={controls.people} />
-        )}
-      </article>
-      {open && (
-        <ul
-          className="team-tree-children"
-          id={`team-tree-children-${node.id}`}
-          aria-label={`${node.title} 的下级`}
-        >
-          {children.map((child) => (
-            <TreeBranch key={child.node.id} branch={child} controls={controls} />
-          ))}
-        </ul>
-      )}
-    </li>
-  );
-}
+type UnclassifiedTask = {
+  id: string;
+  title: string;
+  node?: TeamTaskNodeModel;
+  row?: ResearchWorkspaceRow;
+};
 
 type TeamTaskTreeProps = {
   labId: string;
@@ -240,6 +182,8 @@ type TeamTaskTreeProps = {
   onRootCreationHandled: () => void;
   onOpenTask: (id: string, detail: true) => void;
   onRefresh: () => void;
+  onClearFilters: () => void;
+  renderToolbar: (quickCreate: ReactNode) => ReactNode;
   rowsTruncated: boolean;
 };
 
@@ -262,6 +206,8 @@ export function TeamTaskTree({
   onRootCreationHandled,
   onOpenTask,
   onRefresh,
+  onClearFilters,
+  renderToolbar,
   rowsTruncated,
 }: TeamTaskTreeProps) {
   const nodes = data?.nodes || noNodes;
@@ -272,38 +218,51 @@ export function TeamTaskTree({
   );
   const placedIds = useMemo(() => new Set(nodes.map((node) => node.taskId)), [nodes]);
   const forest = useMemo(() => teamTaskForest(nodes), [nodes]);
+  const avatars = useTeamAvatars(actorId);
   const rootCreation = useRef(onRootCreationHandled);
   rootCreation.current = onRootCreationHandled;
   const [creation, setCreation] = useState<TeamNodeCreation>();
   const [editingId, setEditingId] = useState<string>();
   const [placingId, setPlacingId] = useState<string>();
-  const [zoom, setZoom] = useState(100);
-  const viewport = useRef<HTMLDivElement>(null);
+  const [showUnclassified, setShowUnclassified] = useState(false);
+  const [newUnclassifiedId, setNewUnclassifiedId] = useState<string>();
+  const unclassifiedId = useId();
   const [collapse, setCollapse] = useState<{ filterKey: string; ids: Set<string> }>();
   const filterKey = JSON.stringify([search, parentId, filterTasks]);
   const closed = collapse?.filterKey === filterKey ? collapse.ids : noClosedNodes;
+  const [quickTitle, setQuickTitle] = useState("");
+  const [quickBusy, setQuickBusy] = useState(false);
+  const [quickError, setQuickError] = useState("");
+  const quickFlight = useRef(false);
+  const quickOperation = usePersonalOperation(true, `team-quick-create:${labId}`);
+
   useEffect(() => {
     if (rootCreationRequested) {
       setCreation({ parentId: null, kind: rootCreationRequested });
       rootCreation.current();
     }
   }, [rootCreationRequested]);
-  const roots = filterTeamTaskForest(forest, {
-    rows: matchingRows,
-    search,
-    parentId,
-    draftMatches,
-    filterTasks,
-  });
-  const unplaced =
-    data && !data.truncated && !parentId
-      ? rows.filter(
-          (row) =>
-            !placedIds.has(row.task.id) &&
-            matchingRows.has(row.task.id) &&
-            (!search || teamTaskSearchText(row).includes(search)),
-        )
-      : [];
+
+  const { hierarchy, unclassified: rootTasks } = splitTeamTaskRoots(
+    filterTeamTaskForest(forest, { rows: matchingRows, search, parentId, draftMatches, filterTasks }),
+  );
+  const unclassified: UnclassifiedTask[] = rootTasks.map((node) => ({
+    id: node.id,
+    title: node.title,
+    node,
+    row: node.taskId ? byTaskId.get(node.taskId) : undefined,
+  }));
+  if (data && !data.truncated && !parentId) {
+    for (const row of rows) {
+      if (!placedIds.has(row.task.id) && matchingRows.has(row.task.id) &&
+          (!search || teamTaskSearchText(row).includes(search))) {
+        unclassified.push({ id: row.task.id, title: row.task.title, row });
+      }
+    }
+  }
+  const newTaskIndex = unclassified.findIndex(({ id }) => id === newUnclassifiedId);
+  if (newTaskIndex > 0) unclassified.unshift(...unclassified.splice(newTaskIndex, 1));
+
   const editing = editingId ? byId.get(editingId) : undefined;
   const placing = placingId ? byTaskId.get(placingId) : undefined;
   const onChanged = (node: TeamTaskNodeModel) => {
@@ -311,175 +270,332 @@ export function TeamTaskTree({
       const ids = new Set(closed);
       ids.delete(node.parentId);
       setCollapse({ filterKey, ids });
+    } else if (!node.parentId && node.kind === "task") {
+      setShowUnclassified(true);
     }
     onRefresh();
   };
-  const controls: BranchControls = {
-    rows: byTaskId,
-    people,
-    selectedTask,
-    closed,
-    onCreate: setCreation,
-    onMove: setEditingId,
-    onOpen: (node) => {
-      if (node.taskId) onOpenTask(node.taskId, true);
-      else setEditingId(node.id);
-    },
-    onToggle: (id) => {
-      const ids = new Set(closed);
-      if (ids.has(id)) ids.delete(id);
-      else ids.add(id);
-      setCollapse({ filterKey, ids });
-    },
+  const onCreated = (node: TeamTaskNodeModel) => {
+    if (node.kind === "task" && !node.parentId) {
+      setNewUnclassifiedId(node.id);
+      onClearFilters();
+    }
+    onChanged(node);
   };
-  const hasTree = roots.length > 0;
-  const hasUnplaced = unplaced.length > 0;
+  const openNode = (node: TeamTaskNodeModel) => {
+    if (node.taskId) onOpenTask(node.taskId, true);
+    else setEditingId(node.id);
+  };
+  const toggleNode = (id: string) => {
+    const ids = new Set(closed);
+    if (ids.has(id)) ids.delete(id);
+    else ids.add(id);
+    setCollapse({ filterKey, ids });
+  };
+  const quickCreate = async () => {
+    const title = quickTitle.trim();
+    const { isCurrent } = quickOperation.capture();
+    if (!title || quickFlight.current || !isCurrent()) return;
+    quickFlight.current = true;
+    setQuickBusy(true);
+    setQuickError("");
+    try {
+      const { data: created } = await researchApi("createTeamTaskNode", {
+        params: { id: labId },
+        body: { kind: "task", title, parentId: null },
+      });
+      if (!isCurrent()) return;
+      setQuickTitle("");
+      onCreated(created);
+    } catch (error) {
+      if (isCurrent()) setQuickError(error instanceof Error ? error.message : "创建任务失败，请重试。");
+    } finally {
+      quickFlight.current = false;
+      if (isCurrent()) setQuickBusy(false);
+    }
+  };
+
+  const quickInput = (
+    <form className="team-canvas-quick" onSubmit={(event) => {
+      event.preventDefault();
+      void quickCreate();
+    }}>
+      <Input
+        aria-label="快速新建任务（仅标题）"
+        placeholder="快速新建任务（仅标题）"
+        value={quickTitle}
+        prefix={<PlusOutlined aria-hidden />}
+        suffix={quickTitle.trim() ? (
+          <Button size="small" type="text" htmlType="submit" loading={quickBusy}>创建 ↵</Button>
+        ) : null}
+        onChange={(event) => setQuickTitle(event.target.value)}
+        maxLength={200}
+        disabled={!data}
+        readOnly={quickBusy}
+      />
+    </form>
+  );
+  const renderUnclassified = ({ id, title, node, row }: UnclassifiedTask) => {
+    const meta = taskMetadata({ row, draft: node?.draft, people, avatars });
+    const canPlace = !node && row && isFullTask(row.task) && row.task.initiatorId === actorId;
+    const canMove = node?.taskId && node.canEdit;
+    return (
+      <div className="team-canvas-task-row" key={id} aria-current={Boolean(row && row.task.id === selectedTask) || undefined}>
+        <button
+          type="button"
+          className="team-canvas-task-row-main"
+          onClick={() => {
+            if (node) openNode(node);
+            else if (row) onOpenTask(row.task.id, true);
+          }}
+        >
+          <span className="team-canvas-row-title" title={title}>
+            <FileTextOutlined aria-hidden /><strong>{title}</strong>
+          </span>
+          {meta.status}{meta.byline}
+        </button>
+        {(canPlace || canMove) && (
+          <button
+            type="button"
+            className="team-canvas-icon"
+            title="归类任务"
+            aria-label={`归类 ${title}`}
+            onClick={() => node ? setEditingId(node.id) : row && setPlacingId(row.task.id)}
+          >
+            <NodeIndexOutlined aria-hidden />
+          </button>
+        )}
+      </div>
+    );
+  };
   const filtered = Boolean(parentId || search || filterTasks);
-  // Start with the whole tree when a readable zoom level fits the viewport.
-  useLayoutEffect(() => {
-    const canvas = viewport.current;
-    if (!canvas || canvas.scrollWidth <= canvas.clientWidth) return;
-    const ratio = canvas.clientWidth / canvas.scrollWidth;
-    setZoom((level) => Math.max(85, Math.floor((level * ratio) / 5) * 5));
-  }, [hasTree]);
-  useLayoutEffect(() => {
-    const canvas = viewport.current;
-    if (canvas) canvas.scrollLeft = (canvas.scrollWidth - canvas.clientWidth) / 2;
-  }, [hasTree, zoom]);
+  const showEmpty = data && !hierarchy.length && !unclassified.length && !data.truncated && !rowsTruncated;
+
   return (
     <>
-      {data?.truncated && (
-        <Alert type="warning" message="当前只显示已读取的任务树节点。" />
-      )}
-      {hasTree && (
-        <>
-          <div className="team-tree-zoom" aria-label="任务树缩放">
-            <Button
-              size="small"
-              type="text"
-              icon={<MinusOutlined />}
-              aria-label="缩小任务树"
-              disabled={zoom <= 70}
-              onClick={() => setZoom((value) => Math.max(70, value - 10))}
-            />
-            <Button
-              size="small"
-              type="text"
-              onClick={() => setZoom(100)}
-              aria-label="重置任务树缩放"
+      {renderToolbar(quickInput)}
+      {quickError && <Alert type="error" message={quickError} />}
+      {data?.truncated && <Alert type="warning" message="当前只显示已读取的任务树节点。" />}
+      {data && !parentId && (!data.truncated && !rowsTruncated || unclassified.length > 0) && (
+        <section className="team-canvas-unclassified" aria-label="未归类任务">
+          <div className="team-canvas-unclassified-head">
+            <button
+              type="button"
+              className="team-canvas-unclassified-label"
+              aria-expanded={showUnclassified}
+              aria-controls={showUnclassified ? unclassifiedId : undefined}
+              onClick={() => setShowUnclassified(!showUnclassified)}
             >
-              {zoom}%
-            </Button>
-            <Button
-              size="small"
-              type="text"
-              icon={<PlusOutlined />}
-              aria-label="放大任务树"
-              disabled={zoom >= 130}
-              onClick={() => setZoom((value) => Math.min(130, value + 10))}
-            />
-          </div>
-          <div
-            className="team-tree-viewport"
-            ref={viewport}
-            tabIndex={0}
-            role="region"
-            aria-label="任务树，可横向滚动"
-          >
-            <ul
-              className="team-tree-forest"
-              style={{ "--team-tree-zoom": zoom / 100 } as CSSProperties}
-              aria-label="任务树根节点"
+              未归类 <span>{unclassified.length}</span>
+            </button>
+            {!showUnclassified && unclassified.length > 0 && renderUnclassified(unclassified[0])}
+            <button
+              type="button"
+              className="team-canvas-icon team-canvas-unclassified-toggle"
+              aria-label={showUnclassified ? "收起未归类任务" : "展开未归类任务"}
+              aria-expanded={showUnclassified}
+              aria-controls={showUnclassified ? unclassifiedId : undefined}
+              onClick={() => setShowUnclassified(!showUnclassified)}
             >
-              {roots.map((branch) => (
-                <TreeBranch key={branch.node.id} branch={branch} controls={controls} />
-              ))}
-            </ul>
+              {showUnclassified ? <DownOutlined aria-hidden /> : <RightOutlined aria-hidden />}
+            </button>
           </div>
-        </>
+          {showUnclassified && (
+            <div className="team-canvas-unclassified-list" id={unclassifiedId}>
+              {unclassified.length ? unclassified.map(renderUnclassified) : <p>暂无未归类任务</p>}
+            </div>
+          )}
+        </section>
       )}
-      {hasUnplaced && (
-        <section className="team-tree-unplaced" aria-label="未归类任务">
-          <h2>未归类任务</h2>
-          <div className="team-tree-unplaced-grid">
-            {unplaced.map((row) => (
-              <article className="team-tree-node is-task" key={row.task.id}>
-                <div className="team-tree-node-head">
-                  <span className="team-tree-node-kind">{kindIcons.task}任务</span>
-                  {isFullTask(row.task) && row.task.initiatorId === actorId && (
+      {hierarchy.length > 0 && (
+        <TreeCanvas
+          layout={layoutTeamTaskForest(hierarchy, closed)}
+          renderNode={({ node, left, top, width, height, root, hasChildren }) => {
+            const task = node.kind === "task";
+            const Icon = kindIcons[node.kind];
+            const meta = task ? taskMetadata({
+              row: node.taskId ? byTaskId.get(node.taskId) : undefined,
+              draft: node.draft,
+              people,
+              avatars,
+            }) : undefined;
+            const open = !closed.has(node.id);
+            return (
+              <article
+                key={node.id}
+                className="team-canvas-node"
+                data-kind={root ? "root" : node.kind}
+                aria-current={Boolean(node.taskId && node.taskId === selectedTask) || undefined}
+                style={{ left, top, width, height }}
+              >
+                <Icon className="team-canvas-node-icon" aria-hidden />
+                {!root && <span className="team-canvas-kind">{teamNodeLabel[node.kind]}</span>}
+                <button type="button" className="team-canvas-node-title" title={node.title} onClick={() => openNode(node)}>
+                  {node.title}
+                </button>
+                <div className="team-canvas-tools">
+                  {meta?.status}
+                  {hasChildren && (
                     <button
                       type="button"
-                      className="team-tree-icon"
-                      aria-label={`归类 ${row.task.title}`}
-                      title="归类任务"
-                      onClick={() => setPlacingId(row.task.id)}
+                      className="team-canvas-icon"
+                      aria-expanded={open}
+                      aria-label={`${open ? "收起" : "展开"} ${node.title}`}
+                      onClick={() => toggleNode(node.id)}
+                    >
+                      {open ? <DownOutlined aria-hidden /> : <RightOutlined aria-hidden />}
+                    </button>
+                  )}
+                  {!task && (
+                    <Dropdown trigger={["click"]} menu={{
+                      items: nodeKinds,
+                      onClick: ({ key }) => setCreation({ kind: key as TeamTaskNodeModel["kind"], parentId: node.id }),
+                    }}>
+                      <button type="button" className="team-canvas-icon" aria-label={`在 ${node.title} 下新建`} title="新建下级">
+                        <PlusOutlined aria-hidden />
+                      </button>
+                    </Dropdown>
+                  )}
+                  {task && node.taskId && node.canEdit && (
+                    <button
+                      type="button"
+                      className="team-canvas-icon"
+                      aria-label={`移动 ${node.title}`}
+                      title="移动任务"
+                      onClick={() => setEditingId(node.id)}
                     >
                       <NodeIndexOutlined aria-hidden />
                     </button>
                   )}
                 </div>
-                <button
-                  type="button"
-                  className="team-tree-node-title"
-                  title={row.task.title}
-                  onClick={() => onOpenTask(row.task.id, true)}
-                >
-                  {row.task.title}
-                </button>
-                <TaskCardMetadata row={row} people={people} />
+                {meta?.byline}
               </article>
-            ))}
-          </div>
-        </section>
+            );
+          }}
+        />
       )}
-      {data && !hasTree && !hasUnplaced && !data.truncated && !rowsTruncated && (
-        <div className="team-tree-empty">
+      {showEmpty && (
+        <div className="team-canvas-empty">
           <NodeIndexOutlined aria-hidden />
           <h2>{filtered ? "没有符合当前筛选的节点" : "还没有任务树节点"}</h2>
           {!filtered && (
-            <Button
-              type="primary"
-              icon={<PlusOutlined aria-hidden />}
-              onClick={() => setCreation({ parentId: null, kind: "direction" })}
-            >
+            <Button type="primary" icon={<PlusOutlined aria-hidden />}
+              onClick={() => setCreation({ parentId: null, kind: "direction" })}>
               新建方向
             </Button>
           )}
         </div>
       )}
       {creation && (
-        <TeamNodeCreate
-          labId={labId}
-          nodes={nodes}
-          creation={creation}
-          onClose={() => setCreation(undefined)}
-          onChanged={onChanged}
-        />
+        <TeamNodeCreate labId={labId} nodes={nodes} creation={creation}
+          onClose={() => setCreation(undefined)} onChanged={onCreated} />
       )}
       {editing && (
-        <TeamTaskNodeEditor
-          key={editing.id}
-          labId={labId}
-          actorId={actorId}
-          node={editing}
-          nodes={nodes}
-          people={people}
-          onClose={() => setEditingId(undefined)}
-          onChanged={onChanged}
-          onRefresh={onRefresh}
-          onActivate={(id) => onOpenTask(id, true)}
-        />
+        <TeamTaskNodeEditor key={editing.id} labId={labId} actorId={actorId}
+          node={editing} nodes={nodes} people={people} onClose={() => setEditingId(undefined)}
+          onChanged={onChanged} onRefresh={onRefresh} onActivate={(id) => onOpenTask(id, true)} />
       )}
       {placing && (
-        <TeamTaskPlacement
-          key={placing.task.id}
-          labId={labId}
-          nodes={nodes}
-          row={placing}
-          onClose={() => setPlacingId(undefined)}
-          onChanged={onChanged}
-        />
+        <TeamTaskPlacement key={placing.task.id} labId={labId} nodes={nodes}
+          row={placing} onClose={() => setPlacingId(undefined)} onChanged={onChanged} />
       )}
     </>
+  );
+}
+
+type CanvasLayout = ReturnType<typeof layoutTeamTaskForest>;
+
+function TreeCanvas({
+  layout,
+  renderNode,
+}: {
+  layout: CanvasLayout;
+  renderNode: (node: CanvasLayout["nodes"][number]) => ReactNode;
+}) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [zoom, setZoom] = useState<number>();
+  const pendingCenter = useRef<{ x: number; y: number }>();
+  const fit = size.width && size.height
+    ? Math.min(size.width / layout.width, size.height / layout.height, 1.2)
+    : 1;
+  const zoomLevel = zoom ?? Math.max(100, Math.ceil(7 / fit) * 10);
+  const zoomStep = Math.max(10, Math.round(zoomLevel / 100) * 10);
+  const maxZoom = Math.max(160, Math.ceil(16 / fit) * 10);
+  const scale = fit * zoomLevel / 100;
+  const scaledWidth = layout.width * scale;
+  const scaledHeight = layout.height * scale;
+  const offsetX = Math.max(0, (size.width - scaledWidth) / 2);
+
+  useLayoutEffect(() => {
+    const area = viewport.current;
+    if (!area) return;
+    function measure() {
+      if (area) setSize({ width: area.clientWidth, height: area.clientHeight });
+    }
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, []);
+
+  useLayoutEffect(() => {
+    const center = pendingCenter.current;
+    const area = viewport.current;
+    if (!area) return;
+    if (!center) {
+      if (zoom === undefined) area.scrollLeft = (area.scrollWidth - area.clientWidth) / 2;
+      return;
+    }
+    pendingCenter.current = undefined;
+    area.scrollLeft = center.x * scale + offsetX - area.clientWidth / 2;
+    area.scrollTop = center.y * scale - area.clientHeight / 2;
+  }, [offsetX, scale, scaledWidth, zoom]);
+
+  const changeZoom = (next: number) => {
+    const area = viewport.current;
+    if (!area) return;
+    pendingCenter.current = {
+      x: (area.scrollLeft + area.clientWidth / 2 - offsetX) / scale,
+      y: (area.scrollTop + area.clientHeight / 2) / scale,
+    };
+    setZoom(next);
+  };
+
+  return (
+    <div className="team-canvas">
+      <div className="team-canvas-viewport" ref={viewport} tabIndex={0} role="region" aria-label="任务树画布，可滚动">
+        <div className="team-canvas-spacer" style={{ width: scaledWidth, height: scaledHeight }}>
+          <div className="team-canvas-plane" style={{ width: layout.width, height: layout.height, transform: `scale(${scale})` }}>
+            <svg className="team-canvas-connectors" width={layout.width} height={layout.height} aria-hidden="true">
+              {layout.links.map(({ from, to }) => {
+                const x = from.left + from.width / 2;
+                const startY = from.top + from.height;
+                const endY = to[0].top;
+                const middle = startY + (endY - startY) * 0.57;
+                return (
+                  <g key={from.node.id}>
+                    <path d={`M ${x} ${startY} V ${middle}`} />
+                    {to.map((child) => (
+                      <path key={child.node.id} d={`M ${x} ${middle} H ${child.left + child.width / 2} V ${endY}`} />
+                    ))}
+                  </g>
+                );
+              })}
+            </svg>
+            {layout.nodes.map(renderNode)}
+          </div>
+        </div>
+      </div>
+      <div className="team-canvas-zoom" aria-label="任务树缩放">
+        <button type="button" className="team-canvas-icon" title="适应画布" aria-label="适应画布"
+          onClick={() => changeZoom(100)}><ExpandOutlined aria-hidden /></button>
+        <button type="button" className="team-canvas-icon" aria-label="缩小任务树" disabled={zoomLevel <= 50}
+          onClick={() => changeZoom(Math.max(50, zoomLevel - zoomStep))}><MinusOutlined aria-hidden /></button>
+        <output aria-live="polite">{zoomLevel}%</output>
+        <button type="button" className="team-canvas-icon" aria-label="放大任务树" disabled={zoomLevel >= maxZoom}
+          onClick={() => changeZoom(Math.min(maxZoom, zoomLevel + zoomStep))}><PlusOutlined aria-hidden /></button>
+      </div>
+    </div>
   );
 }
