@@ -20,6 +20,8 @@ async function fixture(file) {
     requests: 0,
     reportEntries: [],
     mappings: [],
+    storage: new Map(),
+    storageWrites: [],
   };
   const researchState = () => ({
     actor: { member: { id: "member_demo", labId: "lab_demo" }, spaceKind: "laboratory" },
@@ -27,6 +29,7 @@ async function fixture(file) {
     mappings: f.mappings,
   });
   const reportBridge = {
+    getResearchServiceStatus: async () => ({ address: "https://synthetic.invalid/research/" }),
     listDesktopReports: async (scope) => f.reportEntries.filter((report) => report.conversationId === scope.conversationId),
     openDesktopReport: async (scope, id) => f.opened.push({ scope, id }),
   };
@@ -186,9 +189,16 @@ async function fixture(file) {
           assert(Object.hasOwn(imports, name), name);
           return imports[name];
         },
+        URL,
         URLSearchParams,
         Error,
-        window: { electronAPI: reportBridge },
+        localStorage: {
+          getItem: (key) => f.storage.get(key) ?? null,
+          setItem: (...args) => f.storageWrites.push(args),
+          removeItem: (...args) => f.storageWrites.push(args),
+          clear: () => f.storageWrites.push([]),
+        },
+        window: { electronAPI: reportBridge, location: { origin: "https://renderer.invalid" } },
       },
     );
     return module.exports;
@@ -362,6 +372,63 @@ test("plan history shows records and opens an editable draft for the personal as
   assert(text(tree).includes("Who is the audience?"));
   assert.equal(button(tree, "创建任务"), undefined);
 });
+
+test("plan history opens old local drafts without replaying pending operations or rewriting storage", async () => {
+  const f = await fixture("PlanningHistory.tsx");
+  const plan = {
+    ...f.plan,
+    labId: "lab_demo",
+    ownerId: "member_demo",
+    proposedItems: ["step_one", "step_two"].map((id) => ({
+      ...f.plan.proposedItems[0],
+      id,
+      deliverable: "Synthetic report",
+      acceptanceCriteria: "Include both comparisons",
+      allocation: { kind: "self" },
+      dependencies: [],
+      schedule: { suggested: null, hardDeadline: null, committed: null, checkpoint: null, estimatedHumanHours: null },
+      inputArtifactIds: [],
+      budget: null,
+    })),
+  };
+  const entries = [
+    ["unopened", {}],
+    ["sending", { sending: { key: "synthetic_sending", body: {
+      labId: "lab_demo", prompt: "Original synthetic request", inputArtifactIds: [],
+      budget: { maxTokens: 1000, maxSeconds: 60 },
+    } } }],
+    ...["single", "multiple"].map((taskShape) => [taskShape, {
+      taskShape, creating: { key: "synthetic_confirmation", taskShape, plan },
+    }]),
+  ];
+  const threads = entries.map(([id, pending]) => ({
+    id, title: `Legacy ${id}`, draft: `Unsent draft for ${id}`,
+    messages: [{ id: "original", role: "user", text: `Original message for ${id}` }],
+    updatedAt: f.plan.createdAt, ...pending,
+  }));
+  const key = "acceptcat:planning-chat:v1:https%3A%2F%2Fsynthetic.invalid%2Fresearch:member_demo:lab_demo";
+  const raw = JSON.stringify({ active: "unopened", threads });
+  f.storage.set(key, raw);
+
+  button(f.render(), "历史对话").props.onClick();
+  await new Promise(setImmediate);
+  const archive = () => nodes(f.render()).find((node) => node.type === "Modal" && node.props.title === "历史对话");
+  assert.equal(archive().props.open, true);
+  for (const { title, draft, messages } of threads) {
+    nodes(archive()).find((node) => node.type === "button" && text(node).includes(title)).props.onClick();
+    const detail = archive();
+    assert(text(detail).includes(title));
+    assert(text(detail).includes("未发送的草稿"));
+    assert(text(detail).includes(draft));
+    assert.equal(nodes(detail).find((node) => node.type === "SafeMessageMarkdown").props.text, messages[0].text);
+    assert.deepEqual(nodes(detail).filter((node) => node.type === "Button").map(text), ["返回历史对话", "关闭"]);
+    button(detail, "返回历史对话").props.onClick();
+  }
+  await new Promise(setImmediate);
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.storageWrites, []);
+});
+
 test("search clears hidden plan details; confirmed plans cannot manufacture task links", async () => {
   const f = await fixture("PlanningHistory.tsx");
   let tree = f.render();
