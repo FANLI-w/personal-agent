@@ -31,3 +31,11 @@
 - 隔离重建主线，95 个文件摘要与清理前一致。清理后的 30 个 JS 和 HTML 文件在归一化资源哈希后与主线一致，CSS 减少 77 个选择器，其余声明和顺序一致。Electron 75 个文件中 74 个逐字节一致。对照环境补齐主线 TypeScript 配置后，剩余的本机运行模块仅有源路径注释差异。未进行安装版视觉或真实模型验收。
 - 证据保存在本地 `cleanup-confirmed-unused` 批次的 `ci.log`、`test-task-views.log`、`retest-views.log`、`client-extra.log`、`final-web.log`、`compare.log` 及构建摘要。Windows 仍为 1.0.30，广州 API 和 worker 仍按 `82c579bb` 记录，未部署或迁移。下一步结合旧客户端样本复核历史草稿和待确认操作，保留无法证明可安全移除的兼容路径。
 - 根 `pnpm run ci` 通过。Vitest 109 个文件、1463 项通过、1 项跳过，OpenIM 生产入口本地测试 3 项通过。默认 Harness 检查覆盖固定适配器构建、类型和缺凭据边界，未调用真实模型。
+
+## 2026-12-16 · 第三批桌面样式清理
+
+- #375 的 Ubuntu Node 22/24、Windows Node 24 及 Windows 打包四项检查通过后合入主线 `5f88b96d`，合并结果与受检提交 `0b503771` 的文件树一致。
+- `cad73494` 删除已断开导入的旧工作台首页样式，以及旧任务卡、资料页、能力页等已移除组件的样式。仅移除两个未使用的导入，保留动态状态、旧会话与任务兼容路径。未改产品主页、官网、后端、角色或提示词。
+- 网页构建、客户端和 Electron 类型检查通过。首次比较按含哈希的文件名排序，导致不同样式包错位。按包比对后，编译样式从 5531 条降至 5394 条，保留项的作用域、声明和顺序相同。30 个 JS 和 HTML 文件归一化资源哈希后相同，其余 52 个资源逐字节一致。
+- 客户端 110 个测试文件首次运行 863 项通过，2 项因未准备固定版本 DSH 而在离线升级前置检查失败。补齐 DSH 0.2.1-rc.3 并按仓库 SHA-256 校验 1.0.30 打包目录中的插件 0.7.2 后，单独重跑两项均通过。完整工具准备停在 Tectonic 下载，已中止，本轮未重新打包。
+- 本地证据批次 `deepchat-cleanup-after-375` 包含 `build-web.log`、`typecheck.log`、`typecheck-electron.log`、`compare.log`、`compare-by-chunk.log`、`assets.log`、`all-client.log`、`stage.log`、`tools.log` 和 `retry.log`。未做安装版视觉回归或真实模型测试。Windows 仍为 1.0.30，广州 API 和 worker 仍按 `82c579bb` 记录。下一步用旧客户端样本复核草稿恢复和待确认操作，再决定是否清理相应分支。
