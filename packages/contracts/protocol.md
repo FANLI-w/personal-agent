@@ -10,6 +10,8 @@
 
 ## 个人待办完成
 
+契约 0.70.0 新增本人待办的快速创建、编辑与重新打开。在原有 `X-AcceptCat-Personal-Todo: todo-v1` 上追加 `X-AcceptCat-Personal-Todo-Editing: todo-v2`，列表与详情才提供来源、截止日和编辑或重开动作。备注只随本人详情返回。旧客户端沿用原投影。手动创建只需标题，不派发工作台作业，也不触发提醒。日期是日历日期，编辑与重开都检查当前所有者、状态和版本。原有助理创建的待办保留对话来源。
+
 契约 0.67.0 支持在个人助理私聊创建个人待办并标记完成。待办沿用 `/api/v1/work/tasks/{id}` 和「我的待办」列表。客户端在读取任务时发送 `X-AcceptCat-Personal-Todo: todo-v1`，可取到 `personalTodo: true` 和实际允许的 `complete` 动作。
 
 拥有 `complete` 权限的本人可调用 `POST /api/v1/work/tasks/{id}/complete`，提交 `expectedVersion`。请求沿用会话、同源校验、CSRF 与 `Idempotency-Key`。服务端更新同一项任务的状态和版本，保留原私聊来源。完成待办不产生交付物或验收。

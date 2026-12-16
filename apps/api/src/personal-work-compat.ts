@@ -1,11 +1,18 @@
-const personalTaskRoutes = new Set(["personalWorkTask", "createPersonalWorkTask", "activatePersonalWorkTask", "decidePersonalWorkTask", "invitePersonalWorkContact", "runPersonalWorkTask", "submitPersonalWorkResult", "reviewPersonalWorkResult", "cancelPersonalWorkTask", "completePersonalTodo"]);
+const personalTaskRoutes = new Set(["personalWorkTask", "createPersonalWorkTask", "activatePersonalWorkTask", "decidePersonalWorkTask", "invitePersonalWorkContact", "runPersonalWorkTask", "submitPersonalWorkResult", "reviewPersonalWorkResult", "cancelPersonalWorkTask", "completePersonalTodo", "createPersonalTodo", "updatePersonalTodo", "reopenPersonalTodo"]);
 /** Project only known DTOs after current authorization, including idempotent replays. */
-export function personalWorkProjection(name: string, value: unknown, modern: boolean, workbenchJobs = false, htmlEdits = false, fileDelegations = false, personalTodos = false): unknown {
-  if ((modern && workbenchJobs && fileDelegations && personalTodos) || (name !== "workbench" && !personalTaskRoutes.has(name))) return value;
+export function personalWorkProjection(name: string, value: unknown, modern: boolean, workbenchJobs = false, htmlEdits = false, fileDelegations = false, personalTodos = false, todoEditing = false): unknown {
+  if ((modern && workbenchJobs && fileDelegations && personalTodos && todoEditing) || (name !== "workbench" && !personalTaskRoutes.has(name))) return value;
   const result = value as { data: any };
   const legacy = (task: any) => {
     const { fileDeliverySupported, workbenchJob, ...rest } = task;
     if (modern) rest.fileDeliverySupported = fileDeliverySupported;
+    if (!todoEditing) {
+      if (name === "workbench") delete rest.personalTodo;
+      delete rest.todoSource;
+      delete rest.notes;
+      delete rest.dueDate;
+      if (task.personalTodo) rest.allowedActions = rest.allowedActions.filter((action: string) => action !== "edit" && action !== "reopen");
+    }
     if (!personalTodos) {
       delete rest.personalTodo;
       rest.allowedActions = rest.allowedActions.filter((action: string) => action !== "complete");

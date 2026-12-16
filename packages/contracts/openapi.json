@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Research Agent Platform B0 contract",
-    "version": "0.69.0"
+    "version": "0.70.0"
   },
   "paths": {
     "/api/v1/library/repository": {
@@ -45144,6 +45144,29 @@
                             "type": "string",
                             "pattern": "^[A-Za-z0-9_-]{1,96}$"
                           },
+                          "personalTodo": {
+                            "type": "boolean",
+                            "const": true
+                          },
+                          "todoSource": {
+                            "type": "string",
+                            "enum": [
+                              "manual",
+                              "assistant"
+                            ]
+                          },
+                          "dueDate": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "date",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "source": {
                             "type": "string",
                             "enum": [
@@ -47008,6 +47031,29 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "todoSource": {
+                          "type": "string",
+                          "enum": [
+                            "manual",
+                            "assistant"
+                          ]
+                        },
+                        "dueDate": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "notes": {
+                          "type": "string",
+                          "maxLength": 8000
+                        },
                         "fileDeliverySupported": {
                           "default": false,
                           "type": "boolean"
@@ -47353,7 +47399,9 @@
                               "review",
                               "cancel",
                               "invite",
-                              "complete"
+                              "complete",
+                              "edit",
+                              "reopen"
                             ]
                           }
                         }
@@ -47411,6 +47459,2352 @@
                     "createdAt": "2026-09-21T08:00:00+08:00",
                     "updatedAt": "2026-09-21T08:00:00+08:00",
                     "allowedActions": []
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/work/todos": {
+      "post": {
+        "operationId": "createPersonalTodo",
+        "description": "Create a private manual to-do without a workbench, invitations or a model call.",
+        "x-stage": "CHAT1",
+        "x-implemented": true,
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{16,128}$"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                },
+                "required": [
+                  "title"
+                ],
+                "additionalProperties": false
+              },
+              "example": {
+                "title": "检查合成实验记录"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "CHAT1 contract; implemented",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                        },
+                        "title": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "goal": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 8000
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "owner": {
+                          "type": "object",
+                          "properties": {
+                            "contactId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            "displayName": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "human",
+                                "agent"
+                              ]
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "invited",
+                                "accepted",
+                                "declined",
+                                "revoked"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "contactId",
+                            "displayName",
+                            "kind",
+                            "status"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "participants": {
+                          "maxItems": 100,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "contactId": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                              },
+                              "displayName": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 200
+                              },
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "human",
+                                  "agent"
+                                ]
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "invited",
+                                  "accepted",
+                                  "declined",
+                                  "revoked"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "contactId",
+                              "displayName",
+                              "kind",
+                              "status"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "proposed",
+                            "ready",
+                            "running",
+                            "blocked",
+                            "awaiting_review",
+                            "completed",
+                            "cancelled"
+                          ]
+                        },
+                        "summaryOnly": {
+                          "type": "boolean"
+                        },
+                        "personalTodo": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "todoSource": {
+                          "type": "string",
+                          "enum": [
+                            "manual",
+                            "assistant"
+                          ]
+                        },
+                        "dueDate": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "notes": {
+                          "type": "string",
+                          "maxLength": 8000
+                        },
+                        "fileDeliverySupported": {
+                          "default": false,
+                          "type": "boolean"
+                        },
+                        "workbenchJob": {
+                          "type": "object",
+                          "properties": {
+                            "requestId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending_device",
+                                "running",
+                                "awaiting_review",
+                                "completed",
+                                "cancelled",
+                                "blocked"
+                              ]
+                            },
+                            "format": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "pptx",
+                                    "docx",
+                                    "xlsx",
+                                    "pdf",
+                                    "tex"
+                                  ]
+                                },
+                                {
+                                  "type": "string",
+                                  "const": "html"
+                                }
+                              ]
+                            },
+                            "instructions": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 8000
+                            },
+                            "acceptanceCriteria": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1000
+                            },
+                            "delegation": {
+                              "type": "boolean",
+                              "const": true
+                            },
+                            "outputFilename": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 180
+                            },
+                            "chatSource": {
+                              "type": "object",
+                              "properties": {
+                                "messageId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                },
+                                "filename": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200,
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?|docx)$"
+                                },
+                                "byteLength": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10485760
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": [
+                                "messageId",
+                                "filename",
+                                "byteLength",
+                                "sha256"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "chatSourceExcerpts": {
+                              "maxItems": 3,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "pageNumber": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 200
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000
+                                  }
+                                },
+                                "required": [
+                                  "pageNumber",
+                                  "text"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "sourceFiles": {
+                              "maxItems": 5,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "sha256": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "version",
+                                  "sha256"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "failure": {
+                              "type": "string",
+                              "enum": [
+                                "missing_input",
+                                "missing_output",
+                                "invalid_output",
+                                "execution_failed",
+                                "execution_stopped",
+                                "authority_changed",
+                                "unsupported_input"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "requestId",
+                            "status",
+                            "format",
+                            "instructions",
+                            "acceptanceCriteria"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "conversationId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "sourceConversationId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "sourceMessageId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "agentContactId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "turnId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "result": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "messageId": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "deliverableId": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "summary": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 8000
+                                },
+                                "accepted": {
+                                  "type": "boolean"
+                                },
+                                "changesRequested": {
+                                  "default": false,
+                                  "type": "boolean"
+                                },
+                                "sources": {
+                                  "default": [],
+                                  "maxItems": 5,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "note"
+                                      },
+                                      "locator": {
+                                        "type": "string",
+                                        "pattern": "^research-library:([A-Za-z0-9_-]+):v([1-9][0-9]*):([a-f0-9]{64})$"
+                                      },
+                                      "label": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 200
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "locator",
+                                      "label"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "reviewComment": {
+                                  "default": null,
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "maxLength": 8000
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "messageId",
+                                "deliverableId",
+                                "summary",
+                                "accepted",
+                                "changesRequested",
+                                "sources",
+                                "reviewComment"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "version": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                        },
+                        "allowedActions": {
+                          "maxItems": 8,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "activate",
+                              "accept",
+                              "decline",
+                              "run",
+                              "submit",
+                              "review",
+                              "cancel",
+                              "invite",
+                              "complete",
+                              "edit",
+                              "reopen"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "title",
+                        "goal",
+                        "owner",
+                        "participants",
+                        "status",
+                        "summaryOnly",
+                        "fileDeliverySupported",
+                        "conversationId",
+                        "sourceConversationId",
+                        "sourceMessageId",
+                        "agentContactId",
+                        "turnId",
+                        "result",
+                        "version",
+                        "createdAt",
+                        "updatedAt",
+                        "allowedActions"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                },
+                "example": {
+                  "data": {
+                    "id": "todo_synthetic",
+                    "title": "检查合成实验记录",
+                    "goal": "检查合成实验记录",
+                    "owner": {
+                      "contactId": "contact_synthetic_A",
+                      "displayName": "Synthetic A",
+                      "kind": "human",
+                      "status": "accepted"
+                    },
+                    "participants": [
+                      {
+                        "contactId": "contact_synthetic_A",
+                        "displayName": "Synthetic A",
+                        "kind": "human",
+                        "status": "accepted"
+                      }
+                    ],
+                    "status": "ready",
+                    "summaryOnly": false,
+                    "personalTodo": true,
+                    "todoSource": "manual",
+                    "dueDate": null,
+                    "notes": "",
+                    "fileDeliverySupported": false,
+                    "conversationId": null,
+                    "sourceConversationId": null,
+                    "sourceMessageId": null,
+                    "agentContactId": null,
+                    "turnId": null,
+                    "result": null,
+                    "version": 1,
+                    "createdAt": "2026-09-21T08:00:00+08:00",
+                    "updatedAt": "2026-09-21T08:00:00+08:00",
+                    "allowedActions": [
+                      "complete",
+                      "cancel",
+                      "edit"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/work/tasks/{id}/todo": {
+      "post": {
+        "operationId": "updatePersonalTodo",
+        "description": "Owner edits a versioned active to-do. Dates are calendar days, not reminders.",
+        "x-stage": "CHAT1",
+        "x-implemented": true,
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{16,128}$"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "dueDate": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "date",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "notes": {
+                    "type": "string",
+                    "maxLength": 8000
+                  }
+                },
+                "required": [
+                  "expectedVersion",
+                  "title",
+                  "dueDate",
+                  "notes"
+                ],
+                "additionalProperties": false
+              },
+              "example": {
+                "expectedVersion": 1,
+                "title": "核对合成实验记录",
+                "dueDate": "2026-09-24",
+                "notes": "对照合成样本清单核对编号。"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "CHAT1 contract; implemented",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                        },
+                        "title": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "goal": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 8000
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "owner": {
+                          "type": "object",
+                          "properties": {
+                            "contactId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            "displayName": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "human",
+                                "agent"
+                              ]
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "invited",
+                                "accepted",
+                                "declined",
+                                "revoked"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "contactId",
+                            "displayName",
+                            "kind",
+                            "status"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "participants": {
+                          "maxItems": 100,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "contactId": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                              },
+                              "displayName": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 200
+                              },
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "human",
+                                  "agent"
+                                ]
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "invited",
+                                  "accepted",
+                                  "declined",
+                                  "revoked"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "contactId",
+                              "displayName",
+                              "kind",
+                              "status"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "proposed",
+                            "ready",
+                            "running",
+                            "blocked",
+                            "awaiting_review",
+                            "completed",
+                            "cancelled"
+                          ]
+                        },
+                        "summaryOnly": {
+                          "type": "boolean"
+                        },
+                        "personalTodo": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "todoSource": {
+                          "type": "string",
+                          "enum": [
+                            "manual",
+                            "assistant"
+                          ]
+                        },
+                        "dueDate": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "notes": {
+                          "type": "string",
+                          "maxLength": 8000
+                        },
+                        "fileDeliverySupported": {
+                          "default": false,
+                          "type": "boolean"
+                        },
+                        "workbenchJob": {
+                          "type": "object",
+                          "properties": {
+                            "requestId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending_device",
+                                "running",
+                                "awaiting_review",
+                                "completed",
+                                "cancelled",
+                                "blocked"
+                              ]
+                            },
+                            "format": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "pptx",
+                                    "docx",
+                                    "xlsx",
+                                    "pdf",
+                                    "tex"
+                                  ]
+                                },
+                                {
+                                  "type": "string",
+                                  "const": "html"
+                                }
+                              ]
+                            },
+                            "instructions": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 8000
+                            },
+                            "acceptanceCriteria": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1000
+                            },
+                            "delegation": {
+                              "type": "boolean",
+                              "const": true
+                            },
+                            "outputFilename": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 180
+                            },
+                            "chatSource": {
+                              "type": "object",
+                              "properties": {
+                                "messageId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                },
+                                "filename": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200,
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?|docx)$"
+                                },
+                                "byteLength": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10485760
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": [
+                                "messageId",
+                                "filename",
+                                "byteLength",
+                                "sha256"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "chatSourceExcerpts": {
+                              "maxItems": 3,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "pageNumber": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 200
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000
+                                  }
+                                },
+                                "required": [
+                                  "pageNumber",
+                                  "text"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "sourceFiles": {
+                              "maxItems": 5,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "sha256": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "version",
+                                  "sha256"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "failure": {
+                              "type": "string",
+                              "enum": [
+                                "missing_input",
+                                "missing_output",
+                                "invalid_output",
+                                "execution_failed",
+                                "execution_stopped",
+                                "authority_changed",
+                                "unsupported_input"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "requestId",
+                            "status",
+                            "format",
+                            "instructions",
+                            "acceptanceCriteria"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "conversationId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "sourceConversationId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "sourceMessageId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "agentContactId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "turnId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "result": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "messageId": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "deliverableId": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "summary": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 8000
+                                },
+                                "accepted": {
+                                  "type": "boolean"
+                                },
+                                "changesRequested": {
+                                  "default": false,
+                                  "type": "boolean"
+                                },
+                                "sources": {
+                                  "default": [],
+                                  "maxItems": 5,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "note"
+                                      },
+                                      "locator": {
+                                        "type": "string",
+                                        "pattern": "^research-library:([A-Za-z0-9_-]+):v([1-9][0-9]*):([a-f0-9]{64})$"
+                                      },
+                                      "label": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 200
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "locator",
+                                      "label"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "reviewComment": {
+                                  "default": null,
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "maxLength": 8000
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "messageId",
+                                "deliverableId",
+                                "summary",
+                                "accepted",
+                                "changesRequested",
+                                "sources",
+                                "reviewComment"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "version": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                        },
+                        "allowedActions": {
+                          "maxItems": 8,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "activate",
+                              "accept",
+                              "decline",
+                              "run",
+                              "submit",
+                              "review",
+                              "cancel",
+                              "invite",
+                              "complete",
+                              "edit",
+                              "reopen"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "title",
+                        "goal",
+                        "owner",
+                        "participants",
+                        "status",
+                        "summaryOnly",
+                        "fileDeliverySupported",
+                        "conversationId",
+                        "sourceConversationId",
+                        "sourceMessageId",
+                        "agentContactId",
+                        "turnId",
+                        "result",
+                        "version",
+                        "createdAt",
+                        "updatedAt",
+                        "allowedActions"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                },
+                "example": {
+                  "data": {
+                    "id": "todo_synthetic",
+                    "title": "核对合成实验记录",
+                    "goal": "核对合成实验记录",
+                    "owner": {
+                      "contactId": "contact_synthetic_A",
+                      "displayName": "Synthetic A",
+                      "kind": "human",
+                      "status": "accepted"
+                    },
+                    "participants": [
+                      {
+                        "contactId": "contact_synthetic_A",
+                        "displayName": "Synthetic A",
+                        "kind": "human",
+                        "status": "accepted"
+                      }
+                    ],
+                    "status": "ready",
+                    "summaryOnly": false,
+                    "personalTodo": true,
+                    "todoSource": "manual",
+                    "dueDate": "2026-09-24",
+                    "notes": "对照合成样本清单核对编号。",
+                    "fileDeliverySupported": false,
+                    "conversationId": null,
+                    "sourceConversationId": null,
+                    "sourceMessageId": null,
+                    "agentContactId": null,
+                    "turnId": null,
+                    "result": null,
+                    "version": 2,
+                    "createdAt": "2026-09-21T08:00:00+08:00",
+                    "updatedAt": "2026-09-21T08:05:00+08:00",
+                    "allowedActions": [
+                      "complete",
+                      "cancel",
+                      "edit"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "See error.code mapping and retry rules in protocol.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/work/tasks/{id}/reopen": {
+      "post": {
+        "operationId": "reopenPersonalTodo",
+        "description": "Owner reopens a completed personal to-do without changing its source.",
+        "x-stage": "CHAT1",
+        "x-implemented": true,
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{16,128}$"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "expectedVersion"
+                ],
+                "additionalProperties": false
+              },
+              "example": {
+                "expectedVersion": 3
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "CHAT1 contract; implemented",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                        },
+                        "title": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "goal": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 8000
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "owner": {
+                          "type": "object",
+                          "properties": {
+                            "contactId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            "displayName": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "human",
+                                "agent"
+                              ]
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "invited",
+                                "accepted",
+                                "declined",
+                                "revoked"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "contactId",
+                            "displayName",
+                            "kind",
+                            "status"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "participants": {
+                          "maxItems": 100,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "contactId": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                              },
+                              "displayName": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 200
+                              },
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "human",
+                                  "agent"
+                                ]
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "invited",
+                                  "accepted",
+                                  "declined",
+                                  "revoked"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "contactId",
+                              "displayName",
+                              "kind",
+                              "status"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "proposed",
+                            "ready",
+                            "running",
+                            "blocked",
+                            "awaiting_review",
+                            "completed",
+                            "cancelled"
+                          ]
+                        },
+                        "summaryOnly": {
+                          "type": "boolean"
+                        },
+                        "personalTodo": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "todoSource": {
+                          "type": "string",
+                          "enum": [
+                            "manual",
+                            "assistant"
+                          ]
+                        },
+                        "dueDate": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "notes": {
+                          "type": "string",
+                          "maxLength": 8000
+                        },
+                        "fileDeliverySupported": {
+                          "default": false,
+                          "type": "boolean"
+                        },
+                        "workbenchJob": {
+                          "type": "object",
+                          "properties": {
+                            "requestId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "pending_device",
+                                "running",
+                                "awaiting_review",
+                                "completed",
+                                "cancelled",
+                                "blocked"
+                              ]
+                            },
+                            "format": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "pptx",
+                                    "docx",
+                                    "xlsx",
+                                    "pdf",
+                                    "tex"
+                                  ]
+                                },
+                                {
+                                  "type": "string",
+                                  "const": "html"
+                                }
+                              ]
+                            },
+                            "instructions": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 8000
+                            },
+                            "acceptanceCriteria": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1000
+                            },
+                            "delegation": {
+                              "type": "boolean",
+                              "const": true
+                            },
+                            "outputFilename": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 180
+                            },
+                            "chatSource": {
+                              "type": "object",
+                              "properties": {
+                                "messageId": {
+                                  "type": "string",
+                                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                },
+                                "filename": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200,
+                                  "pattern": "^(?![. ])(?!CON\\.|PRN\\.|AUX\\.|NUL\\.|(?:COM|LPT)[1-9¹²³]\\.)[^<>:\"/\\\\|?*\\x00-\\x1f\\x7f]+\\.(?:md|txt|csv|pdf|html?|docx)$"
+                                },
+                                "byteLength": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 10485760
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              },
+                              "required": [
+                                "messageId",
+                                "filename",
+                                "byteLength",
+                                "sha256"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "chatSourceExcerpts": {
+                              "maxItems": 3,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "pageNumber": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 200
+                                  },
+                                  "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 2000
+                                  }
+                                },
+                                "required": [
+                                  "pageNumber",
+                                  "text"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "sourceFiles": {
+                              "maxItems": 5,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "sha256": {
+                                    "type": "string",
+                                    "pattern": "^[a-f0-9]{64}$"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "version",
+                                  "sha256"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "failure": {
+                              "type": "string",
+                              "enum": [
+                                "missing_input",
+                                "missing_output",
+                                "invalid_output",
+                                "execution_failed",
+                                "execution_stopped",
+                                "authority_changed",
+                                "unsupported_input"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "requestId",
+                            "status",
+                            "format",
+                            "instructions",
+                            "acceptanceCriteria"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "conversationId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "sourceConversationId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "sourceMessageId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "agentContactId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "turnId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "result": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "messageId": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "deliverableId": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "summary": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 8000
+                                },
+                                "accepted": {
+                                  "type": "boolean"
+                                },
+                                "changesRequested": {
+                                  "default": false,
+                                  "type": "boolean"
+                                },
+                                "sources": {
+                                  "default": [],
+                                  "maxItems": 5,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "note"
+                                      },
+                                      "locator": {
+                                        "type": "string",
+                                        "pattern": "^research-library:([A-Za-z0-9_-]+):v([1-9][0-9]*):([a-f0-9]{64})$"
+                                      },
+                                      "label": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 200
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "locator",
+                                      "label"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "reviewComment": {
+                                  "default": null,
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "maxLength": 8000
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "messageId",
+                                "deliverableId",
+                                "summary",
+                                "accepted",
+                                "changesRequested",
+                                "sources",
+                                "reviewComment"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "version": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                        },
+                        "allowedActions": {
+                          "maxItems": 8,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "activate",
+                              "accept",
+                              "decline",
+                              "run",
+                              "submit",
+                              "review",
+                              "cancel",
+                              "invite",
+                              "complete",
+                              "edit",
+                              "reopen"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "title",
+                        "goal",
+                        "owner",
+                        "participants",
+                        "status",
+                        "summaryOnly",
+                        "fileDeliverySupported",
+                        "conversationId",
+                        "sourceConversationId",
+                        "sourceMessageId",
+                        "agentContactId",
+                        "turnId",
+                        "result",
+                        "version",
+                        "createdAt",
+                        "updatedAt",
+                        "allowedActions"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                },
+                "example": {
+                  "data": {
+                    "id": "todo_synthetic",
+                    "title": "核对合成实验记录",
+                    "goal": "核对合成实验记录",
+                    "owner": {
+                      "contactId": "contact_synthetic_A",
+                      "displayName": "Synthetic A",
+                      "kind": "human",
+                      "status": "accepted"
+                    },
+                    "participants": [
+                      {
+                        "contactId": "contact_synthetic_A",
+                        "displayName": "Synthetic A",
+                        "kind": "human",
+                        "status": "accepted"
+                      }
+                    ],
+                    "status": "ready",
+                    "summaryOnly": false,
+                    "personalTodo": true,
+                    "todoSource": "manual",
+                    "dueDate": "2026-09-24",
+                    "notes": "对照合成样本清单核对编号。",
+                    "fileDeliverySupported": false,
+                    "conversationId": null,
+                    "sourceConversationId": null,
+                    "sourceMessageId": null,
+                    "agentContactId": null,
+                    "turnId": null,
+                    "result": null,
+                    "version": 4,
+                    "createdAt": "2026-09-21T08:00:00+08:00",
+                    "updatedAt": "2026-09-24T16:45:00+08:00",
+                    "allowedActions": [
+                      "complete",
+                      "cancel",
+                      "edit"
+                    ]
                   }
                 }
               }
@@ -47609,7 +50003,7 @@
                 "additionalProperties": false
               },
               "example": {
-                "expectedVersion": 1
+                "expectedVersion": 2
               }
             }
           }
@@ -47743,6 +50137,29 @@
                         "personalTodo": {
                           "type": "boolean",
                           "const": true
+                        },
+                        "todoSource": {
+                          "type": "string",
+                          "enum": [
+                            "manual",
+                            "assistant"
+                          ]
+                        },
+                        "dueDate": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "notes": {
+                          "type": "string",
+                          "maxLength": 8000
                         },
                         "fileDeliverySupported": {
                           "default": false,
@@ -48089,7 +50506,9 @@
                               "review",
                               "cancel",
                               "invite",
-                              "complete"
+                              "complete",
+                              "edit",
+                              "reopen"
                             ]
                           }
                         }
@@ -48124,18 +50543,29 @@
                 },
                 "example": {
                   "data": {
-                    "id": "synthetic",
-                    "title": "synthetic",
-                    "goal": null,
+                    "id": "todo_synthetic",
+                    "title": "核对合成实验记录",
+                    "goal": "核对合成实验记录",
                     "owner": {
-                      "contactId": "synthetic",
-                      "displayName": "synthetic",
+                      "contactId": "contact_synthetic_A",
+                      "displayName": "Synthetic A",
                       "kind": "human",
-                      "status": "invited"
+                      "status": "accepted"
                     },
-                    "participants": [],
-                    "status": "proposed",
+                    "participants": [
+                      {
+                        "contactId": "contact_synthetic_A",
+                        "displayName": "Synthetic A",
+                        "kind": "human",
+                        "status": "accepted"
+                      }
+                    ],
+                    "status": "completed",
                     "summaryOnly": false,
+                    "personalTodo": true,
+                    "todoSource": "manual",
+                    "dueDate": "2026-09-24",
+                    "notes": "对照合成样本清单核对编号。",
                     "fileDeliverySupported": false,
                     "conversationId": null,
                     "sourceConversationId": null,
@@ -48143,10 +50573,12 @@
                     "agentContactId": null,
                     "turnId": null,
                     "result": null,
-                    "version": 1,
+                    "version": 3,
                     "createdAt": "2026-09-21T08:00:00+08:00",
-                    "updatedAt": "2026-09-21T08:00:00+08:00",
-                    "allowedActions": []
+                    "updatedAt": "2026-09-24T16:40:00+08:00",
+                    "allowedActions": [
+                      "reopen"
+                    ]
                   }
                 }
               }
@@ -48502,6 +50934,29 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "todoSource": {
+                          "type": "string",
+                          "enum": [
+                            "manual",
+                            "assistant"
+                          ]
+                        },
+                        "dueDate": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "notes": {
+                          "type": "string",
+                          "maxLength": 8000
+                        },
                         "fileDeliverySupported": {
                           "default": false,
                           "type": "boolean"
@@ -48847,7 +51302,9 @@
                               "review",
                               "cancel",
                               "invite",
-                              "complete"
+                              "complete",
+                              "edit",
+                              "reopen"
                             ]
                           }
                         }
@@ -49238,6 +51695,29 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "todoSource": {
+                          "type": "string",
+                          "enum": [
+                            "manual",
+                            "assistant"
+                          ]
+                        },
+                        "dueDate": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "notes": {
+                          "type": "string",
+                          "maxLength": 8000
+                        },
                         "fileDeliverySupported": {
                           "default": false,
                           "type": "boolean"
@@ -49583,7 +52063,9 @@
                               "review",
                               "cancel",
                               "invite",
-                              "complete"
+                              "complete",
+                              "edit",
+                              "reopen"
                             ]
                           }
                         }
@@ -49983,6 +52465,29 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "todoSource": {
+                          "type": "string",
+                          "enum": [
+                            "manual",
+                            "assistant"
+                          ]
+                        },
+                        "dueDate": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "notes": {
+                          "type": "string",
+                          "maxLength": 8000
+                        },
                         "fileDeliverySupported": {
                           "default": false,
                           "type": "boolean"
@@ -50328,7 +52833,9 @@
                               "review",
                               "cancel",
                               "invite",
-                              "complete"
+                              "complete",
+                              "edit",
+                              "reopen"
                             ]
                           }
                         }
@@ -50725,6 +53232,29 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "todoSource": {
+                          "type": "string",
+                          "enum": [
+                            "manual",
+                            "assistant"
+                          ]
+                        },
+                        "dueDate": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "notes": {
+                          "type": "string",
+                          "maxLength": 8000
+                        },
                         "fileDeliverySupported": {
                           "default": false,
                           "type": "boolean"
@@ -51070,7 +53600,9 @@
                               "review",
                               "cancel",
                               "invite",
-                              "complete"
+                              "complete",
+                              "edit",
+                              "reopen"
                             ]
                           }
                         }
@@ -51467,6 +53999,29 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "todoSource": {
+                          "type": "string",
+                          "enum": [
+                            "manual",
+                            "assistant"
+                          ]
+                        },
+                        "dueDate": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "notes": {
+                          "type": "string",
+                          "maxLength": 8000
+                        },
                         "fileDeliverySupported": {
                           "default": false,
                           "type": "boolean"
@@ -51812,7 +54367,9 @@
                               "review",
                               "cancel",
                               "invite",
-                              "complete"
+                              "complete",
+                              "edit",
+                              "reopen"
                             ]
                           }
                         }
@@ -52242,6 +54799,29 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "todoSource": {
+                          "type": "string",
+                          "enum": [
+                            "manual",
+                            "assistant"
+                          ]
+                        },
+                        "dueDate": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "notes": {
+                          "type": "string",
+                          "maxLength": 8000
+                        },
                         "fileDeliverySupported": {
                           "default": false,
                           "type": "boolean"
@@ -52587,7 +55167,9 @@
                               "review",
                               "cancel",
                               "invite",
-                              "complete"
+                              "complete",
+                              "edit",
+                              "reopen"
                             ]
                           }
                         }
@@ -53391,6 +55973,29 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "todoSource": {
+                          "type": "string",
+                          "enum": [
+                            "manual",
+                            "assistant"
+                          ]
+                        },
+                        "dueDate": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "notes": {
+                          "type": "string",
+                          "maxLength": 8000
+                        },
                         "fileDeliverySupported": {
                           "default": false,
                           "type": "boolean"
@@ -53736,7 +56341,9 @@
                               "review",
                               "cancel",
                               "invite",
-                              "complete"
+                              "complete",
+                              "edit",
+                              "reopen"
                             ]
                           }
                         }
@@ -54127,6 +56734,29 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "todoSource": {
+                          "type": "string",
+                          "enum": [
+                            "manual",
+                            "assistant"
+                          ]
+                        },
+                        "dueDate": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "notes": {
+                          "type": "string",
+                          "maxLength": 8000
+                        },
                         "fileDeliverySupported": {
                           "default": false,
                           "type": "boolean"
@@ -54472,7 +57102,9 @@
                               "review",
                               "cancel",
                               "invite",
-                              "complete"
+                              "complete",
+                              "edit",
+                              "reopen"
                             ]
                           }
                         }
@@ -96117,7 +98749,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.69.0"
+                          "const": "0.70.0"
                         },
                         "checks": {
                           "type": "object",
@@ -96176,7 +98808,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.69.0",
+                    "contractVersion": "0.70.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",
@@ -96350,7 +98982,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.69.0"
+                          "const": "0.70.0"
                         },
                         "checks": {
                           "type": "object",
@@ -96409,7 +99041,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.69.0",
+                    "contractVersion": "0.70.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",
@@ -96561,7 +99193,7 @@
                         },
                         "contractVersion": {
                           "type": "string",
-                          "const": "0.69.0"
+                          "const": "0.70.0"
                         },
                         "checks": {
                           "type": "object",
@@ -96620,7 +99252,7 @@
                 "example": {
                   "data": {
                     "status": "ok",
-                    "contractVersion": "0.69.0",
+                    "contractVersion": "0.70.0",
                     "checks": {
                       "database": "ok",
                       "storage": "ok",

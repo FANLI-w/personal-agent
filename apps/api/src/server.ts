@@ -366,7 +366,9 @@ export function createServer(config: Config, options:{imClient?:OpenImClient;ext
           const personalFileDelegation=request.headers['x-acceptcat-file-delegation']==='files-v1'
           const result=new ChatService(collaboration,config,Date.now,{automaticWorkbenchEdit,personalFileDelegation}).run(name as ChatCommand,parsed.data as RequestFor<ChatCommand>)
           reconcileChat(connection,config)
-          return personalWorkProjection(name,result,request.headers['x-acceptcat-task-files']==='files-v1',request.headers['x-acceptcat-workbench-jobs']==='jobs-v1',automaticWorkbenchEdit,personalFileDelegation,request.headers['x-acceptcat-personal-todo']==='todo-v1')
+          const personalTodos = request.headers['x-acceptcat-personal-todo'] === 'todo-v1'
+          const todoEditing = personalTodos && request.headers['x-acceptcat-personal-todo-editing'] === 'todo-v2'
+          return personalWorkProjection(name,result,request.headers['x-acceptcat-task-files']==='files-v1',request.headers['x-acceptcat-workbench-jobs']==='jobs-v1',automaticWorkbenchEdit,personalFileDelegation,personalTodos,todoEditing)
         }
         if((reuseCommands as readonly string[]).includes(name)){const result=new ReuseService(collaboration).run(name as ReuseCommand,parsed.data as RequestFor<ReuseCommand>);reconcile(connection,config);return result}
         if((aiCommands as readonly string[]).includes(name))return new AiService(collaboration,labAi.enabled,labAi.model,name==='planRequest'?planningModelRuntime(connection,actor,config):undefined,planningColleagueReader(new ChatService(collaboration,config))).run(name as AiCommand,parsed.data as RequestFor<AiCommand>)
