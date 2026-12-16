@@ -79,12 +79,6 @@
 .chat-system-notice[open] > summary { margin-bottom: 8px; }
 .desktop-chat-drawer .ant-drawer-content, .desktop-chat-drawer .ant-drawer-header, .desktop-chat-drawer button { -webkit-app-region: no-drag; }
 body:has(.personal-agent-desktop) .desktop-chat-drawer { top: 36px; }
-.chat-more-actions {
-  display: flex; flex-direction: column; gap: 4px; min-width: 220px; max-width: 320px;
-  > button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; min-height: 42px; padding: 9px 12px; border: 0; border-radius: 10px; background: transparent; color: #334155; font-size: 14px; line-height: 22px; text-align: left; }
-  > button:hover { background: #f1f5f9; }
-  > button .anticon { font-size: 18px; }
-}
 @media (max-width: 600px) {
   .personal-agent-desktop .desktop-chat-footer.is-native-desktop { width: calc(100% - 16px); margin: 8px 8px 10px; }
 }

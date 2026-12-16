@@ -12,6 +12,6 @@
 
 # Executed versus pending
 
-`clients/openim/tests/planner-chat.test.mjs`验证真实canonical方法的完整注入、4000字符当前请求/团队/历史边界，兼容旧计划的一次交流呈现、原数据不变、科学引文/URL不被问号截断、无额外日期/任务完成声称，以及原确认/取消/版本边界。它不证明真实模型一定遵守所有语言偏好。
+旧编辑器的提示词注入、4000 字符预算和回复呈现测试已随该入口退出。`clients/openim/tests/planner-chat.test.mjs` 现核对任务拆解方法正文、历史消息与草稿恢复、确认时的版本及防重复提交校验。`clients/openim/tests/record-pages.test.mjs` 验证打开历史对话不会重新提交旧请求。
 
 真实模型对话质量、连续研究交流与安装后体验由负责人检查；这里声明行为评价场景，不标为已运行真实模型验收。没有使用真实项目、稿件或用户账号。

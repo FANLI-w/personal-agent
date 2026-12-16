@@ -18,8 +18,6 @@ const mocked = new Set([
   "PersonalReceiptCard",
   "CreatedAgentChatButton",
   "AgentFileReadSummary",
-  "ChatMoreActions",
-  "LocalFolderAction",
   "DesktopWorkCard",
 ]);
 const plugin = {
@@ -80,6 +78,7 @@ const plugin = {
     alias: { "@": client + "/src" },
     loader: {
       ".png": "dataurl",
+      ".webp": "dataurl",
       ".svg": "dataurl",
       ".gif": "dataurl",
       ".jpg": "dataurl",
