@@ -411,22 +411,18 @@ test("automatic sizing previews and confirms the exact model draft count, with n
     assert.equal(f.calls.filter((c) => c.name === "confirmPlan").length, 1);
   }
 });
-test("planner has no manual sizing switch and no client-side merge of a reviewed draft", () => {
-  const source = readFileSync(
-    new URL("../src/research/PlanningAgent.tsx", import.meta.url),
+test("plan history confirms reviewed drafts without manual sizing or client-side merging", () => {
+  const history = readFileSync(
+    new URL("../src/research/PlanningHistory.tsx", import.meta.url),
     "utf8",
   );
   const core = readFileSync(
     new URL("../src/research/planner-chat.ts", import.meta.url),
     "utf8",
   );
-  assert(!source.includes("planning-task-shape"));
-  assert(!source.includes("合为一项任务"));
-  assert(!source.includes("改为多项任务"));
-  assert(!core.includes("plannerTaskInput"));
-  assert(!core.includes("plannerTaskShape"));
-  assert(!core.includes("PlannerTaskShape"));
-  assert(!source.includes("plannerTaskShape(text, thread.taskShape)"));
+  assert.match(history, /\bcreatePlannerTasks\(/);
+  assert.doesNotMatch(history, /planning-task-shape|合为一项任务|改为多项任务|plannerTaskShape/);
+  assert.doesNotMatch(core, /plannerTaskInput|plannerTaskShape|PlannerTaskShape/);
 });
 test("transcript keys isolate service, actor and laboratory, restored pending writes remain explicit", () => {
   assert.notEqual(
