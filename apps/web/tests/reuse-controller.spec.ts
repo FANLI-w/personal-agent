@@ -1,6 +1,7 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
 import {ReuseContext,type ReuseHooks} from '../src/reuse-controller';
 import {ApiClient,ApiError,type Intent} from '../src/api';
+import {methodStatus,type MethodState} from '../src/reuse-view';
 import type {ResponseFor,TaskModel} from '@research-agent-platform/contracts';
 type Detail=Extract<ResponseFor<'task'>['data'],{task:TaskModel}>;
 const detail=(version=4)=>({task:{id:'task_source',version,allowedActions:['retain_conclusion','share_feedback','decline_feedback']},deliverables:[{id:'delivery_one',version:2,revision:1,summary:'synthetic evidence',artifactRefs:[],review:{decision:'accepted'}}],artifacts:[]} as unknown as Detail);
@@ -48,6 +49,19 @@ describe('F4a editing context and explicit consent',()=>{
  });
  it('offers no retention or sharing form when the service removes those actions',()=>{
   const value=detail();value.task.allowedActions=[];const html=new ReuseContext().taskHtml(value,[]);expect(html).not.toContain('<form');
+ });
+ it('shows the current method, activation generation and imported method in maintenance',()=>{
+  const state:MethodState={
+   capabilityId:'text-evidence-checklist',generation:5,activeMethodVersion:2,enabled:false,ownerId:'member_A',allowedActions:[],
+   methods:[{version:1,capabilityId:'text-evidence-checklist',labId:'lab_synthetic',config:{emphasis:'metrics',detail:'concise',citations:'exact_quote'},sampleIds:[],createdBy:null,createdAt:'2026-09-30T00:00:00Z',origin:'legacy_b3',usable:true,allowedActions:[],validationRunIds:[]}],
+  };
+  expect(methodStatus(state)).toBe('当前方法 v2 · 启用配置第 5 代 · 已停用');
+  expect(methodStatus({...state,enabled:true})).toContain('已启用');
+  const html=new ReuseContext().methodsHtml(state,[],[]);
+  expect(html).toContain('<h2>方法 v1</h2>');
+  expect(html).toContain('B3 原算法导入，不代表新版本试跑通过');
+  expect(html).toContain('来源可用');
+  expect(html).not.toContain('<form');
  });
  it('keeps the activation generation on failure and requires an explicit rebase after another maintainer change',async()=>{
   const c=new ReuseContext(),h=harness();

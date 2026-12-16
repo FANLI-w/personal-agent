@@ -1,6 +1,5 @@
 import type { ResponseFor, TaskModel, MemberModel, RouteName } from '@research-agent-platform/contracts';
 import { ApiClient, ApiError, Intent } from './api';
-import { labels } from './contract-projection';
 import { escapeHtml as e } from './view-model';
 import { scheduleFields, readSchedule } from './schedule-editor';
 type Detail=Extract<ResponseFor<'task'>['data'],{task:TaskModel}>;

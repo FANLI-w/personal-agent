@@ -13,7 +13,7 @@ const personal=Conversation.parse({id:'personal_test',labId:'lab_test',kind:'per
 const group=Conversation.parse({...personal,id:'group_test',kind:'group',title:'合成群',members:[member(human.id),member(own.id),member(other.id,'invited')],lastSequence:1,allowedActions:['send','invite','manage'],viewerState:{readSequence:0,unreadCount:1,pinned:false,version:1}});
 const message=ChatMessage.parse({id:'message_test',conversationId:group.id,sequence:1,senderContactId:own.id,origin:'model',text:'合成建议',mentions:[],resources:[],actionIds:['action_test'],turnId:null,createdAt:at});
 const action=ChatAction.parse({id:'action_test',conversationId:group.id,sourceMessageId:message.id,payload:{kind:'create_group',title:'新任务群',plan:{id:'plan_test',version:1},contactIds:[human.id,other.id],sharedContext:{selectedText:'仅分享这个合成片段',artifactRefs:[{id:'artifact_test',version:2}]}},status:'proposed',version:1,createdAt:at,expiresAt:'2026-12-04T00:00:00Z',allowedDecisions:['confirm','dismiss']});
-function harness(){
+function harness(onRequest?:(name:RouteName)=>void){
  const calls:{name:RouteName;body:unknown;headers:HeadersInit|undefined}[]=[],security=vi.fn();
  let directMode=false;let failSend=false,failRead=false,otherOwner=false,failEnsure=false,pendingTask=false,fullTaskMode=false,planVersion=1,turnMode=false;
  const summary=routes.task.response.parse(fixtures.invitationSummary.value).data;
@@ -28,6 +28,7 @@ function harness(){
   if(!entry)throw new Error('unexpected test route '+url.pathname);
   const name=entry[0] as RouteName,body=init?.body?JSON.parse(String(init.body)):null;
   calls.push({name,body,headers:init?.headers});
+  onRequest?.(name);
   if(name==='sendChatMessage'&&failSend)throw new Error('synthetic transport error');
   if(name==='markChatRead'&&failRead)throw new Error('synthetic read transport error');
   let response:unknown;
@@ -130,8 +131,21 @@ describe('frozen CHAT1 API wiring (synthetic transport)',()=>{
   await h.source.act(group.id,'invitation:invitation_test','invitation:accept:invitation_test',signal);
   expect(h.calls.at(-1)).toMatchObject({name:'decideChatInvitation',body:{expectedVersion:2,decision:'accept'}});
  });
- it('does not substitute fixtures for 501 and clears private source on identity change',async()=>{
+ it('does not expose substitute conversations, contacts or write actions when chat is unavailable',async()=>{
   const h=harness(),signal=new AbortController().signal;h.failEnsure();await expect(h.source.read(signal)).rejects.toMatchObject({code:'NOT_IMPLEMENTED'});
+  await expect(h.source.send(group.id,'Synthetic chat',[],signal)).rejects.toMatchObject({code:'FORBIDDEN'});
+  await expect(h.source.act(group.id,message.id,'decision:confirm:'+action.id,signal)).rejects.toMatchObject({code:'INVALID_STATE'});
+  expect(h.calls.map(c=>c.name)).toEqual(['session','personalConversation']);
+ });
+ it('discards chat data from a response received after cancellation',async()=>{
+  const controller=new AbortController();
+  const h=harness(name=>{if(name==='chatConversation')controller.abort();});
+  await expect(h.source.read(controller.signal)).rejects.toMatchObject({name:'AbortError'});
+  await expect(h.source.send(group.id,'Synthetic chat',[],new AbortController().signal)).rejects.toMatchObject({code:'FORBIDDEN'});
+  expect(h.calls.some(c=>c.name==='sendChatMessage')).toBe(false);
+ });
+ it('clears private source on identity change',async()=>{
+  const signal=new AbortController().signal;
   const otherHarness=harness();await otherHarness.source.read(signal);otherHarness.otherOwner();
   await expect(otherHarness.source.read(signal)).rejects.toMatchObject({code:'UNAUTHENTICATED'});expect(otherHarness.security).toHaveBeenCalledOnce();
  });
