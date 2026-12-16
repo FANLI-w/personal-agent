@@ -3,7 +3,6 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   PeerRequest,
   peerLibraryRoutes,
-  type RequestFor,
 } from "@research-agent-platform/contracts";
 import type { Actor } from "./auth.js";
 import { hasLabMembership, teamLabId } from "./lab-access.js";

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { researchConversationPolicy } from './conversation-policy.js'
-import { Id,Text,PlanInput,SharedContext,PersonalAssistantProjectInput,type AgentTurn,type ChatMessage,type Conversation } from '@research-agent-platform/contracts'
+import { Id,Text,PlanInput,SharedContext,PersonalAssistantProjectInput,type AgentTurn,type Conversation } from '@research-agent-platform/contracts'
 import { GeneratedProfile,applyAgentCreation } from './agent-creation.js'
 import { legacyChatMessage } from './chat.js'
 import type { ChatService,TurnInput } from './chat.js'
