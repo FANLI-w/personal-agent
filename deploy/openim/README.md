@@ -1,10 +1,8 @@
 # OpenIM 本地联调服务
 
-全新 ECS 的真实 IFRC 开通与 HTTPS 试运行使用 [生产部署说明](PRODUCTION.md)、独立 production override 和生产入口；以下 synthetic 入口不用于真实成员。
+本目录的默认 Compose 入口用于 `clients/openim` 的独立本地联调。它使用合成账号和单独数据卷，保留科研 API、worker 与派生 OpenIM Server。按[科研客户端说明](../../clients/openim/RESEARCH-CLIENT.md)启动桌面或网页端。
 
-新 ECS 的实际软件版本、镜像来源、线上验收和运维结果见[部署与验收记录](../../docs/deployment/openim-ecs.md)。以下说明的是独立本地联调配置，其历史静态检查不替代线上实测记录。
-
-用于完整 `clients/openim` 客户端的独立合成验收。保留科研 API / worker，替换 OpenIM Demo 自带的账号服务；没有 OpenIM Chat Server。客户端说明见 [完整科研客户端](../../clients/openim/RESEARCH-CLIENT.md)。当前配置文件已生成与静态解析，容器运行、SDK 双账号消息及媒体上传仍需实际 Docker 环境验收。
+既有广州 API 与 worker 使用[生产维护说明](../../docs/deployment/openim-ecs.md)。全新隔离 ECS 才按[首次部署说明](PRODUCTION.md)准备 production override 和私有开通流程。
 
 ## 环境与端口
 
@@ -48,7 +46,7 @@ AI 调用仍需负责人配置实验室模型；此配置不读取已有实验�
 docker compose --env-file .runtime/openim-local/compose.env -f deploy/openim/compose.yaml down
 ```
 
-该命令保留数据库和对象存储卷。不要加 `-v`，除非已决定清空整个合成验收环境。开发客户端启动、独立 pnpm 10 依赖与 Electron 构建请见完整客户端自身说明。
+该命令保留数据库和对象存储卷。清空整个合成验收环境需要单独决定。
 
 ## 验收事实
 

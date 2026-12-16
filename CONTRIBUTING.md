@@ -4,7 +4,7 @@
 
 ## 第一次参与
 
-每个人及其 AI 使用独立克隆或 worktree，不共用正在修改的目录。2026-10-21，负责人明确选择以当前0.10.29为共同起点：其他合作者优先Fork主仓库，在自己的功能分支开发，向主仓库main提交PR，由负责人审阅后决定是否合并。以后新增合作者沿用同一流程，无需各自维护另一套发布主线。
+每个人及其 AI 使用独立克隆或 worktree。合作者优先 Fork 主仓库，从主仓库最新 `main` 建立功能分支，再向主仓库 `main` 提交 PR，由负责人审阅后决定是否合并。
 
 先在GitHub Fork [luoyan96/personal-agent](https://github.com/luoyan96/personal-agent)，再克隆自己的Fork。以下 `<your-account>` 替换为本人GitHub账号：
 
@@ -18,7 +18,7 @@ git switch -c feat/your-task upstream/main
 
 Fork场景中，`origin`指自己的仓库，`upstream`指主仓库；推送功能分支到origin，PR的目标仓库选luoyan96/personal-agent，目标分支选main。有主仓库写权限的协作者也可直接克隆主仓库、从origin/main开功能分支；仓库负责人本人新增功能同样开分支，通过PR汇总。
 
-开始前核对实际Git状态与远端，不硬切分支、不丢弃已有修改。阅读 [AGENTS.md](AGENTS.md)、[框架总纲](docs/framework.md)、[未决问题](docs/open-questions.md)、[当前状态](docs/current-state.md)、[项目日志](docs/project-log.md)最新记录、[README](README.md)和[路线图](docs/roadmap.md)；[产品规划](docs/product-plan.md)提供方向背景。当前状态区分本地代码与线上版本，旧日志只证明对应历史批次。改记忆、话题或助理行为前先读框架，再按框架目标改代码。给新AI接手可直接使用[交接prompt](docs/development/project-handoff-prompt.md)，再补具体任务。
+开始前核对实际 Git 状态与远端，保留已有修改。先看 [AGENTS.md](AGENTS.md) 和[当前状态](docs/current-state.md)，再按[开发索引](docs/development/README.md)阅读相关模块说明。改变产品行为前阅读 [README](README.md)、[路线图](docs/roadmap.md)和[项目日志](docs/project-log.md)相关新记录。改记忆、话题或助理行为前另读[框架总纲](docs/framework.md)和[未决问题](docs/open-questions.md)。给新 AI 接手时填写[交接 prompt](docs/development/project-handoff-prompt.md)。
 
 ## 一个任务的流程
 
@@ -72,7 +72,7 @@ corepack pnpm@10.28.0 run test:auth
 corepack pnpm@10.28.0 run build:web
 ```
 
-两个本地包使用 `link:` 连接当前仓库产物，避免 `file:` 安装目录保留旧文件清单；链接包的依赖由根工程冻结安装负责。Web和Electron构建入口会先重新构建两个共享包，阻止旧快照/缺失模块，检查固定Electron43.8.4与electron-builder23.6.0内部组件，并将运行依赖复制成独立目录。Windows构建还核对成品app.asar中的启动入口、DSH文件桥接、Skill CommonJS导入及YAML依赖，不把开发链接带到安装包。内核升级说明见[工作台适配](docs/development/dsh-native-files-workbench.md)。
+两个本地包使用 `link:` 连接当前仓库产物，避免 `file:` 安装目录保留旧文件清单；链接包的依赖由根工程冻结安装负责。Web和Electron构建入口会先重新构建两个共享包，阻止旧快照/缺失模块，检查固定Electron43.8.4与electron-builder23.6.0内部组件，并将运行依赖复制成独立目录。Windows构建还核对成品app.asar中的启动入口、DSH文件桥接、Skill CommonJS导入及YAML依赖，不把开发链接带到安装包。工作台架构见[架构说明](docs/architecture.md)，内核升级背景见[早期工作台适配记录](docs/development/dsh-native-files-workbench.md)。
 
 不要用 `install --force` 作为共享包刷新步骤，也不要删除或浮动更新锁文件。正常冻结安装即可切换这两个链接；工具组件不一致时应先保留失败日志，再在独立干净目录使用同一固定提交和冻结锁文件重建。客户端构建环境与Windows安装后行为分开记录，不能据 `--force` 或某个报错单独判定NSIS故障根因。
 
@@ -80,7 +80,7 @@ corepack pnpm@10.28.0 run build:web
 
 [Windows desktop package](.github/workflows/desktop.yml)在相关PR和main改动上使用干净Windows checkout，执行上述准备、客户端类型/构建守卫、NSIS和成品/更新清单检查，并保存7天CI产物；不会自动发布Release。根Foundation CI继续覆盖科研后端与共享包，不等同于客户端打包检查。实际安装、原生启动与产品体验按维护者当次安排验证。
 
-客户端改动还需验证实际交互和桌面 / 窄屏布局。现有根 Actions 不覆盖完整客户端构建，在 PR 中附上上述客户端检查的真实结果。构建成功不等于原生安装包、真实 SDK 或模型效果通过。
+客户端改动按受影响入口验证实际交互及桌面、窄屏布局，在 PR 记录客户端检查和剩余验证。Web 构建、NSIS 打包、成品启动、覆盖安装、真实 SDK 与模型调用分别记录结果。[科研客户端维护说明](clients/openim/RESEARCH-CLIENT.md)提供本地入口。
 
 修改单个科研方法时，编辑 `agents/skills/<name>/SKILL.md` 及其参考文件，并在 `evaluations/` 补充对应情境。运行数据只提供可公开、可复现的最小示例。涉及文献、统计或实验的结论必须能够核对来源。
 
@@ -90,6 +90,6 @@ corepack pnpm@10.28.0 run build:web
 
 产品范围与近期任务见[路线图](docs/roadmap.md)。新网页、账号、记忆和调度必须以实际行为验收。需要真实模型或外部服务的测试另行配置，普通代码检查不依赖个人 API key。
 
-每批完成同步 [当前状态](docs/current-state.md)与[项目日志](docs/project-log.md)，写明受测源码、线上源码、证据和剩余事项。生产部署单独安排，GitHub合并不会自动更新阿里云。当前共同开发起点为主仓库最新main，2026-10-21已包含公开v0.10.29；v0.10.29固定229bf4d，main随后可以继续有文档和功能提交，不能把发布标签当成永久最新分支。原 `personal-agent-2026-10-06.1` 与 `personal-agent-2026-10-06` 仅保留为历史快照。部署使用固定SHA/标签，并依据[ECS记录](docs/deployment/openim-ecs.md)保留兼容数据库的回退路径。
+每批完成同步[当前状态](docs/current-state.md)与[项目日志](docs/project-log.md)，写明受测源码、部署源码、证据、失败或中止记录及剩余事项。合并 PR、打包、公开发布和部署各有单独的授权与验收。部署使用固定 SHA 或标签。广州既有 API 与 worker 按[生产维护说明](docs/deployment/openim-ecs.md)核对实际配置与数据库兼容性。
 
 仓库不收录真实 API Key、密码、邀请码、聊天 / 记忆数据库、用户材料、录音、运行证据或构建目录。`.env.example` 只放占位示例。沿用上游源码的归属和许可见 [NOTICE.md](NOTICE.md)，不要删去 OpenIM 的来源与许可文件。

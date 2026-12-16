@@ -1,5 +1,7 @@
 # 2026-10-08：桌面工作台与能力广场上线
 
+> 历史部署记录。现行操作见[部署索引](README.md)，注册和加入课题组见[第一次使用](../first-use.md)。
+
 本页记录10:08桌面发布及其配套后台。12:25的上下文改造已将API/worker更新为06262a6b；当前镜像、运维配置和检查见[后续部署记录](personal-agent-conversation-context.md)，Windows0.5.1与schema20保持。
 
 ## 当前版本

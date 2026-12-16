@@ -1,4 +1,41 @@
-# AcceptCat OpenIM 桌面客户端
+# DeepChat 科研客户端
+
+本目录维护正式 React/Electron 客户端和 OpenIM 网页构建，来源见 [ORIGIN.md](ORIGIN.md)。安装包源码版本见 [package.json](package.json)，公开下载、广州后台及最近验证范围见[当前状态](../../docs/current-state.md)。
+
+## 开发与构建入口
+
+从仓库根目录执行 `desktop:prepare`。它先用根 `pnpm@11.21.0` 冻结安装并构建 `contracts` 和 `research-skills`，再用独立的 `pnpm@10.28.0` 按客户端锁文件安装。两个共享包通过 `link:` 使用当前检出的构建产物。手动准备、锁定依赖和完整检查见[贡献约定](../../CONTRIBUTING.md#检查)。
+
+```sh
+corepack pnpm@11.21.0 run desktop:prepare
+cd clients/openim
+corepack pnpm@10.28.0 run dev
+```
+
+开发网页默认 `http://127.0.0.1:4317`，`/api` 同源代理默认指向 `http://127.0.0.1:3217`。API 使用客户端的精确 Origin。需要覆盖本地代理时，参考 [.env.example](.env.example) 设置 `VITE_RESEARCH_PROXY`。只启动开发网页可在该终端设置 `VSCODE_DEBUG=true`，由自己控制 Electron 的启动。SDK 会话、IM 地址和授权通过科研 API 获取。完整本地合成账号、回调和媒体联调见 [OpenIM 联调](../../deploy/openim/README.md)。
+
+```sh
+# clients/openim
+corepack pnpm@10.28.0 run typecheck
+corepack pnpm@10.28.0 run typecheck:electron
+corepack pnpm@10.28.0 run test:service
+corepack pnpm@10.28.0 run test:auth
+corepack pnpm@10.28.0 run build:web
+```
+
+从仓库根目录在 Windows 运行 `corepack pnpm@11.21.0 run desktop:win`。构建生成 `clients/openim/release/Base/<version>/DeepChat_<version>.exe` 及对应更新元数据，默认 `--publish never`。CI 在 Windows 执行类型检查、NSIS 打包、更新清单校验和隔离启动，见 [Windows 工作流](../../.github/workflows/desktop.yml)。既有 1.0.30 回执覆盖成品解包、差分验证和隔离启动。覆盖安装、自动升级与真实账户或模型行为需分别验收。
+
+## 模块说明
+
+- [使用指南](../../docs/first-use.md)及[系统架构](../../docs/architecture.md)说明工作台、资料和任务入口。
+- [助理规则与实际调用](../../docs/development/assistant-rules.md)及[本人助理权限和读写路径](../../docs/development/owner-permissions.md)。
+- [OpenIM 网页部署与同源入口](deploy/README.md)及[广州生产服务运维](../../docs/deployment/openim-ecs.md)。
+
+## 2026 年 10 月客户端记录（历史）
+
+以下保留早期 AcceptCat、OpenIM 网页与 Windows 的发布、构建和实际回归记录。旧 `file:` 依赖安装、包名和连接界面只对应各自受测版本。
+
+### AcceptCat OpenIM 桌面客户端
 
 2026-10-08：本地0.6.1统一AcceptCat名称、安装包和快捷方式，定位为科研个人助理与课题组协作。沿用appId、package.name、用户数据目录和固定GitHub更新源，并识别旧 / 新Windows卸载程序。此候选未发布，当前公开0.6.0及API状态见[交接入口](../../docs/current-state.md)。下方保留原受测批次，不当成最新部署。
 
@@ -105,7 +142,7 @@ Windows `0.1.0` 安装包与文件夹入口见[独立验收说明](../../docs/de
 
 根在原IFRC实际浏览器中先创建“链研直言”，最终精确同档案复用请求后不手动点击即自动打开真实SDK专属会话；连续两轮真实模型回复与历史回执重开同URL / 保留历史通过。首版导航失败因Single selection更新current后await，让QueryChat卸载Footer取消了自己的操作；获准Single同tick导航修复已上线，组会话保留异步路径。生成档案精简与预算内整条历史选择一并发布，当前输入、档案、获准记忆仍完整保留。真实证据位于Git外`.runtime/agent-creation-20261005/{live-ui-closure.json,live-final-agent-chat.png}`。原失败、合成局部报告和历史受测版本保留；详细源 / 镜像 / 备份以[统一状态](../../docs/current-state.md)为准。新桌面安装包、手机App与工具执行未验，未推GitHub。
 
-## 开发与构建
+## 早期客户端构建（历史）
 
 1. 在仓库根构建唯一共享契约：`pnpm --config.verifyDepsBeforeRun=false --filter @research-agent-platform/contracts build`。
 2. 进入 `clients/openim`，使用其固定 pnpm **10.28.0**：`pnpm install --ignore-workspace --frozen-lockfile`。该客户端不加入根 pnpm 11 workspace。
@@ -118,7 +155,7 @@ Windows `0.1.0` 安装包与文件夹入口见[独立验收说明](../../docs/de
 
 开发工具仅 `VITE_RESEARCH_DEVTOOLS=true` 时显示。服务地址验证测试使用 Node.js 24：`pnpm --ignore-workspace test:service`。打包脚本从已安装的精确依赖构建独立 `.electron-runtime` 目录，补齐 pnpm 传递依赖并保留版本，不临时重写开发 package.json。
 
-## 操作入口
+## 早期客户端操作入口（历史）
 
 - 注册默认填写姓名、唯一用户名和密码，不需要邀请码；“我有团队邀请码（可选）”仅用于自愿加入已有团队。未填邀请码时由真实服务创建个人空间，不自动加入 IFRC 或成为团队负责人。密码至少 8 个字符，无复杂度要求或 256 字符上限，空格按原密码保留。用户名和邀请码只清除首尾空白，用户名允许字母、数字、下划线和连字符；非法输入使用中文提示，不显示内部校验 JSON。
 - 左上本人头像 → 我的资料 / 模型设置，所有成员均可进入。科研账号已登录但 IM 不可用时，仍能重新连接、退出、编辑本人资料和管理个人模型。
@@ -142,7 +179,7 @@ Windows `0.1.0` 安装包与文件夹入口见[独立验收说明](../../docs/de
 - 文件选择与异步消息构造捕获会话世代；离开原会话后，即使再回同 ID，迟返回结果也不发送。此菜单调整未增加实时音视频服务、科研材料导入或新媒体协议。
 - 本地九组实际组件检查已通过（合成 API / SDK / 文件与权限回调），含朋友查找、创建取消 / 刷新、群窗打开、图片 / 文件回调、语音权限时机、迟返回拦截、320px 布局和异常分类。React Router future / Antd WaveEffect 弃用及主动拒绝旧文件日志保留；没有未捕获页面异常。证据在父目录 `.runtime/plus-menus-20261005/run-e79b8d07-2941-46b1-8aca-8964c3fa8d08/report.json`，不能代替真实云媒体投递。23:20前端 `e536e759a71f59f244d740d2bfe25f2e5812bf56`已静态发布，后端仍0ea / contract0.15 / schema16。既有Edge八组真实入口打开 / 取消检查通过；无本批云媒体发送或麦克风录制。公网index `ad9776effd48d619a731994b8e05dee5e4c7fe8315e0a803b711b4384fd8cdaa`、八服务健康 / 镜像不变，部署回执及最终 `live-plus-menus.png`在同一Git外目录。
 
-## 验证边界
+## 早期客户端验证边界（历史）
 
 2026-10-05 自然创建 Agent 客户端候选使用共享契约 **0.15.0 / 聊天1.4.0**，源码提交 `0e011e0f4885dd06e28c4adbce895dab686b71c8`。`purpose` / `createdAgent` 缺失时仍按普通回复处理；仅当前新请求的真实成功回执可触发一次自动打开，目标私聊 ID、当前授权联系人与 IM 映射必须一致。客户端类型检查通过，总控对精确合并源码完成网页构建与四个固定 SDK 资源核验。本地没有访问云或真实用户会话，没有部署或推送。
 
@@ -184,7 +221,7 @@ Windows `0.1.0` 安装包与文件夹入口见[独立验收说明](../../docs/de
 
 实际 ChatContent、历史钩子、Virtuoso、ResearchMessageRender 和科研 composer 的 Edge/Playwright 聚焦专项 **12 组**通过；只有隔离的历史传输与 API 响应是明确合成 fixture，无 SDK 登录、真实模型或线上写入。覆盖短 4 条历史的末尾、长 20 条历史、切换路由、自发送后 700ms placeholder→授权正文与 450ms turn、模型追加、5 秒 turn 卡片增高、主动读历史不抢位置、旧路由/账号结果、320px；最终末尾间隙为 0，pageerror 0，仅保留 React Router future 警告。证据为 Git 外 `.runtime/ai-turn-feedback-review/scroll-2026-10-05T05-50-14-972Z_1afe3d77`。初次 fixture 别名隔离失败及分页响应缺 `nextCursor` 被真实 schema 拒绝的失败记录保留；这些不计通过。真实生产两条模型成功与部署验收由总控另记，不能用本专项代替。
 
-## 首次会话与连接失败
+## 早期首次会话与连接失败（历史）
 
 真实线上平台 5 首次验收发现：协调 Agent 的 SDK 本地会话尚未建好时，提前 `setConversation` 返回 `1004 RecordNotFoundError`；把它作为登录失败处理又触发自动换 Token，产生反复踢线。
 

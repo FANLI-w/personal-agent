@@ -1,5 +1,7 @@
 # 私人技能0.6.0部署与发布收据
 
+> 历史部署记录。现行操作见[部署索引](README.md)，注册和加入课题组见[第一次使用](../first-use.md)。
+
 2026-10-08北京时间，API / worker和Windows0.6.0均固定源码 `11cd20a92bd1a295120f7c87eea022da3ff9c411`。代码审查 [PR23](https://github.com/luoyan96/personal-agent/pull/23)依赖fix/desktop-message-loading，保留草稿，未合main。
 
 ## 服务端

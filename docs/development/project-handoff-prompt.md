@@ -1,22 +1,20 @@
-# AcceptCat 新 AI 接手 prompt（简版）
+# DeepChat 新 AI 接手 prompt
 
-复制以下内容，再补充本轮具体任务。路径替换为自己的独立工作副本；版本与部署状态必须重新核验，不从本 prompt 抄。完整背景见[项目总览](../project-overview.md)与[框架总纲](../framework.md)，旧批次交接见[历史记录](collaboration-handoff.md)。
+复制以下内容，填写当前独立工作副本和任务。现状与验证见[当前状态](../current-state.md)，各模块说明见[开发索引](README.md)，旧交接见[历史记录](collaboration-handoff.md)。
 
 ```text
-请接手 AcceptCat，并按我随后给出的具体任务继续工作。
+请接手 DeepChat，并按我随后给出的具体任务继续工作。
 
 主仓库：https://github.com/luoyan96/personal-agent
-本机已有独立副本：D:\deepseek-agent\acceptcat-chat-experience
-共享桌面开发目录：D:\deepseek-agent\research-agent-platform-chat-integration
-不要覆盖共享目录，也不要根据目录名称判断分支归属；先核对 Git 状态和工作树。
+本轮独立克隆或 worktree 路径：由我填写。
+先核对 Git 状态、分支、提交与远端，保留已有修改。
 
-先读根 AGENTS.md，再读 CONTRIBUTING.md、docs/project-overview.md、
-docs/framework.md、docs/open-questions.md、docs/current-state.md、
-docs/project-log.md 最新记录、README.md、docs/roadmap.md。
-相关细节再按总览链接阅读，不把旧报告中的版本号或“未合并”当成当前事实。
-改记忆、话题或助理行为前，先读框架与未决问题，再改代码。
+先读根 AGENTS.md、CONTRIBUTING.md 和 docs/current-state.md。
+改变产品行为前另读 README.md、docs/roadmap.md 和 docs/project-log.md 的近期相关记录。
+改记忆、话题或助理行为前读 docs/framework.md 与 docs/open-questions.md。
+根据 docs/development/README.md 找到模块说明，只将旧报告用作历史证据。
 
-产品先服务中国教师和课题组，Windows 优先，手机暂缓。
+产品面向中国教师和课题组，Windows 桌面优先。Android ARM64 预览版按当前状态核对能力。
 消息负责沟通，任务负责分工和验收，工作台是本机 DSH，资料做轻量共享。
 保留 DSH 原生模型/推理菜单、文件和 PDF 等预览、工具与插件能力，
 围绕科研工作适配，不整体替换成另一个项目，也不擅自安装 AgentTeams 等系统。
@@ -26,23 +24,22 @@ docs/project-log.md 最新记录、README.md、docs/roadmap.md。
 后台仍负责账号/权限/任务/共享记录和模型网关；模型密钥留在既有服务。
 群内 Agent 问答和任务中的本地 DSH 是不同执行路径，不声称所有聊天已经本地化。
 
-规则按平台、课题组、项目范围管理，角色和 Skill 不授予权限。
-项目首版对应 planId；团队共识需确认并保留版本和来源。
-私人记忆不能因加入群或共享任务而泄露；文件、索引、记忆、交接分别处理。
+按框架核对规则范围、角色、文件授权和记忆归属。团队共识需确认并保留版本和来源。
+角色与 Skill 提供工作方法。文件取用、共享、任务写回和记忆读取仍按各自权限执行。
 agents/skills、agents/roles 和 packages/contracts 沿各自唯一来源维护。
 
-版本、分支与部署状态不要从本 prompt 抄；先 `git fetch` 核对实际 main、PR 与 Release，再读 [当前状态](../current-state.md)。
-本地聊天历史、手机端等历史分支只作背景，不代表已并入当前主线。
+按实际远端获取主仓库 main，并核对涉及的 PR 和 Release。
+分别核对主线、Windows 正式包、Android 预览包与广州 API/worker；部署事实查 docs/current-state.md。
 
 保留已有修改，从主仓库最新main建立本轮独立分支，使用PR交付。
 若有关工作仍在其他分支，先说明依赖并保留双方改动，不整文件覆盖。
 合并、安装包、公开发布、后台部署分别确认是否已获本轮授权。
 不操作用户正在使用的客户端，不自行使用私人资料、账号或模型密钥验收。
 
-根工程pnpm11.21.0，clients/openim独立pnpm10.28.0，遵循冻结锁和构建顺序。
-共享代码/方法改动按AGENTS跑根CI，并做相关客户端/交互检查；
-纯文档运行check:content和git diff --check即可。
-每批更新current-state并追加project-log，记录源码、部署、包、检查和限制。
+根工程和客户端分别按锁定 pnpm 版本冻结安装。按 CONTRIBUTING.md 操作，先构建桌面共享依赖。
+共享代码和打包 Skill 改动按 AGENTS.md 运行根 CI，并做相关客户端检查。
+纯文档运行 pnpm run check:content 和 git diff --check。
+每批更新 current-state 并追加 project-log，记录源码、部署、包、检查和限制。
 明确区分工程通过、APK/EXE生成、安装运行、真实业务通过，不能混报。
 
 先简报实际基线、已有未整合工作和本轮范围，然后执行具体任务；

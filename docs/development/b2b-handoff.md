@@ -1,5 +1,7 @@
 # B2b 联调契约与迁移说明 · 0.4.0
 
+> 早期阶段交接记录。当前版本和开发入口见[当前状态](../current-state.md)及[开发索引](README.md)。
+
 基线 658c1a815d83bc07565e378c48544fad2c1f60ae；包含 F2a-01、G2a 报告和 Windows 旧库测试准备修复。先交契约，服务随后实现与验证；不能单凭本契约提交宣布 B2b 可用。
 
 唯一 Schema 在 packages/contracts；OpenAPI 与 examples 由同源生成。0.3 strict 客户端须整体升级 0.4.0。Task、Assignment、Schedule 原状态不另建副本。新增 TaskDetail changes/dependencyImpacts/artifacts，ActionItem change_response，overview pendingActions.changeResponses；新服务会填充可选字段，旧缓存/fixtures 可解析。前端必须明确处理新增变更待办，不能误渲染为验收。withdraw 改为不含任务材料的回执。既有协作命令保留幂等 key；退出/撤权后旧 key 也重新鉴权，不返回旧成功正文。
