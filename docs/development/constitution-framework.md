@@ -262,7 +262,7 @@ S7 是唯一的规范条目。2026-11-13 决定不接机制，保留「说明冲
 | ContextEntry 历史 kind | 本机历史回执格式 | 增加 layer，在单个适配器映射旧值；待旧回执迁移后单独清理 |
 | [空白日程](../../clients/openim/src/research/task-planning.ts) | [工作台](../../clients/openim/src/research/DesktopWorkbench.tsx)创建单项任务时调用 `emptySchedule()` | 保留默认日程。旧的三步模板已从客户端代码移除，[计划校验测试](../../clients/openim/tests/task-planning.test.mjs)直接使用合成草稿 |
 | 契约字段 `WorkContext.platform` | 已安装客户端在读 | 保留字段、停止写入，等旧版本退场后再移除 |
-| `needsClaim`（`PlanningAgent.tsx`） | 历史方案仍可能包含 `claim` | 保留待认领显示。移除条件见[历史计划兼容项](../open-questions.md#按不为沿用而沿用处理的旧实现) |
+| 历史方案的 `allocation.kind === "claim"` | [计划记录](../../clients/openim/src/research/PlanningHistory.tsx)仍显示「课题组成员认领」 | 保留记录页的认领显示。旧编辑器用 `needsClaim` 为依赖图标记认领状态，该编辑器已退出。 |
 
 ### 5.1 本批已清理与仍保留
 

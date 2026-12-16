@@ -22,7 +22,7 @@ Evaluate artifact behavior rather than prose similarity. Each case must assert t
 
 The installed-Skill routing fixture is an HTTP/SQLite/ChatWorker integration check in `apps/api/tests/skills.spec.ts`, using a synthetic model and canonical SLR text. It verifies invocation, evidence selection and saved output; it does not evaluate live-model research quality or execute the Skill's filesystem/search tools.
 
-Task decomposition has a declared scenario in `evaluations/fixtures/task-decomposition-bounded-plan.md`. The actual local checks in `clients/openim/tests/planner-chat.test.mjs` and `dependency-graph.test.mjs` verify canonical text injection, the existing prompt budget and structural graph boundaries. They do not evaluate a real model's decomposition quality; the method currently enters the desktop planning prompt and is not a new server-side Skill deployment.
+Task decomposition has a declared scenario in `evaluations/fixtures/task-decomposition-bounded-plan.md`. The local checks in `clients/openim/tests/planner-chat.test.mjs` pass the canonical method text to the former editor’s prompt helper and check its prompt budget. `dependency-graph.test.mjs` checks structural graph boundaries. Live-model decomposition quality requires separate evaluation.
 
 Imported text boundaries are checked in `packages/research-skills/tests/import-text-limits.spec.ts`, `clients/openim/tests/skill-linked-reference.test.mjs` and the exact-limit HTTP integration case in `apps/api/tests/skills.spec.ts`. Installation size limits remain distinct from the selected chat input budget; see `docs/development/skill-import-text-limits.md` for unchanged-package and release evidence.
 
