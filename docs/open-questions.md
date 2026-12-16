@@ -48,7 +48,6 @@
 
 | 位置 | 现状 | 处理方向 |
 |---|---|---|
-| `clients/openim/src/research/task-planning.ts` 的 `emptySchedule()`、`newPlanStep()`、`planningTemplate()` | `DesktopWorkbench` 运行时仍用 `emptySchedule()`。`newPlanStep()` 由 `planningTemplate()` 使用，后者目前找到的调用在任务模板测试 | 保留工作台默认日程。如清理模板，先确认模板测试涉及的计划行为仍有回归覆盖 |
 | `ResearchActionCard.tsx` 的 `create_group` 分支 | 消息、会话面板仍可渲染带计划版本的动作卡，详情保留部分原始 JSON | 如改呈现，保留旧卡读取、资料核对、版本变更禁用和确认流程 |
 | `PlanningAgent.tsx` 的 `needsClaim` | 规划已不产出 `claim`，只对历史方案生效 | 确认无历史命中后删除 |
 | `planner-chat.ts` 的 `taskShape` 兼容段 | 读取旧会话时丢弃废弃字段，取消恢复按旧 `single` 形态核对过的待创建请求 | 先确认受支持的客户端和缓存升级路径。覆盖直接从旧版升级、未打开旧草案和仍待确认的创建请求，再评估移除 |

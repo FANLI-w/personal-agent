@@ -1,9 +1,8 @@
 import { PlanInput } from "@research-agent-platform/contracts";
-import type { RequestFor, ResponseFor } from "@research-agent-platform/contracts";
+import type { RequestFor } from "@research-agent-platform/contracts";
 
 export type PlanDraft = RequestFor<"createPlan">["body"];
 export type PlanStep = PlanDraft["proposedItems"][number];
-export type SavedPlan = ResponseFor<"getPlan">["data"];
 export const emptySchedule = () => ({
   suggested: null,
   hardDeadline: null,
@@ -11,105 +10,6 @@ export const emptySchedule = () => ({
   estimatedHumanHours: null,
   checkpoint: null,
 });
-export function newPlanStep(): PlanStep {
-  return {
-    id: crypto.randomUUID(),
-    title: "",
-    goal: "",
-    deliverable: "",
-    acceptanceCriteria: "",
-    allocation: { kind: "self" },
-    dependencies: [],
-    schedule: emptySchedule(),
-    inputArtifactIds: [],
-    budget: null,
-  };
-}
-
-const templateSteps = {
-  reading: [
-    [
-      "阅读与整理",
-      "阅读提供的论文，整理研究问题、方法与实验。",
-      "带原文依据的结构化阅读笔记",
-      "区分原文事实与推断；列出未提供或未核实的信息。",
-    ],
-    [
-      "提炼研究框架",
-      "基于阅读笔记，解释关键模块及其关系。",
-      "研究框架说明与模块关系",
-      "每个模块对应论文依据；说明输入、处理过程和输出。",
-    ],
-    [
-      "复核与汇总",
-      "核对论据、方法与结论，汇总疑问。",
-      "可复用的论文梳理报告",
-      "覆盖研究问题、方法、实验结果与局限；疑问单独列出。",
-    ],
-  ],
-  experiment: [
-    [
-      "明确实验问题",
-      "确定假设、变量、对照组及评价指标。",
-      "实验方案与待确认事项",
-      "变量和评价方法可操作；未知条件明确标出。",
-    ],
-    [
-      "执行与记录",
-      "按确认后的方案执行实验并记录过程。",
-      "原始记录、数据与异常说明",
-      "记录数据来源、条件、时间和异常；不得编造缺失数据。",
-    ],
-    [
-      "分析与复核",
-      "分析实验结果，核对假设与局限。",
-      "分析报告与下一轮建议",
-      "结论可追溯至原始数据；未验证的解释标为假设。",
-    ],
-  ],
-  writing: [
-    [
-      "组织论点与证据",
-      "明确读者、目标和已有材料，组织论文大纲。",
-      "大纲与证据清单",
-      "各节目标明确；每个主要论点有依据或待补材料。",
-    ],
-    [
-      "完成初稿",
-      "依据大纲和获准材料完成初稿。",
-      "可审阅的论文初稿",
-      "不编造引用与实验；待补的证据和段落明确标注。",
-    ],
-    [
-      "反馈与修订",
-      "根据导师反馈逐项修订。",
-      "修订稿与反馈响应表",
-      "逐条说明修改及其位置；保留未解决的意见。",
-    ],
-  ],
-} as const;
-export function planningTemplate(
-  kind: keyof typeof templateSteps,
-  labId: string,
-  goal: string,
-): PlanDraft {
-  const proposedItems: PlanStep[] = [];
-  for (const [title, stepGoal, deliverable, acceptanceCriteria] of templateSteps[
-    kind
-  ]) {
-    const previous = proposedItems[proposedItems.length - 1];
-    proposedItems.push({
-      ...newPlanStep(),
-      title,
-      goal: stepGoal,
-      deliverable,
-      acceptanceCriteria,
-      dependencies: previous ? [previous.id] : [],
-    });
-  }
-  return { labId, goal, proposedItems, unresolvedQuestions: [] };
-}
-
 /** Validate before sending, while the service remains authoritative for permissions and versions. */
 export function planProblems(draft: PlanDraft): string[] {
   const problems: string[] = [];

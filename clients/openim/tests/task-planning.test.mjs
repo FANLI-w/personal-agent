@@ -1,53 +1,107 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { webcrypto } from "node:crypto";
 import { PlanInput } from "@research-agent-platform/contracts";
 import {
-  planningTemplate,
-  planProblems,
+  emptySchedule,
   planDate,
+  planProblems,
 } from "../src/research/task-planning.ts";
-if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
-test("research templates produce valid drafts with separate IDs and explicit dependencies", () => {
-  for (const kind of ["reading", "experiment", "writing"]) {
-    const plan = planningTemplate(kind, "lab_synthetic", "整理研究方案");
-    assert.equal(PlanInput.safeParse(plan).success, true);
-    assert.deepEqual(planProblems(plan), []);
-    assert.equal(new Set(plan.proposedItems.map((s) => s.id)).size, 3);
-    assert.deepEqual(plan.proposedItems[1].dependencies, [plan.proposedItems[0].id]);
-    assert(
-      plan.proposedItems.every(
-        (s) =>
-          s.allocation.kind === "self" &&
-          s.schedule.hardDeadline === null &&
-          s.inputArtifactIds.length === 0,
-      ),
-    );
-  }
+function syntheticPlan() {
+  return {
+    labId: "lab_synthetic",
+    goal: "整理合成材料",
+    proposedItems: ["step_1", "step_2", "step_3"].map((id, index, ids) => ({
+      id,
+      title: `合成步骤 ${index + 1}`,
+      goal: "核对合成材料",
+      deliverable: "材料清单",
+      acceptanceCriteria: "清单包含所有材料",
+      allocation: { kind: "self" },
+      dependencies: index === 0 ? [] : [ids[index - 1]],
+      schedule: emptySchedule(),
+      inputArtifactIds: [],
+      budget: null,
+    })),
+    unresolvedQuestions: [],
+  };
+}
+
+test("each new schedule starts with all dates and effort unset", () => {
+  const schedule = emptySchedule();
+  const anotherSchedule = emptySchedule();
+  assert.notStrictEqual(schedule, anotherSchedule);
+  assert.deepEqual(schedule, {
+    suggested: null,
+    hardDeadline: null,
+    committed: null,
+    estimatedHumanHours: null,
+    checkpoint: null,
+  });
 });
+
+test("a draft with distinct step IDs and explicit dependencies is valid", () => {
+  const plan = syntheticPlan();
+  assert.equal(PlanInput.safeParse(plan).success, true);
+  assert.deepEqual(planProblems(plan), []);
+});
+
+test("duplicate step IDs are rejected even without dependencies", () => {
+  const plan = syntheticPlan();
+  const [first, second] = plan.proposedItems;
+  second.id = first.id;
+  second.dependencies = [];
+  plan.proposedItems = [first, second];
+  assert.deepEqual(planProblems(plan), ["步骤标识重复，请重新添加重复步骤。"]);
+});
+
 test("a cycle or dangling dependency is refused before confirmation", () => {
-  const plan = planningTemplate("reading", "lab_synthetic", "阅读论文");
+  const plan = syntheticPlan();
   plan.proposedItems[0].dependencies = [plan.proposedItems[2].id];
-  assert(planProblems(plan).some((p) => p.includes("循环")));
+  assert.deepEqual(planProblems(plan), ["步骤依赖形成了循环，请调整先后关系。"]);
   plan.proposedItems[0].dependencies = ["missing"];
-  assert(planProblems(plan).some((p) => p.includes("不存在")));
+  assert.deepEqual(planProblems(plan), ["第 1 步依赖了不存在的步骤。"]);
 });
-test("incomplete or ambiguous steps cannot be presented as a confirmable plan", () => {
-  const plan = planningTemplate("experiment", "lab_synthetic", "运行实验");
-  plan.proposedItems[1].acceptanceCriteria = "  ";
-  plan.proposedItems[1].title = plan.proposedItems[0].title;
-  assert(planProblems(plan).some((p) => p.includes("验收标准")));
-  plan.proposedItems[1].acceptanceCriteria = "按证据审阅";
-  assert.deepEqual(planProblems(plan), []); // Stable item IDs permit repeated titles.
+
+test("acceptance criteria are required and titles may repeat across distinct steps", () => {
+  const plan = syntheticPlan();
+  const [first, second] = plan.proposedItems;
+  const acceptanceCriteria = second.acceptanceCriteria;
+  second.title = first.title;
+  second.acceptanceCriteria = "  ";
+  assert.deepEqual(planProblems(plan), ["第 2 步缺少验收标准。"]);
+  second.acceptanceCriteria = acceptanceCriteria;
+  assert.deepEqual(planProblems(plan), []);
 });
-test("unknown deadlines stay unknown and explicit invalid calendar dates are rejected", () => {
-  const plan = planningTemplate("writing", "lab_synthetic", "完成写作");
-  assert.equal(planDate(plan.proposedItems[0].schedule.hardDeadline), "");
+
+test("deadline display leaves unknown dates blank and uses the Shanghai date for instants", () => {
+  assert.equal(planDate(emptySchedule().hardDeadline), "");
+  assert.equal(
+    planDate({
+      value: { kind: "date", date: "2026-03-01", timezone: "Asia/Shanghai" },
+      source: "user",
+      confirmed: true,
+    }),
+    "2026-03-01",
+  );
+  assert.equal(
+    planDate({
+      value: { kind: "instant", at: "2026-02-28T17:00:00Z" },
+      source: "user",
+      confirmed: true,
+    }),
+    "2026-03-01",
+  );
+});
+
+test("an invalid calendar deadline is rejected before confirmation", () => {
+  const plan = syntheticPlan();
   plan.proposedItems[0].schedule.hardDeadline = {
     value: { kind: "date", date: "2026-02-30", timezone: "Asia/Shanghai" },
     source: "user",
     confirmed: true,
   };
-  assert(planProblems(plan).length > 0);
+  assert.deepEqual(planProblems(plan), [
+    "计划内容或日期格式不符合要求，请核对后再保存。",
+  ]);
 });
