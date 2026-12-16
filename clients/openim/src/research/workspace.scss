@@ -304,59 +304,6 @@
   overflow: auto;
   padding: 10px;
 }
-.workspace-task-group {
-  margin-bottom: 4px;
-  .workspace-task-group-label {
-    font-size: 12px;
-    font-weight: 500;
-    color: #858d95;
-    margin: 14px 4px 8px;
-    &:first-child {
-      margin-top: 2px;
-    }
-  }
-}
-.workspace-task-row {
-  display: block;
-  width: 100%;
-  background: #fff;
-  border: 1px solid #e9e9e9;
-  border-radius: 6px;
-  padding: 17px;
-  text-align: left;
-  margin-bottom: 10px;
-  &:hover {
-    border-color: #cbd6ce;
-  }
-  &[aria-pressed="true"] {
-    border-color: #78ad8e;
-    background: #f3f8f5;
-  }
-  .workspace-task-row-title {
-    display: block;
-    font-size: 15px;
-    font-weight: 550;
-    line-height: 1.6;
-    margin-bottom: 5px;
-  }
-  > p {
-    color: #777f87;
-    font-size: 12px;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    margin: 12px 0;
-    line-height: 1.7;
-  }
-  footer {
-    display: flex;
-    gap: 10px;
-    justify-content: space-between;
-    font-size: 11px;
-    color: #858d95;
-  }
-}
 .workspace-status {
   font-size: 11px;
   display: inline-block;
@@ -470,16 +417,6 @@
     cursor: pointer;
   }
 }
-.workspace-full-panel {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 24px 30px;
-  > section {
-    max-width: 900px;
-    margin: 0 auto;
-  }
-}
 .workspace-reports {
   h2 {
     font-size: 18px;
@@ -519,76 +456,6 @@
   overflow: auto;
   padding: 22px;
 }
-.workspace-capability-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
-  gap: 15px;
-}
-.workspace-capability-card {
-  padding: 20px;
-  border: 1px solid #e5e7e6;
-  border-radius: 7px;
-  background: #fff;
-  text-align: left;
-  min-width: 0;
-  &:hover {
-    border-color: #b9cbbf;
-  }
-  &[aria-pressed="true"] {
-    border-color: #65a780;
-  }
-  header {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    > div {
-      min-width: 0;
-    }
-    h2 {
-      margin: 0 0 4px;
-      font-size: 15px;
-      font-weight: 550;
-      overflow-wrap: anywhere;
-    }
-    .workspace-kind {
-      margin-left: 0;
-    }
-  }
-  footer {
-    display: flex;
-    justify-content: space-between;
-    gap: 8px;
-    border-top: 1px solid #efefef;
-    padding-top: 12px;
-    font-size: 10px;
-    color: #81888e;
-  }
-}
-.workspace-capability-description {
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  height: 63px;
-  margin: 18px 0 12px;
-  line-height: 1.75;
-  font-size: 12px;
-  color: #626e77;
-}
-.workspace-tags {
-  display: flex;
-  gap: 5px;
-  flex-wrap: wrap;
-  min-height: 24px;
-  margin: 10px 0 15px;
-  span {
-    background: #edf2ef;
-    color: #75867c;
-    padding: 2px 6px;
-    border-radius: 3px;
-    font-size: 10px;
-  }
-}
 .workspace-square-detail {
   width: 440px;
   flex-shrink: 0;
@@ -614,9 +481,6 @@
 .workspace-close-detail {
   margin: 12px 16px 0;
 }
-.workspace-publication-details {
-  padding-top: 16px;
-}
 @media (max-width: 1100px) {
   .workspace-task-list {
     width: 310px;
@@ -627,31 +491,8 @@
   .workspace-square-detail {
     width: 370px;
   }
-  .workspace-square-body.has-selection .workspace-capability-grid {
-    grid-template-columns: 1fr;
-  }
 }
 
-.workspace-group-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.workspace-subnavigation { padding: 2px 30px 16px; }
-
-// Separate people and Agent directories keep the same list/detail layout.
-.directory-page-tabs {
-  display: flex;
-  padding: 0 16px;
-  gap: 8px;
-  border-bottom: 1px solid #e4e8e5;
-  button {
-    flex: 1;
-    padding: 12px 8px;
-    font-size: 16px;
-    font-weight: 550;
-    color: #666f69;
-    border-bottom: 3px solid transparent;
-    &[aria-pressed="true"] { color: #38775b; border-bottom-color: #548d70; }
-    &:focus-visible { outline: 2px solid #548d70; outline-offset: -3px; }
-  }
-}
 .directory-star { margin-left: 9px; color: #bf8d28; font-size: 16px; }
 .directory-contact-source { display: block; color: #526b7b; font-size: 12px; margin-top: 3px; }
 .my-groups-empty { padding: 48px 20px; text-align: center; }

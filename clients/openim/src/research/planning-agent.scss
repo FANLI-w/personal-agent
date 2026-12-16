@@ -1,7 +1,6 @@
 .personal-agent-desktop .workspace-workbench {
   &.is-planning-expanded {
     > .workspace-toolbar,
-    > .workspace-subnavigation,
     > .workbench-content {
       display: none;
     }
@@ -629,68 +628,6 @@
     margin: 4px 18px;
     font-size: 12px;
   }
-  .planning-saved-history {
-    padding: 0 32px 16px;
-    font-size: 13px;
-  }
-  .planning-saved-history > header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-  }
-  .planning-saved-history h2 {
-    font-size: 17px;
-    font-weight: 600;
-  }
-  .planning-saved-history header p {
-    color: var(--ac-muted);
-    margin: 4px 0 10px;
-    font-size: 12px;
-  }
-  .planning-history-details {
-    margin-top: 10px;
-    color: #647d90;
-    font-size: 12px;
-  }
-  .planning-history-details summary {
-    cursor: pointer;
-  }
-  .planning-history-details > .ant-input-affix-wrapper {
-    max-width: 300px;
-    margin-top: 12px;
-  }
-  .planning-saved-list {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-    gap: 10px;
-    margin: 12px 0;
-  }
-  .planning-saved-list > button {
-    border: 1px solid #e3eaf0;
-    background: #fff;
-    border-radius: 13px;
-    padding: 12px 15px;
-    text-align: left;
-  }
-  .planning-saved-list strong {
-    font-size: 13px;
-    font-weight: 500;
-    display: block;
-    overflow-wrap: anywhere;
-  }
-  .planning-saved-list span {
-    display: block;
-    font-size: 11px;
-    color: #8a98a3;
-    margin-top: 5px;
-  }
-  .planning-request-link {
-    display: block;
-    padding: 7px 0;
-    font-size: 12px;
-  }
 }
 .planning-chat-history {
   max-width: 330px;
@@ -727,10 +664,6 @@
     .planning-agent-messages {
       padding: 12px 18px;
     }
-    .planning-saved-history {
-      padding-left: 24px;
-      padding-right: 24px;
-    }
   }
 }
 @media (max-width: 700px) {
@@ -760,10 +693,6 @@
     .planning-chat-plan li > div span {
       margin-left: 0;
       flex-basis: 100%;
-    }
-    .planning-saved-history {
-      padding-left: 18px;
-      padding-right: 18px;
     }
   }
 }
