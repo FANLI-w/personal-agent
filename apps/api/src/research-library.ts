@@ -11,7 +11,6 @@ import { extractAgentFile } from './agent-files.js'
 import { requireActiveAgent } from './agent-lifecycle.js'
 
 type Row = Record<string, string | number | bigint | Uint8Array | null>
-type Import = z.infer<typeof ResearchFileImport>
 export type ResearchLibraryCommand = keyof typeof researchLibraryRoutes
 export type LibraryRequest = {params:Record<string,string>;query:Record<string,unknown>;body:unknown;headers:Record<string,string>}
 type Extraction = {pages:{pageNumber:number;text:string}[]; extraction:'text_extracted'|'original_only'|'extraction_failed'; reason:string|null}

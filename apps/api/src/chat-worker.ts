@@ -14,7 +14,7 @@ import { AgentTurn, ChatActionPayload, PlanInput, Title, Text, Id, SharedContext
 import { ChatService, type TurnInput } from './chat.js'
 import { transaction } from './database.js'
 import { serviceFor, callHarness } from './execution-worker.js'
-import type { ModelCall, ModelInput, ModelResult } from './execution-worker.js'
+import type { ModelCall, ModelResult } from './execution-worker.js'
 import { personalModelKey, personalModelRuntime } from './personal-models.js'
 import { instant } from './ai.js'
 import type { Config } from './config.js'
@@ -503,7 +503,7 @@ export class ChatWorker {
       const habits = !consultation && (group.kind === 'group' || !personal.fingerprint)
         ? currentHabit(this.db, s.c.actor.id, group.kind === 'group' ? group.id : '', s).content : ''
       const contactColumns=['id','displayName','identity','availability','profile']
-      const selectedTasks=input.context.filter(ref=>ref.kind==='task').map(ref=>s.c.task(ref.ref.id))
+      for (const ref of input.context) if (ref.kind === 'task') s.c.task(ref.ref.id)
       let conversationSystem=group.kind==='group'?groupAssistantSystem:input.dailyChat?dailyChatSystem:chatModelSystem({group:group.kind==='personal'&&agentContext.agent.profile.role==='coordinator',inviteContact:false,inviteTask:false,runTask:false})
       if (input.dailyChat && group.kind!=='group' && !input.scheduledFollowupId) {
         conversationSystem += '\n' + (consultation ? conversationDialoguePolicy.consultation : conversationDialoguePolicy.owner)

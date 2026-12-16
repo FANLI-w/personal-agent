@@ -1,5 +1,7 @@
 # 科研聊天前端
 
+> 早期接入记录。旧网页已通过 [ChatApiSource](../../apps/web/src/chat-api-source.ts) 读取聊天数据。下文提到的占位文件 `chat-source.ts` 已移除。
+
 日期：2026-10-04。仅在 frontend/research-chat 的 apps/web 与本报告修改；未部署、未调用模型或读取真实凭据。
 
 ## 布局里程碑

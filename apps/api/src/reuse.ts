@@ -34,7 +34,7 @@ export class ReuseService {
   if(target){this.explicit(target.kind,target.id,refs);this.range(values,target.kind==='task'?this.taskReaders(target.id):this.planReaders(this.c.plan(target.id)))}
   return values
  }
- taskReaders(id:string){const t=this.c.task(id);if(this.db.prepare('SELECT claimable FROM tasks WHERE id=?').get(id)?.claimable===1)fail('FORBIDDEN');return this.db.prepare("SELECT member_id FROM task_access WHERE task_id=? AND access!='revoked'").all(id).map(r=>String(r.member_id))}
+ taskReaders(id:string){this.c.task(id);if(this.db.prepare('SELECT claimable FROM tasks WHERE id=?').get(id)?.claimable===1)fail('FORBIDDEN');return this.db.prepare("SELECT member_id FROM task_access WHERE task_id=? AND access!='revoked'").all(id).map(r=>String(r.member_id))}
  planReaders(p:Pick<PlanModel,'proposedItems'>){const members=[this.c.actor.id];for(const i of p.proposedItems){if(i.allocation.kind==='claim')fail('FORBIDDEN');if(i.allocation.kind==='invitation')members.push(i.allocation.memberId);if(i.allocation.kind==='public_agent')members.push(i.allocation.humanLeadId)}return [...new Set(members)]}
  range(values:Conclusion[],readers:string[]){for(const k of values)for(const member of readers){if(this.db.prepare('SELECT 1 FROM conclusion_denials WHERE conclusion_id=? AND revision=? AND member_id=?').get(k.id,k.version,member)||this.db.prepare('SELECT 1 FROM reuse_denials WHERE target_kind=\'task\' AND target_id=? AND member_id=?').get(k.taskId,member))fail('FORBIDDEN')}}
  explicit(kind:string,id:string,refs:Ref[]){for(const r of this.db.prepare('SELECT conclusion_id FROM reuse_edges WHERE target_kind=? AND target_id=?').all(kind,id))if(!refs.some(v=>v.id===r.conclusion_id))fail('INVALID_STATE')}

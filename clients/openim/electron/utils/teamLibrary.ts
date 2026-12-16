@@ -6,7 +6,6 @@ import type {
   TeamLibraryManifest,
   TeamLibraryEntry,
   TeamRepositoryBinding,
-  TeamLibraryPath,
 } from "@research-agent-platform/contracts";
 const schemas =
   require("../main/localDshRuntime") as typeof import("@research-agent-platform/contracts");

@@ -22,6 +22,6 @@ export function conclusionChoices(items:Conclusion[],prefix:string):string {
 export function methodConfigText(config:MethodState['methods'][number]['config']):string {
  return `${config.emphasis==='metrics'?'指标核对':'证据缺口'} · ${config.detail==='concise'?'简洁输出':'详细输出'} · 精确原文引用`;
 }
-export function methodSummary(state:MethodState):string {
- return `<h1>公共文本能力的方法维护</h1><p>只维护已有文本核对能力。这里不上传私人方法，也不执行任意代码。</p><p class="banner">${state.enabled?'当前已启用':'当前已停用'} · 方法 v${state.activeMethodVersion} · 启用配置第 ${state.generation} 代</p><p>新候选须用获准样例真实试跑，再明确启用；方法版本与启用配置代次分别记录。旧运行保留原方法版本。</p>${state.methods.map(m=>`<article class="panel"><h2>方法 v${m.version}</h2><p>${methodConfigText(m.config)}</p><p>${m.origin==='legacy_b3'?'从 B3 原算法导入，不冒充新方法已试跑':'人工创建的候选版本'} · ${m.usable?'来源当前可用':'样例或来源不可用'}</p><p class="fine">创建于 ${e(m.createdAt)}；获准样例 ${m.sampleIds.length} 项。</p></article>`).join('')}`;
+export function methodStatus(state:MethodState):string {
+ return `当前方法 v${state.activeMethodVersion} · 启用配置第 ${state.generation} 代 · ${state.enabled?'已启用':'已停用'}`;
 }

@@ -7,7 +7,7 @@ import { labels } from './contract-projection';
 import { taskCard, planCard, taskColumn, availabilityText } from './collaboration-view';
 
 import { planningView, runView } from './ai-view';
-import {requestCard,conclusionCard,conclusionChoices,conclusionBindings,type Conclusion} from './reuse-view';
+import {requestCard,conclusionCard,conclusionChoices,conclusionBindings,methodStatus,type Conclusion} from './reuse-view';
 import { CoordinationContext } from './coordination-view';
 import { ReuseContext } from './reuse-controller';
 import { scheduleFields, readSchedule, datedFields, readDated } from './schedule-editor';
@@ -334,7 +334,7 @@ function reuseHooks(signal:AbortSignal){return {api,signal,form,action,mutate,re
   discard:()=>{command.discard();retryCommand=undefined;}};}
 async function methodsPage(signal:AbortSignal){
   const [state,samples,tasks,events]=await Promise.all([api.read('publicMethods',{}, {},signal),api.read('samples',{}, {...snapshotQuery(),limit:100},signal),api.read('tasks',{}, {...snapshotQuery(),labId:session!.member.labId,scope:'mine',limit:100},signal),api.read('methodEvents',{}, {...snapshotQuery(),limit:100},signal)]);if(signal.aborted)return;
-  content(`<section class="flow">${link('/','← 返回入口','back')}<h1>公共文本方法维护</h1>${readStamp()}<p>当前方法 v${state.data.activeMethodVersion} · 启用配置第 ${state.data.generation} 代 · ${state.data.enabled?'已启用':'已停用'}</p><p>仅服务授权的维护者可见。创建候选、真实试跑与启用是独立操作。</p>${button('refresh','读取最新状态')}${reuse.methodsHtml(state.data,samples.data,tasks.data)}<details><summary>配置与验证记录</summary>${events.data.map(event=>`<p>${e(event.at)} · ${e(event.action)} · 方法 v${event.methodVersion} · 配置第 ${event.generation} 代</p>`).join('')}</details>${samples.nextCursor||tasks.nextCursor||events.nextCursor?'<p class="fine">此维护页仅显示各类首 100 项；未显示的记录不能据此判断为不存在。</p>':''}</section>`,'公共文本方法');
+  content(`<section class="flow">${link('/','← 返回入口','back')}<h1>公共文本方法维护</h1>${readStamp()}<p>${methodStatus(state.data)}</p><p>仅服务授权的维护者可见。创建候选、真实试跑与启用是独立操作。</p>${button('refresh','读取最新状态')}${reuse.methodsHtml(state.data,samples.data,tasks.data)}<details><summary>配置与验证记录</summary>${events.data.map(event=>`<p>${e(event.at)} · ${e(event.action)} · 方法 v${event.methodVersion} · 配置第 ${event.generation} 代</p>`).join('')}</details>${samples.nextCursor||tasks.nextCursor||events.nextCursor?'<p class="fine">此维护页仅显示各类首 100 项；未显示的记录不能据此判断为不存在。</p>':''}</section>`,'公共文本方法');
   reuse.bindMethods(state.data,samples.data,reuseHooks(signal));action('refresh',refresh);
 }
 async function requestList(signal:AbortSignal){
