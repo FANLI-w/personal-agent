@@ -39,3 +39,11 @@
 - 网页构建、客户端和 Electron 类型检查通过。首次比较按含哈希的文件名排序，导致不同样式包错位。按包比对后，编译样式从 5531 条降至 5394 条，保留项的作用域、声明和顺序相同。30 个 JS 和 HTML 文件归一化资源哈希后相同，其余 52 个资源逐字节一致。
 - 客户端 110 个测试文件首次运行 863 项通过，2 项因未准备固定版本 DSH 而在离线升级前置检查失败。补齐 DSH 0.2.1-rc.3 并按仓库 SHA-256 校验 1.0.30 打包目录中的插件 0.7.2 后，单独重跑两项均通过。完整工具准备停在 Tectonic 下载，已中止，本轮未重新打包。
 - 本地证据批次 `deepchat-cleanup-after-375` 包含 `build-web.log`、`typecheck.log`、`typecheck-electron.log`、`compare.log`、`compare-by-chunk.log`、`assets.log`、`all-client.log`、`stage.log`、`tools.log` 和 `retry.log`。未做安装版视觉回归或真实模型测试。Windows 仍为 1.0.30，广州 API 和 worker 仍按 `82c579bb` 记录。下一步用旧客户端样本复核草稿恢复和待确认操作，再决定是否清理相应分支。
+
+## 2026-12-16 · 第四批桌面旧模块清理
+
+- #376 的 Ubuntu Node 22/24、Windows Node 24 和 Windows 打包均通过，合并提交 `8e6d4c05` 与受检提交 `3ac6bc11` 文件树相同。
+- `afc17490` 删除四个无引用模块。旧计划预设的调用方在 `1c1f62d7` 移除，旧通话弹层和录音组件在 `cac38625` 退出发送栏。通讯录继续使用 `contactsFormat.ts` 自带的拼音表，历史语音仍由 `SoundMessageRender` 渲染。未修改当前发送栏、计划读取或确认逻辑。
+- 新增历史对话入口回归，合成普通草稿、待发送、旧版单项和多项待创建记录。首次测试缺少模拟窗口地址，完善测试环境后记录页 14 项通过，验证原文和草稿可读，未写入本地缓存或重新提交旧操作。
+- 客户端 110 个测试文件共 866 项全部通过，无跳过。网页构建与客户端、Electron 类型检查通过。对比主线构建，30 个 JS 和 HTML 文件归一化资源哈希后相同，52 个其他资源逐字节相同。只移除旧发送栏组件专用的三个样式，保留的 5391 条内容与顺序一致。
+- 本地证据批次 `deepchat-cleanup-after-376` 包括 `all-client.log`、`build-web.log`、`typecheck.log`、`typecheck-electron.log`、`compare-by-chunk.log` 和 `removed.txt`。未重测安装版或真实模型，未发布或部署。Windows 仍为 1.0.30，广州 API 和 worker 仍按 `82c579bb` 记录。后续可单独核对旧计划编辑器与依赖图的文档和测试引用，保留现用计划历史入口。
