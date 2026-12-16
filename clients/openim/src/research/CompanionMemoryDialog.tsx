@@ -16,7 +16,10 @@ import type { ResponseFor } from "@research-agent-platform/contracts";
 import { researchApi } from "./api";
 import { usePersonalOperation } from "./usePersonalOperation";
 import { useResearchRead } from "./useResearchRead";
-import { subscribeServiceVersion, supportsCompanionPersonalFacts } from "./service-version";
+import {
+  subscribeServiceVersion,
+  supportsCompanionPersonalFacts,
+} from "./service-version";
 
 type Episode = ResponseFor<"assistantRelationshipMemories">["data"][number];
 type Mode = ResponseFor<"assistantProactiveSettings">["data"]["mode"];
@@ -40,13 +43,32 @@ function EpisodeSource({ source }: { source: Episode["source"] }) {
 }
 
 export function CompanionMemoryDialog({ onClose }: { onClose: () => void }) {
+  return (
+    <Modal title="助理近况与问候" open onCancel={onClose} footer={null} width={560}>
+      <CompanionSettings />
+    </Modal>
+  );
+}
+
+export function CompanionSettings({
+  section,
+}: { section?: "memory" | "greeting" } = {}) {
   const operation = usePersonalOperation(true, "companion-memory");
-  const personalFacts = useSyncExternalStore(subscribeServiceVersion, supportsCompanionPersonalFacts);
+  const showMemories = section !== "greeting";
+  const personalFacts = useSyncExternalStore(
+    subscribeServiceVersion,
+    supportsCompanionPersonalFacts,
+  );
   const memoryKinds = personalFacts ? "all" : undefined;
-  const [pagination, setPagination] = useState<{ personalFacts: boolean; pages: (string | undefined)[] }>({ personalFacts, pages: [undefined] });
-  const pages = pagination.personalFacts === personalFacts ? pagination.pages : [undefined];
+  const [pagination, setPagination] = useState<{
+    personalFacts: boolean;
+    pages: (string | undefined)[];
+  }>({ personalFacts, pages: [undefined] });
+  const pages =
+    pagination.personalFacts === personalFacts ? pagination.pages : [undefined];
   const cursor = pages.at(-1);
-  const setPages = (pages: (string | undefined)[]) => setPagination({ personalFacts, pages });
+  const setPages = (pages: (string | undefined)[]) =>
+    setPagination({ personalFacts, pages });
   const memories = useResearchRead(
     (signal) =>
       researchApi("assistantRelationshipMemories", {
@@ -54,6 +76,7 @@ export function CompanionMemoryDialog({ onClose }: { onClose: () => void }) {
         signal,
       }),
     `companion-episodes:${operation.scope}:${memoryKinds ?? ""}:${cursor ?? ""}`,
+    showMemories,
   );
   const settings = useResearchRead(
     (signal) => researchApi("assistantProactiveSettings", { signal }),
@@ -112,12 +135,20 @@ export function CompanionMemoryDialog({ onClose }: { onClose: () => void }) {
     );
   };
   const policy = settings.data?.data;
-  const learningLabel = personalFacts ? "自动记住重要的事和习惯" : "自动记录新的私聊经历";
+  const learningLabel = personalFacts
+    ? "自动记住重要的事和习惯"
+    : "自动记录新的私聊经历";
   return (
-    <Modal title="助理近况与问候" open onCancel={onClose} footer={null} width={560}>
-      <div className="companion-memory">
+    <div className="companion-memory">
+      {!policy && !settings.error && <p role="status">正在读取设置…</p>}
+      {section !== "greeting" && (
         <div className="companion-learning">
-          <span>{learningLabel}</span>
+          <div>
+            <strong>{learningLabel}</strong>
+            {section === "memory" && (
+              <p>关闭后保留已保存的内容。你仍可查看、修改和移除这些记忆。</p>
+            )}
+          </div>
           <Switch
             aria-label={learningLabel}
             disabled={!policy || busy}
@@ -138,165 +169,179 @@ export function CompanionMemoryDialog({ onClose }: { onClose: () => void }) {
             }}
           />
         </div>
-        <label>
-          主动聊天
-          <Select<Mode>
-            aria-label="主动聊天"
-            value={policy?.mode}
-            disabled={!policy || busy}
-            options={[
-              { value: "off", label: "关闭" },
-              { value: "greeting", label: "只说早安" },
-              { value: "contextual", label: "可以接着聊近期的事" },
-            ]}
-            onChange={(mode) => {
-              if (!policy) return;
-              void save(
-                () =>
-                  researchApi("updateAssistantProactiveSettings", {
-                    body: { mode, expectedVersion: policy.version },
-                  }),
-                settings.refreshChecked,
-              );
-            }}
-          />
-        </label>
-        {personalFacts && policy && policy.mode !== "off" && (
-          <Typography.Text type="secondary">
-            {policy.mode === "greeting"
-              ? "当地时间上午九点左右，助理用你配置的默认模型，根据角色语气和星期写一句早安。"
-              : "当地时间上午九点左右，助理优先接着聊相关近况。单纯的早安由你配置的默认模型根据角色语气和星期撰写。"}
-          </Typography.Text>
-        )}
-        {(failure || memories.error || settings.error) && (
-          <Alert
-            type="error"
-            message={failure || memories.error || settings.error}
-            action={
-              <Button size="small" onClick={reload} disabled={busy}>
-                重新读取
-              </Button>
-            }
-          />
-        )}
-        <h3>记住的事</h3>
-        {!memories.data && memories.loading && <Spin size="small" />}
-        {memories.data?.data.length === 0 && (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有记忆" />
-        )}
-        {memories.data?.data.map((item) => (
-          <article key={item.id}>
-            {editing?.id === item.id ? (
-              <>
-                <Input
-                  aria-label="记忆主题"
-                  value={editing.subject}
-                  maxLength={80}
-                  disabled={busy}
-                  onChange={(e) => setEditing({ ...editing, subject: e.target.value })}
-                />
-                <Input.TextArea
-                  aria-label="记忆内容"
-                  value={editing.text}
-                  maxLength={600}
-                  disabled={busy}
-                  autoSize
-                  onChange={(e) => setEditing({ ...editing, text: e.target.value })}
-                />
-                <Space>
-                  <Button
-                    size="small"
-                    disabled={
-                      busy ||
-                      editing.subject.trim().length < 2 ||
-                      editing.text.trim().length < 2
-                    }
-                    onClick={() => update(editing, "edit")}
-                  >
-                    保存
-                  </Button>
-                  <Button
-                    size="small"
+      )}
+      {section !== "memory" && (
+        <>
+          <label>
+            主动聊天
+            <Select<Mode>
+              aria-label="主动聊天"
+              value={policy?.mode}
+              disabled={!policy || busy}
+              options={[
+                { value: "off", label: "关闭" },
+                { value: "greeting", label: "只说早安" },
+                { value: "contextual", label: "可以接着聊近期的事" },
+              ]}
+              onChange={(mode) => {
+                if (!policy) return;
+                void save(
+                  () =>
+                    researchApi("updateAssistantProactiveSettings", {
+                      body: { mode, expectedVersion: policy.version },
+                    }),
+                  settings.refreshChecked,
+                );
+              }}
+            />
+          </label>
+          {personalFacts && policy && policy.mode !== "off" && (
+            <Typography.Text type="secondary">
+              {policy.mode === "greeting"
+                ? "当地时间上午九点左右，助理用你配置的默认模型，根据角色语气和星期写一句早安。"
+                : "当地时间上午九点左右，助理优先接着聊相关近况。单纯的早安由你配置的默认模型根据角色语气和星期撰写。"}
+            </Typography.Text>
+          )}
+        </>
+      )}
+      {(failure || memories.error || settings.error) && (
+        <Alert
+          type="error"
+          message={failure || memories.error || settings.error}
+          action={
+            <Button size="small" onClick={reload} disabled={busy}>
+              重新读取
+            </Button>
+          }
+        />
+      )}
+      {showMemories && (
+        <>
+          <h3>助理记住的事</h3>
+          {!memories.data && memories.loading && <Spin size="small" />}
+          {memories.data?.data.length === 0 && (
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有记忆" />
+          )}
+          {memories.data?.data.map((item) => (
+            <article key={item.id}>
+              {editing?.id === item.id ? (
+                <>
+                  <Input
+                    aria-label="记忆主题"
+                    value={editing.subject}
+                    maxLength={80}
                     disabled={busy}
-                    onClick={() => setEditing(undefined)}
-                  >
-                    取消
-                  </Button>
-                </Space>
-              </>
-            ) : (
-              <>
-                <strong>{item.subject}</strong>
-                <small>
-                  {item.status === "resolved"
-                    ? "已告一段落"
-                    : item.kind === "open_thread"
-                    ? "待接着聊"
-                    : item.kind === "personal_fact"
-                    ? "长期记忆"
-                    : "共同经历"}
-                </small>
-                <p>{item.text}</p>
-                <Space wrap>
-                  <Button size="small" disabled={busy} onClick={() => setEditing(item)}>
-                    更正
-                  </Button>
-                  <Button
-                    size="small"
-                    type="link"
-                    aria-expanded={sourceId === item.id}
-                    onClick={() => setSourceId(sourceId === item.id ? "" : item.id)}
-                  >
-                    原消息
-                  </Button>
-                  {item.status === "active" && item.kind === "open_thread" && (
+                    onChange={(e) =>
+                      setEditing({ ...editing, subject: e.target.value })
+                    }
+                  />
+                  <Input.TextArea
+                    aria-label="记忆内容"
+                    value={editing.text}
+                    maxLength={600}
+                    disabled={busy}
+                    autoSize
+                    onChange={(e) => setEditing({ ...editing, text: e.target.value })}
+                  />
+                  <Space>
+                    <Button
+                      size="small"
+                      disabled={
+                        busy ||
+                        editing.subject.trim().length < 2 ||
+                        editing.text.trim().length < 2
+                      }
+                      onClick={() => update(editing, "edit")}
+                    >
+                      保存
+                    </Button>
                     <Button
                       size="small"
                       disabled={busy}
-                      onClick={() => update(item, "resolve")}
+                      onClick={() => setEditing(undefined)}
                     >
-                      这件事结束了
+                      取消
                     </Button>
-                  )}
-                  <Popconfirm
-                    title="让助理忘记这条记忆？"
-                    okText="忘记"
-                    cancelText="取消"
-                    onConfirm={() => update(item, "forget")}
-                  >
-                    <Button size="small" disabled={busy}>
-                      忘记
+                  </Space>
+                </>
+              ) : (
+                <>
+                  <strong>{item.subject}</strong>
+                  <small>
+                    {item.status === "resolved"
+                      ? "已告一段落"
+                      : item.kind === "open_thread"
+                      ? "待接着聊"
+                      : item.kind === "personal_fact"
+                      ? "长期记忆"
+                      : "共同经历"}
+                  </small>
+                  <p>{item.text}</p>
+                  <Space wrap>
+                    <Button
+                      size="small"
+                      disabled={busy}
+                      onClick={() => setEditing(item)}
+                    >
+                      更正
                     </Button>
-                  </Popconfirm>
-                </Space>
-                {sourceId === item.id && <EpisodeSource source={item.source} />}
-              </>
-            )}
-          </article>
-        ))}
-        {(pages.length > 1 || memories.data?.nextCursor) && (
-          <Space>
-            <Button
-              disabled={busy || pages.length === 1}
-              onClick={() => {
-                setEditing(undefined);
-                setPages(pages.slice(0, -1));
-              }}
-            >
-              上一页
-            </Button>
-            <Button
-              disabled={busy || !memories.data?.nextCursor}
-              onClick={() => {
-                setEditing(undefined);
-                setPages([...pages, memories.data!.nextCursor!]);
-              }}
-            >
-              下一页
-            </Button>
-          </Space>
-        )}
-      </div>
-    </Modal>
+                    <Button
+                      size="small"
+                      type="link"
+                      aria-expanded={sourceId === item.id}
+                      onClick={() => setSourceId(sourceId === item.id ? "" : item.id)}
+                    >
+                      原消息
+                    </Button>
+                    {item.status === "active" && item.kind === "open_thread" && (
+                      <Button
+                        size="small"
+                        disabled={busy}
+                        onClick={() => update(item, "resolve")}
+                      >
+                        这件事结束了
+                      </Button>
+                    )}
+                    <Popconfirm
+                      title="让助理忘记这条记忆？"
+                      okText="忘记"
+                      cancelText="取消"
+                      onConfirm={() => update(item, "forget")}
+                    >
+                      <Button size="small" disabled={busy}>
+                        忘记
+                      </Button>
+                    </Popconfirm>
+                  </Space>
+                  {sourceId === item.id && <EpisodeSource source={item.source} />}
+                </>
+              )}
+            </article>
+          ))}
+          {(pages.length > 1 || memories.data?.nextCursor) && (
+            <Space>
+              <Button
+                disabled={busy || pages.length === 1}
+                onClick={() => {
+                  setEditing(undefined);
+                  setPages(pages.slice(0, -1));
+                }}
+              >
+                上一页
+              </Button>
+              <Button
+                disabled={busy || !memories.data?.nextCursor}
+                onClick={() => {
+                  setEditing(undefined);
+                  setPages([...pages, memories.data!.nextCursor!]);
+                }}
+              >
+                下一页
+              </Button>
+            </Space>
+          )}
+        </>
+      )}
+    </div>
   );
 }

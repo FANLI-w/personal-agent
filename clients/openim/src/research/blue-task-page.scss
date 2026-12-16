@@ -9,12 +9,12 @@
   --task-white: #fcfdff;
   --task-ink: #171d24;
   --task-muted: #4c5865;
-  --task-gutter: 14px;
+  --task-gutter: 18px;
   --task-body: 14px;
 }
 
 .personal-agent-desktop .workspace-workbench.blue-task-page {
-  background: var(--task-white);
+  background: #f5f7f9;
   color: var(--task-ink);
 
   > .workbench-content {
@@ -31,12 +31,12 @@
     min-height: 58px;
     padding: 10px var(--task-gutter);
     gap: 18px;
-    border-color: var(--task-line);
-    background: var(--task-white);
+    border-color: transparent;
+    background: transparent;
 
     h1 {
       color: var(--task-heading);
-      font-size: 20px;
+      font-size: 24px;
       font-weight: 730;
       line-height: 1.2;
       white-space: nowrap;
@@ -61,10 +61,6 @@
     .blue-task-scope-control {
       margin-inline-end: auto;
     }
-    .blue-task-layout-control {
-      min-width: 120px;
-      .ant-segmented-item { flex: 1; }
-    }
     .ant-segmented-item-label {
       height: 28px;
       min-height: 28px;
@@ -86,6 +82,11 @@
       border-radius: 8px;
       padding: 0 12px;
       font-size: 14px;
+    }
+    .ant-btn:not(.ant-btn-primary) {
+      height: 32px;
+      border-color: #dbe5ee;
+      border-radius: 8px;
     }
   }
 
@@ -127,96 +128,9 @@
   }
 }
 
-.blue-task-list-tools {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  margin: 0 4px 12px;
-  .ant-input-affix-wrapper {
-    border-radius: 8px;
-    min-height: 32px;
-    padding-inline: 10px;
-    font-size: var(--task-body);
-    background: transparent;
-    .ant-input {
-      background: transparent;
-      font-size: inherit;
-    }
-  }
-  .ant-btn {
-    font-weight: 600;
-    font-size: 13px;
-  }
-  .anticon-search {
-    font-size: 15px;
-  }
-}
-.blue-task-inbox-group {
-  margin: 0 0 14px;
-  > summary {
-    cursor: pointer;
-    margin: 0 8px 6px;
-    padding: 3px 4px;
-    font-weight: 700;
-    font-size: 14px;
-    &::marker {
-      font-size: 0.78em;
-    }
-  }
-}
-.blue-task-inbox-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 50px;
-  padding: 5px 10px;
-  text-align: left;
-  color: var(--task-ink);
-  border-bottom: 1px solid var(--task-line);
-  border-left: 4px solid transparent;
-  &:hover {
-    background: #f0f6fc;
-  }
-  &[aria-pressed="true"] {
-    background: var(--task-selected);
-    border-left-color: var(--task-blue);
-    border-bottom-color: transparent;
-    border-radius: 5px;
-  }
-  > .anticon {
-    font-size: 16px;
-  }
-  time {
-    color: var(--task-muted);
-    white-space: nowrap;
-    font-size: 12px;
-  }
-}
-.blue-task-needs-revision {
-  color: #a53114;
-}
-.blue-task-inbox-copy {
-  display: grid;
-  gap: 1px;
-  min-width: 0;
-  strong {
-    font-size: var(--task-body);
-    font-weight: 680;
-    line-height: 1.45;
-    overflow-wrap: anywhere;
-  }
-  small {
-    font-size: 12px;
-    overflow-wrap: anywhere;
-  }
-}
-
 .blue-task-page,
 .blue-team-detail-drawer {
-  :is(.blue-task-inbox-row, .blue-team-task-row, .task-week-item, .blue-team-project > h2 > button):focus-visible {
+  :is(.blue-team-task-row, .task-week-item, .blue-team-project > h2 > button):focus-visible {
     outline: 2px solid var(--task-blue);
     outline-offset: -2px;
   }
@@ -798,15 +712,6 @@
   }
 }
 
-@media (max-width: 930px) {
-  .blue-task-inbox-row {
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 3px 9px;
-    time {
-      grid-column: 2;
-    }
-  }
-}
 @media (max-width: 710px) {
   .personal-agent-desktop .workspace-workbench.blue-task-page {
     > .workspace-heading {

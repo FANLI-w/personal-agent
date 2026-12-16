@@ -1,5 +1,6 @@
 import { Alert, App, Button, Dropdown, Input, Select, Skeleton } from "antd";
 import {
+  EditOutlined,
   ReadOutlined,
   EllipsisOutlined,
   LockOutlined,
@@ -20,7 +21,7 @@ import {
   PersonalMemorySettingsEditor,
 } from "./PersonalMemoryEditors";
 import "./personal-memory.scss";
-import { MemoryText, memoryOrigins } from "./memory-presentation";
+import { generalHabits, MemoryText, memoryOrigins } from "./memory-presentation";
 import { CompanionMemoryDialog } from "./CompanionMemoryDialog";
 import { ScopedMemoryPanel } from "./ScopedMemoryPanel";
 import { subscribeServiceVersion, supportsCompanionMemory } from "./service-version";
@@ -42,25 +43,29 @@ function MemoryEntry({
   edit,
   decide,
   source,
+  compact,
 }: {
   memory: PersonalMemory;
   busy: boolean;
   edit: (memory: PersonalMemory) => void;
   decide: (memory: PersonalMemory, decision: "confirm" | "revoke") => void;
   source: (memory: PersonalMemory) => void;
+  compact: boolean;
 }) {
   return (
     <article className="memory-entry">
-      <span
-        className={`memory-icon ${memory.scope === "topic" ? "blue" : ""}`}
-        aria-hidden
-      >
-        <ReadOutlined />
-      </span>
+      {!compact && (
+        <span
+          className={`memory-icon ${memory.scope === "topic" ? "blue" : ""}`}
+          aria-hidden
+        >
+          <ReadOutlined />
+        </span>
+      )}
       <div className="memory-entry-copy">
         <h3>{memory.topic}</h3>
         <MemoryText text={memory.content} />
-        {memory.allowedActions.includes("edit") && (
+        {!compact && memory.allowedActions.includes("edit") && (
           <Button
             size="small"
             type="link"
@@ -79,6 +84,16 @@ function MemoryEntry({
         </div>
       </div>
       <div className="memory-entry-actions">
+        {compact && memory.allowedActions.includes("edit") && (
+          <Button
+            type="text"
+            icon={<EditOutlined />}
+            title="修改习惯"
+            aria-label={`修改${memory.topic}`}
+            disabled={busy}
+            onClick={() => edit(memory)}
+          />
+        )}
         {memory.allowedActions.includes("confirm") && (
           <Button
             disabled={busy}
@@ -124,11 +139,12 @@ function MemoryEntry({
 
 export function PersonalMemoryPanel({
   active,
-  inMyWorkspace = false,
+  settingsSection,
 }: {
   active: boolean;
-  inMyWorkspace?: boolean;
+  settingsSection?: "habits" | "memory";
 }) {
+  const habitsOnly = settingsSection === "habits";
   const { modal } = App.useApp();
   const operation = usePersonalOperation(active, "personal-memory");
   const overlays = useRef<{ destroy: () => void }[]>([]);
@@ -170,10 +186,13 @@ export function PersonalMemoryPanel({
   const settings = useResearchRead(
     (signal) => researchApi("personalMemorySettings", { signal }),
     `memory-settings:${operation.scope}`,
-    active,
+    active && !habitsOnly,
   );
   const [policy, setPolicy] = useState<PersonalMemorySettings>();
-  const companionAvailable = useSyncExternalStore(subscribeServiceVersion, supportsCompanionMemory);
+  const companionAvailable = useSyncExternalStore(
+    subscribeServiceVersion,
+    supportsCompanionMemory,
+  );
   const [companionScope, setCompanionScope] = useState("");
   const [editorOpen, setEditorOpen] = useState(false),
     [settingsOpen, setSettingsOpen] = useState(false);
@@ -205,17 +224,19 @@ export function PersonalMemoryPanel({
   useLayoutEffect(() => {
     if (active && settings.data && !policy) setPolicy(settings.data.data);
   }, [active, settings.data, policy]);
-  const ready = !!confirmed.data && !!settings.data && active;
+  const ready = !!confirmed.data && active && (habitsOnly || !!settings.data);
   const currentList = filter === "confirmed" ? confirmed : history;
   const memories = confirmed.data?.data || [];
-  const visible = (currentList.data?.data || []).filter(
-    (memory) =>
-      (category === "all" || category === memory.scope) &&
-      (!search.trim() ||
-        `${memory.topic} ${memory.content}`
-          .toLocaleLowerCase()
-          .includes(search.trim().toLocaleLowerCase())),
-  );
+  const visible = habitsOnly
+    ? generalHabits(memories)
+    : (currentList.data?.data || []).filter(
+        (memory) =>
+          (category === "all" || category === memory.scope) &&
+          (!search.trim() ||
+            `${memory.topic} ${memory.content}`
+              .toLocaleLowerCase()
+              .includes(search.trim().toLocaleLowerCase())),
+      );
   const newest = memories.reduce<string | undefined>(
     (date, memory) => (!date || memory.updatedAt > date ? memory.updatedAt : date),
     undefined,
@@ -335,43 +356,55 @@ export function PersonalMemoryPanel({
       }),
     );
 
-  const Heading = inMyWorkspace ? "h2" : "h1";
-  const editorClass = inMyWorkspace ? "my-workspace-memory-dialog" : undefined;
+  const Heading = settingsSection ? "h3" : "h1";
+  const title = settingsSection === "memory" ? "个人偏好与主题记忆" : "我的习惯";
+  const editorClass = settingsSection ? "my-workspace-memory-dialog" : undefined;
   return (
-    <section className="personal-memory" aria-label="我的习惯">
+    <section
+      className={`personal-memory${habitsOnly ? " assistant-settings-habits" : ""}`}
+      aria-label={title}
+    >
       <header className="memory-heading">
         <div>
-          <Heading>我的习惯</Heading>
+          <Heading>{title}</Heading>
           <p>
-            查看聊天中形成和你明确保存的偏好。
-            {newest && ` · 最近更新 ${shortDate(newest)}`}
+            {habitsOnly
+              ? "助理平时会参考这些偏好，也可按当前对话调整。"
+              : "查看、修改或移除聊天中形成和你明确保存的偏好。"}
+            {!habitsOnly && newest && ` · 最近更新 ${shortDate(newest)}`}
           </p>
         </div>
         <div className="memory-heading-actions">
-          {companionAvailable && <Button onClick={() => setCompanionScope(operation.scope)}>助理近况与问候</Button>}
+          {!settingsSection && companionAvailable && (
+            <Button onClick={() => setCompanionScope(operation.scope)}>
+              助理近况与问候
+            </Button>
+          )}
           <Button
-            type="primary"
+            type={habitsOnly ? "default" : "primary"}
             icon={<PlusOutlined />}
-            aria-label="补充一条习惯"
+            aria-label={habitsOnly ? "添加习惯" : "补充一条习惯"}
             disabled={!ready || busy}
             onClick={() => openEditor()}
           >
-            补充一条
+            {habitsOnly ? "添加习惯" : "补充一条"}
           </Button>
-          <Button
-            icon={<SettingOutlined />}
-            aria-label="设置"
-            disabled={!settings.data || busy}
-            onClick={() => {
-              setFailure("");
-              setSettingsOpen(true);
-            }}
-          >
-            设置
-          </Button>
+          {!habitsOnly && (
+            <Button
+              icon={<SettingOutlined />}
+              aria-label="设置"
+              disabled={!settings.data || busy}
+              onClick={() => {
+                setFailure("");
+                setPolicy(settings.data?.data);
+                setSettingsOpen(true);
+              }}
+            >
+              设置
+            </Button>
+          )}
         </div>
       </header>
-      {active && inMyWorkspace && <ScopedMemoryPanel kind="personal" />}
       {(confirmed.error || currentList.error || settings.error || failure) && (
         <Alert
           type="error"
@@ -389,37 +422,39 @@ export function PersonalMemoryPanel({
         </p>
       )}
       <div className="memory-list-region">
-        <div className="memory-list-toolbar">
-          <Select
-            aria-label="习惯状态"
-            value={filter}
-            disabled={busy}
-            onChange={selectFilter}
-            options={(Object.keys(filters) as Filter[]).map((value) => ({
-              value,
-              label: filters[value],
-            }))}
-          />
-          <Input
-            aria-label={filter === "confirmed" ? "搜索我的习惯" : "搜索本页习惯"}
-            placeholder={filter === "confirmed" ? "搜索我的习惯" : "搜索本页习惯"}
-            prefix={<SearchOutlined />}
-            value={search}
-            allowClear
-            onChange={(event) => setSearch(event.target.value)}
-          />
-          <Select
-            aria-label="适用范围"
-            value={category}
-            disabled={busy}
-            onChange={setCategory}
-            options={[
-              { value: "all", label: "全部范围" },
-              { value: "general", label: "通用习惯" },
-              { value: "topic", label: "相关主题" },
-            ]}
-          />
-        </div>
+        {!habitsOnly && (
+          <div className="memory-list-toolbar">
+            <Select
+              aria-label="习惯状态"
+              value={filter}
+              disabled={busy}
+              onChange={selectFilter}
+              options={(Object.keys(filters) as Filter[]).map((value) => ({
+                value,
+                label: filters[value],
+              }))}
+            />
+            <Input
+              aria-label={filter === "confirmed" ? "搜索我的习惯" : "搜索本页习惯"}
+              placeholder={filter === "confirmed" ? "搜索我的习惯" : "搜索本页习惯"}
+              prefix={<SearchOutlined />}
+              value={search}
+              allowClear
+              onChange={(event) => setSearch(event.target.value)}
+            />
+            <Select
+              aria-label="适用范围"
+              value={category}
+              disabled={busy}
+              onChange={setCategory}
+              options={[
+                { value: "all", label: "全部范围" },
+                { value: "general", label: "通用习惯" },
+                { value: "topic", label: "相关主题" },
+              ]}
+            />
+          </div>
+        )}
         {filter === "candidate" && (
           <p className="memory-state-note">
             这些是助理提出的候选，确认后才会用于回答。
@@ -440,36 +475,41 @@ export function PersonalMemoryPanel({
               edit={openEditor}
               decide={decision}
               source={showSource}
+              compact={habitsOnly}
             />
           ))}
-          {currentList.data && !visible.length && (
-            <div className="memory-empty">
-              <ReadOutlined aria-hidden />
-              <h3>
-                {search.trim() || category !== "all"
-                  ? "没有找到匹配的记忆"
-                  : filter === "confirmed"
-                  ? "还没有记住的事"
-                  : filter === "candidate"
-                  ? "暂时没有待确认的记忆"
-                  : "暂时没有移除的记忆"}
-              </h3>
-              <p>
-                {search.trim() || category !== "all"
-                  ? "换个关键词，或查看全部记忆。"
-                  : filter === "confirmed"
-                  ? "比如：回答先给结论，再列关键依据。"
-                  : filter === "candidate"
-                  ? "有新的候选时，会在这里等你确认。"
-                  : "移除后的记忆会保留在这里，不再用于回答。"}
-              </p>
-              {filter === "confirmed" && !search.trim() && category === "all" && (
-                <Button disabled={!ready || busy} onClick={() => openEditor()}>
-                  记住第一件事
-                </Button>
-              )}
-            </div>
-          )}
+          {currentList.data &&
+            !visible.length &&
+            (habitsOnly ? (
+              <p className="assistant-settings-empty">还没有保存的习惯。</p>
+            ) : (
+              <div className="memory-empty">
+                <ReadOutlined aria-hidden />
+                <h3>
+                  {search.trim() || category !== "all"
+                    ? "没有找到匹配的记忆"
+                    : filter === "confirmed"
+                    ? "还没有记住的事"
+                    : filter === "candidate"
+                    ? "暂时没有待确认的记忆"
+                    : "暂时没有移除的记忆"}
+                </h3>
+                <p>
+                  {search.trim() || category !== "all"
+                    ? "换个关键词，或查看全部记忆。"
+                    : filter === "confirmed"
+                    ? "比如：回答先给结论，再列关键依据。"
+                    : filter === "candidate"
+                    ? "有新的候选时，会在这里等你确认。"
+                    : "移除后的记忆会保留在这里，不再用于回答。"}
+                </p>
+                {filter === "confirmed" && !search.trim() && category === "all" && (
+                  <Button disabled={!ready || busy} onClick={() => openEditor()}>
+                    记住第一件事
+                  </Button>
+                )}
+              </div>
+            ))}
         </div>
         {filter !== "confirmed" && (pages.length > 1 || history.data?.nextCursor) && (
           <nav className="memory-pagination" aria-label="记忆分页">
@@ -492,11 +532,13 @@ export function PersonalMemoryPanel({
           </nav>
         )}
       </div>
-      <footer className="memory-privacy">
-        <LockOutlined aria-hidden />
-        <span>仅用于你自己的 Agent 私聊</span>
-        <button onClick={showScope}>了解使用范围</button>
-      </footer>
+      {!habitsOnly && (
+        <footer className="memory-privacy">
+          <LockOutlined aria-hidden />
+          <span>仅用于你自己的 Agent 私聊</span>
+          <button onClick={showScope}>了解使用范围</button>
+        </footer>
+      )}
       <PersonalMemoryEditor
         rootClassName={editorClass}
         open={editorOpen && active}
@@ -507,6 +549,7 @@ export function PersonalMemoryPanel({
         topic={topic}
         content={content}
         scope={memoryScope}
+        generalOnly={habitsOnly}
         failure={failure}
         onTopic={setTopic}
         onContent={setContent}
@@ -537,8 +580,12 @@ export function PersonalMemoryPanel({
           )
         }
       />
+      {active && settingsSection === "memory" && <ScopedMemoryPanel kind="personal" />}
       {active && companionAvailable && companionScope === operation.scope && (
-        <CompanionMemoryDialog key={operation.scope} onClose={() => setCompanionScope("")} />
+        <CompanionMemoryDialog
+          key={operation.scope}
+          onClose={() => setCompanionScope("")}
+        />
       )}
       <PersonalMemorySettingsEditor
         rootClassName={editorClass}

@@ -124,7 +124,7 @@
   padding: clamp(21px, 2.7cqw, 40px) clamp(22px, 3.65cqw, 56px);
   container: my-content / inline-size;
 
-  > :is(.my-profile, .personal-memory, .my-rules, .my-preferences, .lab-workspace,
+  > :is(.my-profile, .my-preferences, .lab-workspace,
     .desktop-version-panel, .my-version-help-actions, .my-section-heading, .model-settings-page) {
     max-width: 1060px;
     margin-inline: auto;
@@ -187,7 +187,6 @@
 
 .my-profile-account,
 .my-profile-details,
-.my-rules-panel,
 .my-workspace .my-general-settings,
 .my-workspace .memory-list-region,
 .my-workspace .desktop-version-panel {
@@ -385,42 +384,6 @@
     color: #0968b4;
     border-color: #0968b4;
   }
-}
-
-.my-workspace .my-rules.workspace-standards {
-  flex: none;
-  gap: 12px;
-  overflow: visible;
-  padding: 0;
-  > .my-section-heading { margin-bottom: 9px; }
-  .workspace-standards-heading { margin: 0; }
-  .workspace-standards-heading h3 { color: var(--my-heading); font-size: 16px; }
-  .workspace-standards-editor { margin: 12px 16px 16px; }
-  .workspace-standards-record {
-    margin: 0;
-    padding: 14px 16px;
-    overflow-wrap: anywhere;
-    border: 0;
-    border-top: 1px solid var(--my-line);
-    border-radius: 0;
-    &:last-child { border-radius: 0 0 14px 14px; }
-    header strong { font-size: 14px; color: var(--my-heading); }
-    header small { color: var(--my-muted); }
-  }
-}
-.my-rules-panel {
-  .workspace-standards-heading {
-    padding: 14px 16px;
-    border-radius: 14px 14px 0 0;
-    background: #f7faff;
-  }
-  > p[role="status"] { padding: 12px 16px; }
-}
-.my-rules-empty {
-  padding: 40px 16px;
-  text-align: center;
-  svg { display: block; margin: 0 auto 9px; color: var(--my-blue); }
-  h3 { color: var(--my-heading); }
 }
 
 .my-workspace .my-general-settings {

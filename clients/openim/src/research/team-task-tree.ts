@@ -48,6 +48,97 @@ export type TeamTaskBranch = {
   children: TeamTaskBranch[];
 };
 
+export function splitTeamTaskRoots(roots: TeamTaskBranch[]) {
+  return {
+    hierarchy: roots.filter(({ node }) => node.kind !== "task"),
+    unclassified: roots.flatMap(({ node }) => node.kind === "task" ? [node] : []),
+  };
+}
+
+const cardSizes = {
+  root: { width: 388, height: 77 },
+  direction: { width: 294, height: 79 },
+  project: { width: 300, height: 80 },
+  task: { width: 278, height: 138 },
+};
+
+type PositionedNode = {
+  node: TeamTaskNodeModel;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  root: boolean;
+  hasChildren: boolean;
+};
+
+export function layoutTeamTaskForest(roots: TeamTaskBranch[], closed: ReadonlySet<string>) {
+  const gap = 26;
+  const padding = 40;
+  const levelHeights: number[] = [];
+  const nodes: PositionedNode[] = [];
+  const links: { from: PositionedNode; to: PositionedNode[] }[] = [];
+
+  function measure(branch: TeamTaskBranch, depth: number): MeasuredBranch {
+    const { node } = branch;
+    const size = cardSizes[depth === 0 && node.kind === "direction" ? "root" : node.kind];
+    levelHeights[depth] = Math.max(levelHeights[depth] || 0, size.height);
+    const children = closed.has(node.id)
+      ? []
+      : branch.children.map((child) => measure(child, depth + 1));
+    const childWidth = totalWidth(children);
+    return { branch, size, children, childWidth, width: Math.max(size.width, childWidth) };
+  }
+
+  type MeasuredBranch = {
+    branch: TeamTaskBranch;
+    size: { width: number; height: number };
+    children: MeasuredBranch[];
+    childWidth: number;
+    width: number;
+  };
+  function totalWidth(branches: MeasuredBranch[]) {
+    return branches.reduce((sum, branch) => sum + branch.width, 0) +
+      Math.max(0, branches.length - 1) * gap;
+  }
+
+  const measured = roots.map((root) => measure(root, 0));
+  let bottom = 33;
+  const levelTops = levelHeights.map((height, depth) => {
+    const top = bottom;
+    bottom += height + (depth === 1 ? 41 : 59);
+    return top;
+  });
+
+  function position(branch: MeasuredBranch, depth: number, left: number): PositionedNode {
+    const center = left + branch.width / 2;
+    const placed = {
+      node: branch.branch.node,
+      left: center - branch.size.width / 2,
+      top: levelTops[depth],
+      ...branch.size,
+      root: depth === 0 && branch.branch.node.kind === "direction",
+      hasChildren: branch.branch.children.length > 0,
+    };
+    nodes.push(placed);
+    let childLeft = center - branch.childWidth / 2;
+    const children = branch.children.map((child) => {
+      const result = position(child, depth + 1, childLeft);
+      childLeft += child.width + gap;
+      return result;
+    });
+    if (children.length) links.push({ from: placed, to: children });
+    return placed;
+  }
+
+  let left = padding;
+  for (const branch of measured) {
+    position(branch, 0, left);
+    left += branch.width + gap;
+  }
+  return { nodes, links, width: totalWidth(measured) + 2 * padding, height: bottom + 40 };
+}
+
 export function teamTaskForest(nodes: TeamTaskNodeModel[]) {
   const branches = new Map<string, TeamTaskBranch>(
     nodes.map((node) => [node.id, { node, children: [] }]),

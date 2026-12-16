@@ -9,7 +9,7 @@ const mode={exports:{}};
 vm.runInNewContext(ts.transpileModule(modeSource,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{module:mode,exports:mode.exports});
 const mod={exports:{}};
 vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{module:mod,exports:mod.exports,Set,Error,Promise,require:()=>mode.exports});
-const {collectTaskInbox,workbenchNextAction}=mod.exports;
+const {collectTaskInbox,workbenchNextAction,todoDateGroups}=mod.exports;
 const signal=()=>new AbortController().signal;
 const card=(id,source='research_task')=>({id,taskId:id,source,title:'同名任务',allowedActions:['claim']});
 const page=(data,nextCursor=null)=>({data,nextCursor});
@@ -65,4 +65,21 @@ test('next action uses current grants so observers wait while reviewers and cont
  assert.equal(workbenchNextAction({...task,status:'changes_requested',allowedActions:['submit']}),'修改后重新提交');
  assert.equal(workbenchNextAction({...task,status:'awaiting_acceptance',summaryOnly:true,allowedActions:['decide']}),'确认是否承接');
  assert.equal(workbenchNextAction({...task,status:'completed',allowedActions:['review']}),'查看已验收成果');
+ assert.equal(workbenchNextAction({...task,source:'personal_task',personalTodo:true,status:'completed',allowedActions:['reopen']}),'重新打开');
+});
+
+test('personal and authorized team deadlines share groups without invented dates',()=>{
+ const cards=[
+  {...card('missing','personal_task'),dueDate:null},
+  {...card('later','personal_task'),dueDate:'2026-12-20'},
+  card('team_today'),
+  {...card('soon','personal_task'),dueDate:'2026-12-17'},
+  {...card('overdue','personal_task'),dueDate:'2026-12-15'},
+ ];
+ const due=(item)=>item.id==='team_today'?'2026-12-16':item.dueDate;
+ const groups=todoDateGroups(cards,'2026-12-16',false,due);
+ assert.deepEqual(Array.from(groups, group=>[group.label,Array.from(group.items,item=>item.id)]),[
+  ['已逾期',['overdue']],['今天',['team_today']],['即将到期',['soon','later']],['无截止日期',['missing']],
+ ]);
+ assert.equal(todoDateGroups(cards,'2026-12-16',true,due)[0].items,cards);
 });

@@ -68,11 +68,11 @@ test("rules are summarised instead of asking for more input", async () => {
 
 // Execute the actual work page against returned service snapshots. Transport and
 // the React host are controlled; no account data or desktop IPC is touched.
-async function workPageHost({ kind = "research", status = "completed", deliveries = [], result, localState, allowedActions = [], bridge, materialsOpen = false, cancellation, conversationId, sourceConversationId, onOpenConversation, todo = false } = {}) {
+async function workPageHost({ kind = "research", status = "completed", deliveries = [], result, localState, allowedActions = [], bridge, materialsOpen = false, cancellation, conversationId, sourceConversationId, onOpenConversation, todo = false, todoSourceDetails, dueDate, notes } = {}) {
   const ts = (await import("typescript")).default;
   const vm = await import("node:vm");
   const source = await read("../src/research/TaskWorkPage.tsx");
-  const task = { id: "synthetic_task", title: "Synthetic report", goal: "Compare the evidence", acceptanceCriteria: "Show source limitations", version: 3, status, allowedActions, ...(kind === "personal" ? { result, conversationId, sourceConversationId } : {}), ...(todo ? { personalTodo: true, fileDeliverySupported: false, sourceMessageId: "synthetic_source", conversationId: null } : {}) };
+  const task = { id: "synthetic_task", title: "Synthetic report", goal: "Compare the evidence", acceptanceCriteria: "Show source limitations", version: 3, status, allowedActions, ...(kind === "personal" ? { result, conversationId, sourceConversationId } : {}), ...(todo ? { personalTodo: true, fileDeliverySupported: false, sourceMessageId: "synthetic_source", conversationId: null, dueDate, notes } : {}) };
   const jsx = (type, props) => typeof type === "function" ? type(props) : { type, props };
   let hook = 0;
   const state = [];
@@ -90,10 +90,15 @@ async function workPageHost({ kind = "research", status = "completed", deliverie
     "./api": { researchApi: async (route, request) => {
       if (!cancellation?.write) throw Error("render must not write");
       await cancellation.write(route, request, task);
-      task.status = route === "completePersonalTodo" ? "completed" : "cancelled";
-      task.allowedActions = [];
+      if (route === "updatePersonalTodo") {
+        const {title, dueDate, notes} = request.body;
+        Object.assign(task, {title, dueDate, notes, version: task.version + 1});
+      } else {
+        task.status = route === "completePersonalTodo" ? "completed" : route === "reopenPersonalTodo" ? "ready" : "cancelled";
+        task.allowedActions = [];
+      }
     } },
-    "./useResearchRead": { useResearchRead: (_read, key) => ({ data: key.startsWith("work-page:") ? { task, artifacts: [], deliverables: deliveries } : undefined, refresh: async () => cancellation?.refresh?.(), invalidate: () => cancellation?.invalidate?.() }) },
+    "./useResearchRead": { useResearchRead: (_read, key, enabled) => ({ data: key.startsWith("work-page:") ? { task, artifacts: [], deliverables: deliveries } : key.startsWith("todo-source:") && enabled && todoSourceDetails ? { data: todoSourceDetails } : undefined, refresh: async () => cancellation?.refresh?.(), invalidate: () => cancellation?.invalidate?.() }) },
     "./usePersonalOperation": { usePersonalOperation: () => ({ scope: "synthetic", capture: () => ({ isCurrent: () => cancellation?.isCurrent?.() ?? true }) }) },
     "./task-dsh-events": { taskEventRows: () => [] },
     "./task-planning": { taskStateLabels: { completed: "已验收" } },
@@ -135,6 +140,41 @@ test("a personal to-do uses the task page completion action and bypasses deliver
   assert.equal(complete(after), undefined);
   const legacy = await renderWorkPage({ kind: "personal", status: "ready", todo: true, allowedActions: ["cancel"] });
   assert.equal(complete(legacy), undefined);
+});
+
+test("to-do excerpts show only the current authorized, unwithdrawn message", async () => {
+  const options = {
+    kind: "personal", status: "ready", todo: true, sourceConversationId: "synthetic_personal_chat",
+  };
+  const message = { text: "Find the synthetic notebook." };
+  const authorized = await renderWorkPage({ ...options, todoSourceDetails: { withdrawn: false, message } });
+  assert.match(renderText(authorized), /Find the synthetic notebook/);
+  const withdrawn = await renderWorkPage({ ...options, todoSourceDetails: { withdrawn: true, message } });
+  assert.match(renderText(withdrawn), /原消息已撤回/);
+  assert.doesNotMatch(renderText(withdrawn), /Find the synthetic notebook/);
+});
+
+test("edit and reopen use the granted private to-do actions and exact task version", async () => {
+  const writes = [];
+  const cancellation = { write: async (route, request) => writes.push([route, JSON.parse(JSON.stringify(request))]) };
+  const options = { kind: "personal", todo: true, cancellation };
+  const button = (tree, label) => nodes(tree).find((node) => node.type === "Button" && node.props.children === label);
+  const completed = await workPageHost({ ...options, status: "completed", allowedActions: ["reopen"] });
+  assert.equal(button(completed(), "编辑"), undefined);
+  button(completed(), "重新打开").props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  const active = await workPageHost({ ...options, status: "ready", dueDate: "2026-12-21", notes: "Synthetic notes", allowedActions: ["edit"] });
+  assert.match(renderText(active()), /2026 年 12 月 21 日/);
+  button(active(), "编辑").props.onClick();
+  const editForm = nodes(active()).find((node) => node.type === "form");
+  editForm.props.onSubmit({ preventDefault() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(writes, [
+    ["reopenPersonalTodo", { params: {id: "synthetic_task"}, body: {expectedVersion: 3} }],
+    ["updatePersonalTodo", { params: {id: "synthetic_task"}, body: {
+      expectedVersion: 3, title: "Synthetic report", dueDate: "2026-12-21", notes: "Synthetic notes",
+    } }],
+  ]);
 });
 
 test("personal work and result headers cancel only after confirmation and preserve results", async () => {

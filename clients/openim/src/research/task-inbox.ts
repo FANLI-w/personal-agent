@@ -50,6 +50,9 @@ export async function collectTaskInbox(
 /** Next action follows the server's current grants, including summary-only invitations. */
 export function workbenchNextAction(card: WorkbenchCard): string {
   const actions = card.allowedActions;
+  if (card.personalTodo && actions.includes("complete")) return "标为完成";
+  if (card.personalTodo && actions.includes("reopen")) return "重新打开";
+  if (card.personalTodo && card.status === "completed") return "已完成";
   if (card.status === "completed") return "查看已验收成果";
   if (card.status === "cancelled") return "查看历史记录";
   if (actions.includes("accept") || actions.includes("decide")) return "确认是否承接";
@@ -63,4 +66,26 @@ export function workbenchNextAction(card: WorkbenchCard): string {
   if (actions.includes("submit")) return taskDeliveryAction(card.source === "research_task" ? "research" : "personal");
   if (card.source === "research_task" && !card.summaryOnly) return "查看进展，等待成员交付";
   return card.progress.label || "查看任务";
+}
+
+export function todoDateGroups(
+  cards: WorkbenchCard[],
+  today: string,
+  completed: boolean,
+  deadline: (card: WorkbenchCard) => string | undefined,
+) {
+  if (completed) return [{ label: "已完成", items: cards }];
+  const groups = [
+    { label: "已逾期", items: [] as WorkbenchCard[] },
+    { label: "今天", items: [] as WorkbenchCard[] },
+    { label: "即将到期", items: [] as WorkbenchCard[] },
+    { label: "无截止日期", items: [] as WorkbenchCard[] },
+  ];
+  for (const card of cards) {
+    const date = deadline(card);
+    const group = !date ? 3 : date < today ? 0 : date === today ? 1 : 2;
+    groups[group].items.push(card);
+  }
+  groups[2].items.sort((a, b) => deadline(a)!.localeCompare(deadline(b)!));
+  return groups;
 }

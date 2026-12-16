@@ -1,12 +1,9 @@
 import { Alert, App, Button, ConfigProvider, Modal } from "antd";
 import {
   ApiOutlined,
-  BookOutlined,
   CloudDownloadOutlined,
   ExperimentOutlined,
   LogoutOutlined,
-  MessageOutlined,
-  SafetyCertificateOutlined,
   SettingOutlined,
   TeamOutlined,
   UserOutlined,
@@ -25,9 +22,7 @@ import type { DesktopUpdateController } from "@/layout/LeftNavBar/useDesktopUpda
 import { relocatedMyWorkspace } from "./workspace-navigation";
 import { WorkbenchCapabilities } from "./CapabilitySquare";
 import { ModelSettings } from "./ModelSettings";
-import { PersonalMemoryPanel } from "./PersonalMemoryPanel";
-import { PersonalRules } from "./PersonalRules";
-import { PersonalConsultationSettings } from "./PersonalConsultationSettings";
+import { PersonalAssistantSettings } from "./PersonalAssistantSettings";
 import { MyProfile } from "./MyProfile";
 import { LabWorkspace } from "./LabWorkspace";
 import { useResearchStore } from "./store";
@@ -42,9 +37,7 @@ const sectionGroups = [
   {
     label: "个人助理",
     items: [
-      { value: "memory", label: "我的习惯", icon: BookOutlined },
-      { value: "rules", label: "固定要求", icon: SafetyCertificateOutlined },
-      { value: "consultation", label: "助理咨询", icon: MessageOutlined },
+      { value: "assistant-settings", label: "个人助理设置", icon: SettingOutlined },
     ],
   },
   {
@@ -190,6 +183,13 @@ export function MyWorkspace() {
     });
   };
   if (relocated) return <Navigate to={relocated} replace />;
+  if (view === "assistant-settings") {
+    return (
+      <ConfigProvider theme={myTheme}>
+        <PersonalAssistantSettings key={generation} />
+      </ConfigProvider>
+    );
+  }
   return (
     <ConfigProvider theme={myTheme}>
       <main className="social-workspace my-workspace">
@@ -258,12 +258,6 @@ export function MyWorkspace() {
               <WorkbenchCapabilities view="lab" />
             ) : view === "models" ? (
               <ModelSettings open embedded onClose={() => navigate("/me")} />
-            ) : view === "memory" ? (
-              <PersonalMemoryPanel active inMyWorkspace />
-            ) : view === "rules" ? (
-              <PersonalRules />
-            ) : view === "consultation" ? (
-              <PersonalConsultationSettings />
             ) : view === "preferences" ? (
               <section className="my-preferences">
                 <header className="my-section-heading">

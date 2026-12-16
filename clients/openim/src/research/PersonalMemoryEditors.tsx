@@ -14,6 +14,7 @@ export function PersonalMemoryEditor({
   topic,
   content,
   scope,
+  generalOnly = false,
   failure,
   onTopic,
   onContent,
@@ -30,6 +31,7 @@ export function PersonalMemoryEditor({
   topic: string;
   content: string;
   scope: PersonalMemory["scope"];
+  generalOnly?: boolean;
   failure: string;
   onTopic: (value: string) => void;
   onContent: (value: string) => void;
@@ -89,22 +91,24 @@ export function PersonalMemoryEditor({
             onChange={(event) => onContent(event.target.value)}
           />
         </label>
-        <fieldset>
-          <legend>什么时候使用</legend>
-          <Radio.Group
-            value={scope}
-            disabled={!ready || busy}
-            onChange={(event) => onScope(event.target.value)}
-          >
-            <Radio.Button value="general">通用偏好</Radio.Button>
-            <Radio.Button value="topic">仅相关主题</Radio.Button>
-          </Radio.Group>
-          <p>
-            {scope === "general"
-              ? "在你的 Agent 私聊中，作为日常偏好参考。"
-              : "只在聊天涉及这个主题时参考。"}
-          </p>
-        </fieldset>
+        {!generalOnly && (
+          <fieldset>
+            <legend>什么时候使用</legend>
+            <Radio.Group
+              value={scope}
+              disabled={!ready || busy}
+              onChange={(event) => onScope(event.target.value)}
+            >
+              <Radio.Button value="general">通用偏好</Radio.Button>
+              <Radio.Button value="topic">仅相关主题</Radio.Button>
+            </Radio.Group>
+            <p>
+              {scope === "general"
+                ? "在你的 Agent 私聊中，作为日常偏好参考。"
+                : "只在聊天涉及这个主题时参考。"}
+            </p>
+          </fieldset>
+        )}
         <div className="memory-editor-footer">
           <Button aria-label="取消" disabled={busy} onClick={onClose}>
             取消
