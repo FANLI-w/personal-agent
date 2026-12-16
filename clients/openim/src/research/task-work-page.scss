@@ -244,24 +244,10 @@
       font-size: 13px;
     }
   }
-  .task-work-composer {
-    display: flex;
-    gap: 12px;
-    align-items: flex-end;
-  }
   .task-work-muted {
     color: #64748b;
     font-size: 12px;
     overflow-wrap: anywhere;
-  }
-  .task-work-materials {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    h3 {
-      font-size: 16px;
-      margin-top: 12px;
-    }
   }
   .task-work-file {
     display: flex;
@@ -340,29 +326,6 @@
   details {
     border-top: 1px solid #e5e7eb;
     padding: 12px 0;
-  }
-  .task-knowledge-heading,
-  .task-knowledge-actions {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    flex-wrap: wrap;
-    justify-content: space-between;
-  }
-  .task-knowledge-actions {
-    justify-content: flex-start;
-  }
-  .task-knowledge-record {
-    border-bottom: 1px solid #e5e7eb;
-    padding: 12px 0;
-  }
-  .task-knowledge-editor {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding: 16px;
-    border: 1px solid #d4dfed;
-    border-radius: 8px;
   }
   .task-knowledge-summary {
     margin: 0;

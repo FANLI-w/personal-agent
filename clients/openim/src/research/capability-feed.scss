@@ -63,36 +63,6 @@
     gap: 12px;
     background: #fff;
     border: 0;
-    .capability-feed-tabs {
-      flex-basis: 100%;
-      width: 100%;
-      padding: 0;
-      border-radius: 0;
-      border-bottom: 1px solid #e8edef;
-      background: transparent;
-      .ant-segmented-group {
-        gap: 24px;
-      }
-      .ant-segmented-item {
-        padding: 8px 4px 10px;
-        border-radius: 0;
-        font-size: 14px;
-        color: #77858c;
-      }
-      .ant-segmented-item-selected {
-        color: #182b2d;
-        font-weight: 600;
-        background: transparent;
-        box-shadow: inset 0 -3px #568d70;
-      }
-      .ant-segmented-thumb {
-        background: transparent;
-        box-shadow: none;
-      }
-      .ant-segmented-item-label {
-        padding: 0 4px;
-      }
-    }
     .capability-feed-categories {
       max-width: 100%;
       overflow-x: auto;
@@ -222,11 +192,6 @@
     font-size: 12px;
     color: #77858c;
   }
-}
-
-.workspace-full-panel.capability-workbench-panel {
-  padding: 0;
-  overflow: hidden;
 }
 
 .workspace-workbench > .workspace-toolbar > .ant-segmented {
@@ -646,22 +611,6 @@
     color: #77858c;
   }
 }
-.capability-configured-preview {
-  justify-content: flex-start;
-  > p {
-    font-size: 15px;
-    line-height: 1.9;
-    margin: 8px 0;
-    padding: 15px;
-    background: #ffffffb3;
-    border-radius: 8px;
-    display: -webkit-box;
-    -webkit-line-clamp: 5;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    overflow-wrap: anywhere;
-  }
-}
 
 .capability-use-modal,
 .capability-community-modal {
@@ -842,9 +791,6 @@
     }
     > .workspace-toolbar {
       padding: 0 16px 12px;
-      .capability-feed-tabs .ant-segmented-group {
-        gap: 10px;
-      }
     }
     .workspace-square-results {
       padding: 12px 16px 24px;
@@ -901,20 +847,6 @@
   }
   .ant-btn {
     flex-shrink: 0;
-  }
-}
-.community-candidate-heading {
-  grid-column: 1 / -1;
-  padding: 12px 0 0;
-  h2 {
-    margin: 0 0 4px;
-    font-size: 19px;
-    font-weight: 600;
-  }
-  p {
-    margin: 0;
-    font-size: 12px;
-    color: #77858c;
   }
 }
 .community-candidate-preview {

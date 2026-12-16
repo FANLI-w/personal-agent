@@ -2,7 +2,6 @@ import { parsePeerChatRequest } from "./peer-request-intent";
 import { create } from "zustand";
 import type {
   PeerRequest,
-  PeerFile,
   ResponseFor,
 } from "@research-agent-platform/contracts";
 import type { PeerScope, PeerFolder, PeerReceived } from "@/types/peerLibrary";
