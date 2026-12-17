@@ -2526,3 +2526,92 @@ describe('personal file delegation from private chat', () => {
   expect((await getTask(s,revisionId)).value.data).toMatchObject({status:'blocked',workbenchJob:{failure:'authority_changed'}})
  })
 })
+
+describe('personal to-do write authority with rules enabled', () => {
+ it('requires a current instruction even when the model returns a well-formed change', async () => {
+  const s = await setup(true, { constitutionRules: true }), { conversation: { id } } = await s.own()
+  const title = '提交论文'
+  const add = async (text: string, quote = text) => {
+   const sent = await s.send(id, text)
+   await s.tick(async () => modelResult(JSON.stringify({ kind:'personal_todo', action:'add',
+    authority:{messageId:sent.message.id,quote}, content:{messageId:sent.message.id,quote:title} })))
+   return s.turn(sent.turn.id)
+  }
+  for (const [text, quote] of [
+   ['我是不是应该把提交论文加到我的待办？', '加到我的待办'],
+   ['我在考虑要不要把提交论文加到我的待办', '加到我的待办'],
+   ['不要把提交论文加到我的待办', '加到我的待办'],
+   ['先别把提交论文加到我的待办', '加到我的待办'],
+   ['提交论文这件事先不用记到我的待办', '记到我的待办'],
+   ['请告诉我怎么把提交论文加入待办清单', '加入待办清单'],
+   ['举个例子：把提交论文添加到我的待办', '添加到我的待办'],
+   ['老师说：把提交论文加到我的待办', '加到我的待办'],
+   ['我的待办已经添加了提交论文', '添加了提交论文'],
+   ['我的待办列表中有哪些内容，包括提交论文', '我的待办列表'],
+   ['帮我把提交论文加到我的待办，暂时不要加了', '加到我的待办'],
+   ['帮我把提交论文加到我的待办，但不要现在加', '加到我的待办'],
+   ['把提交论文加到我的待办只是个例子', '加到我的待办'],
+  ]) {
+   const turn = await add(text, quote)
+   expect(turn.assistantReceipt, text).toBeUndefined()
+   expect(s.count('personal_work_tasks'), text).toBe(0)
+  }
+  const created = await add('能不能帮我把提交论文加到我的待办？', '把提交论文加到我的待办')
+  expect(created).toMatchObject({status:'succeeded',assistantReceipt:{kind:'work_task'}})
+  const taskId = created.assistantReceipt.taskId
+  const complete = async (text: string, quote = text) => {
+   const sent = await s.send(id, text)
+   await s.tick(async () => modelResult(JSON.stringify({ kind:'personal_todo', action:'complete', taskId, reference:'named', target:title,
+    authority:{messageId:sent.message.id,quote} })))
+   return s.turn(sent.turn.id)
+  }
+  for (const [text, quote] of [
+   ['我已经完成了提交论文这条待办', '完成了提交论文'],
+   ['提交论文这条待办完成了', '完成了'],
+   ['把提交论文这条待办标为完成了吗？', '标为完成'],
+   ['我应该把提交论文标为完成吗', '标为完成'],
+   ['不要把提交论文这条待办标为完成', '标为完成'],
+   ['提交论文这件事先不用标为完成', '标为完成'],
+   ['这条待办提交论文已经标为完成', '标为完成'],
+  ]) {
+   await complete(text, quote)
+   expect((await s.call('personalWorkTask',null,{id:taskId})).value.data, text).toMatchObject({status:'ready', version:1})
+  }
+  await complete('请把提交论文这条待办标为完成')
+  expect((await s.call('personalWorkTask',null,{id:taskId})).value.data).toMatchObject({status:'completed', version:2})
+  expect(s.count('personal_work_tasks')).toBe(1)
+ })
+
+ it('preserves short instructions and polite requests in question form', async () => {
+  const s = await setup(true, { constitutionRules: true }), { conversation: { id } } = await s.own()
+  const title = '提交论文'
+  for (const [index, text] of [
+   '给我记个待办，提交论文', '帮我记一下待办：提交论文',
+   '能不能把提交论文加到我的待办？', '把提交论文加到我的待办可以吗？',
+  ].entries()) {
+   const sent = await s.send(id, text)
+   await s.tick(async () => modelResult(JSON.stringify({kind:'personal_todo',action:'add',
+    authority:{messageId:sent.message.id,quote:text},content:{messageId:sent.message.id,quote:title}})))
+   const turn = await s.turn(sent.turn.id)
+   expect(turn, text).toMatchObject({status:'succeeded',assistantReceipt:{kind:'work_task'}})
+   expect((await s.call('personalWorkTask',null,{id:turn.assistantReceipt.taskId})).value.data).toMatchObject({title,status:'ready'})
+   expect(s.count('personal_work_tasks')).toBe(index + 1)
+  }
+ })
+
+ it('accepts a direct answer to a still-current addition clarification', async () => {
+  const s = await setup(true, { constitutionRules: true }), { conversation: { id } } = await s.own()
+  const command = await s.send(id, '帮我记一条个人待办')
+  await s.tick(async () => modelResult(JSON.stringify({kind:'personal_todo',action:'clarify',intent:'add',
+   authority:{messageId:command.message.id,quote:'帮我记一条个人待办'}})))
+  const title = '确认蓝色样品编号', response = await s.send(id, title)
+  await s.tick(async input => {
+   expect(JSON.parse(input.prompt).personalTodos.pending).toMatchObject({intent:'add',authorizationMessageId:command.message.id})
+   const evidence = {messageId:response.message.id,quote:title}
+   return modelResult(JSON.stringify({kind:'personal_todo',action:'add',authority:evidence,content:evidence}))
+  })
+  const turn = await s.turn(response.turn.id)
+  expect(turn).toMatchObject({status:'succeeded',assistantReceipt:{kind:'work_task'}})
+  expect((await s.call('personalWorkTask',null,{id:turn.assistantReceipt.taskId})).value.data).toMatchObject({title,status:'ready'})
+ })
+})

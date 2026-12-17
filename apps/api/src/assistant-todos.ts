@@ -50,6 +50,34 @@ const todoObject = /待办|任务清单|任务列表|个人任务|备忘清单|�
 const addSignal = /记|加|添|写入|列|录|保存|放|收|登记|建|新增|创建|加入|纳入|^[^：:\n]{0,15}待办\s*[：:]|\b(?:add|put|save|log|create|record|note|enter)\b/iu
 const completeSignal = /(?:标(?:记|为)|设为|改为|打钩|打勾|勾|结案|结掉|销项|划掉|办结|关闭|完成|做完)|\b(?:complete|done|finish|check (?:it|.+?) off|close off|mark|cross off)\b/iu
 
+// The model may identify an item, but it must not turn a mention of the
+// operation into permission. Require an imperative in the owner's own words.
+const directivePrefix = /^(?:(?:请(?:你)?|麻烦(?:你)?|劳驾|拜托(?:你)?|(?:帮|替|为)我|给我(?!的)|我(?:想请|需要|要)你|你来|那就|就|先|再|顺便|现在)\s*)+/u
+const politeDirective = /^(?:请问\s*)?(?:你\s*)?(?:能否|能不能|可不可以|可以不可以|是否可以|可以|能)\s*(?:(?:帮|替|为|给)我\s*)?/u
+const politeEnding = /(?:可以吗|行吗|好吗|好么|行不行|可不可以)\s*[？?]?$/u
+const chineseDestination = /^(?:把|将|给|在|往|向|(?:我的|个人)?(?:待办|任务清单|任务列表|备忘清单|清单)|记(?:下|住)?|加|添|写入|列|录|保存|放|收|登记|建|新增|创建|加入|纳入)/u
+const additionChange = /(?:记(?:下|住|到|进|入|为|作|一下|(?:一)?[条项个]|这个|这条|那条)|加|添|写入|列(?:入|进|到|为|在)|录入|保存|放(?:到|进|入)|收(?:进|入)|登记|新建|新增|创建|加入|纳入)|\b(?:add|put|save|log|create|record|note|enter)\b/iu
+const completionChange = /(?:标(?:记)?[^，,。；;！？!?\n]{0,100}?(?:为|成)\s*(?:已)?完成|标记完成|(?:设为|改为)(?:已)?完成|打钩|打勾|勾(?:掉|上|选)|结案|结掉|销项|划掉|办结|关闭)|\b(?:mark\b[^.!?;\n]{0,100}\b(?:done|complete|completed)|check\b[^.!?;\n]{0,100}\boff|cross\b[^.!?;\n]{0,100}\boff|close off)\b/iu
+const chineseCompletion = /^(?:把|将|给|为|标|设为|改为|打钩|打勾|勾|结案|结掉|销项|划掉|办结|关闭|(?:这|那|刚才|刚刚|上面|上一)[^，,。；;！？!?\n]{0,100})/u
+const englishDirective = /^(?:(?:(?:could|can|would|will) you|please)\s+)*(?:help me\s+)?(?:add|put|save|log|create|record|note|enter|mark|check|cross|close)\b/iu
+const discussion = /(?:^|[，,。；;：:\n])\s*(?:比如|例如|举(?:个)?例(?:子)?|假设|假如|(?:如果)?只是举例|(?:我|你|他|她|老师|同事)(?:刚才|之前|曾经)?(?:在考虑|正在考虑|在想|想问|想知道|想了解|想讨论|说|问|建议)|(?:请问|请教|告诉我|讲讲|解释|说明)\s*(?:如何|怎么|是否|能否|能不能)|(?:for example|suppose|hypothetically|what if|I was considering|I am considering|I wonder|should I|do you think)\b)|(?:只是|仅是|仅仅是)(?:个|一个)?(?:例子|示例|举例)|\b(?:just|only) (?:an? )?example\b/iu
+const advisoryQuestion = /(?:是不是|是否|要不要|该不该|应不应该|有没有必要|应该不应该|合不合适|是否合适|好不好|怎么样|怎么做|怎么样做)|(?:吗|么|还是[^，,。；;！？!?\n]*)\s*[。！？!?]*$/u
+const reportedChange = /(?:已经|已被|曾经|已经被|已)\s*(?:添加|新增|创建|加到|加进|列入|存入|设为|改为|标记|标为|勾掉|完成)|(?:加(?:进|入|到)|添加|新增|记下|记入|标(?:记)?(?:为|成)|设为|改为|勾掉|销项|完成)[^，,。；;：:！？!?\n]{0,60}了\s*$/u
+const cancelledDirective = /(?:^|[，,。；;！？!?\n])\s*(?:(?:但|不过|其实|请|先|暂时|现在)\s*)*(?:别|不要|不用|不必|无需|不需要|不想|不打算|暂不|先不|取消)(?:再|去)?(?:把|将|帮我|替我|给我)|(?:别|不要|不用|不必|无需|不需要|不想|不打算|暂不|先不)\s*(?:(?:再|去|先|现在|马上|暂时)\s*)*(?:记|存|添|加|列|建|标|改|设|打勾|勾|创建|完成|操作)|\b(?:don't|do not|never|no need to|need not)\s+(?:add|put|save|log|create|record|mark|complete|check|cross|close)\b/iu
+
+function explicitTodoAuthority(text: string, intent: 'add' | 'complete') {
+  if (discussion.test(text) || withdrew.test(text) || cancelledDirective.test(text)) return false
+  return (text.match(/[^，,。；;！？!?\n]+[！？!?]?/gu) ?? []).some(part => {
+    const clause = part.trim()
+    const polite = politeDirective.test(clause) || politeEnding.test(clause) || /^(?:could|can|would|will) you\s/iu.test(clause)
+    const command = clause.replace(politeDirective, '').replace(politeEnding, '').replace(directivePrefix, '').trimStart()
+    if (nonInstruction.test(clause) || advisoryQuestion.test(command) || !polite && /[？?]$/u.test(clause)) return false
+    if (!englishDirective.test(command) && !(intent === 'add' ? chineseDestination : chineseCompletion).test(command)) return false
+    if (reportedChange.test(command.split(/[：:]/u)[0]!)) return false
+    return intent === 'add' ? todoObject.test(clause) && (additionChange.test(command) || /^(?:我的|个人)?待办\s*[：:]/u.test(command)) : completionChange.test(command)
+  })
+}
+
 // Prioritize room for the tool when the owner may be using it. Authority is
 // still checked against the exact message and the current task in applyTodoOutput.
 export function prioritizeTodoInventory(text: string, inventory: Pick<PersonalTodoInventory, 'pending' | 'quotedTaskId' | 'recentTaskId'> & {
@@ -170,14 +198,16 @@ export function applyTodoOutput(s: ChatService, turn: AgentTurn, input: TurnInpu
   const pending = inventory?.pending
   const continuing = pending?.intent === intent && authority && priorClarification(s, turn,
     s.projectedMessage(input.continuous?.messageIds[0] ?? turn.inputMessageId).sequence)?.authorizationMessageId === pending.authorizationMessageId
-  const explicit = intent === 'add' ? todoObject.test(command) && addSignal.test(command) : completeSignal.test(command)
+  const explicit = explicitTodoAuthority(command, intent)
   const clarify = () => ({
     text: intent === 'add' ? '要加到个人待办的是哪件事？' : '你要完成哪条个人待办？可以直接告诉我事项名称。',
     ...((explicit || continuing) ? { clarification: { intent, authorizationMessageId: continuing ? pending.authorizationMessageId : output.authority.messageId } } : {}),
   })
-  if (!inventory || !quote || !command.includes(quote) || nonInstruction.test(command) ||
-    withdrew.test(unquotedOwnerText(currentTurnText(s, turn.id))) ||
-    (continuing && /^(?:算了|不用了|别了|先不|往后再|取消|never mind|no thanks|cancel)/iu.test(command))) {
+  const turnText = unquotedOwnerText(currentTurnText(s, turn.id))
+  if (!inventory || !quote || !command.includes(quote) || nonInstruction.test(command) || discussion.test(command) ||
+    withdrew.test(turnText) || cancelledDirective.test(turnText) || (!explicit && !continuing) ||
+    (continuing && !explicit && (/[？?]/u.test(command) || advisoryQuestion.test(command) ||
+      /^(?:算了|不用了|别了|先不|往后再|取消|never mind|no thanks|cancel)/iu.test(command)))) {
     return { text: '我还没有修改个人待办。你可以直接告诉我要添加或完成哪一项。' }
   }
   if (output.action === 'clarify') return clarify()
