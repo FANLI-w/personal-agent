@@ -4,7 +4,7 @@ import { WorkbenchResultReceipt, workbenchHtmlEditMaxBytes, type AgentTurn, type
 import type { ChatService, TurnInput } from './chat.js'
 import { isMessageRetracted, linkMessageReply } from './chat-message-actions.js'
 import { ApiError, fail } from './errors.js'
-import { scopedMemoryMessageRefs, scopedMemoryReferencesCurrent } from './scoped-memory-context.js'
+import { readableDialogueMessage } from './dialogue-context.js'
 import { ResearchLibraryService } from './research-library.js'
 import { planningModelRuntime } from './planning-model.js'
 import { createActiveAssistantWork, type StoredWork } from './workspace.js'
@@ -89,16 +89,46 @@ function deliveryTask(s: ChatService, row: Row) {
   return task
 }
 
+// An explicitly selected chat answer may have been produced from a file read.
+// Reuse the normal dialogue source checks, retaining access to that answer
+// only while its actual selected file is still available.
+export function assistantWorkspaceTextCurrent(s: ChatService, message: ChatMessage, conversationId: string) {
+  if (message.conversationId !== conversationId || message.origin === 'service' || isMessageRetracted(s, message.id)) return false
+  const row = message.turnId && s.db.prepare('SELECT request_json FROM chat_turns WHERE id=? AND owner_id=? AND conversation_id=?')
+    .get(message.turnId, s.c.actor.id, conversationId)
+  const fileMessageId = row ? (JSON.parse(String(row.request_json)) as TurnInput).fileSource?.messageId : undefined
+  if (fileMessageId && !s.fileDocumentForMessage(fileMessageId, conversationId)) return false
+  return !!readableDialogueMessage(s, message.id, fileMessageId)
+}
+
+function checkAutomaticEditContext(s: ChatService, setup: AssistantWorkspaceSetup, group: Conversation) {
+  // Revisions may carry no direct chat text of their own: the selected result
+  // can have been produced by an earlier revision that did use chat context.
+  // Follow the stored result chain without extending it to unrelated originals.
+  let current: AssistantWorkspaceSetup | undefined = setup
+  const visited = new Set<string>()
+  while (current) {
+    for (const id of current.automaticEdit?.delegation?.contextMessageIds ?? []) {
+      if (!assistantWorkspaceTextCurrent(s, s.projectedMessage(id), group.id)) fail('FORBIDDEN')
+    }
+    const previousId: string | undefined = current.original?.resultTaskId
+    if (!previousId) break
+    if (visited.has(previousId)) fail('FORBIDDEN')
+    visited.add(previousId)
+    const previous = s.db.prepare(`SELECT document FROM personal_work_tasks WHERE id=? AND owner_id=? AND conversation_id=?
+      AND json_extract(document,'$.sourceConversationId')=?`).get(previousId, s.c.actor.id, group.id, group.id)
+    if (!previous) fail('FORBIDDEN')
+    current = read(previous).workspaceSetup
+  }
+}
+
 function checkAutomaticEditInstructions(s: ChatService, setup: AssistantWorkspaceSetup, group: Conversation) {
   for (const id of setup.automaticEdit?.authorityMessageIds ?? []) {
     const message = s.projectedMessage(id)
     if (message.conversationId !== group.id || message.origin !== 'human' ||
         message.senderContactId !== s.human().id || isMessageRetracted(s, id)) fail('FORBIDDEN')
   }
-  for (const id of setup.automaticEdit?.delegation?.contextMessageIds ?? []) {
-    if (s.projectedMessage(id).conversationId !== group.id || isMessageRetracted(s, id) ||
-        !scopedMemoryReferencesCurrent(s, scopedMemoryMessageRefs(s, id))) fail('FORBIDDEN')
-  }
+  checkAutomaticEditContext(s, setup, group)
 }
 
 export function automaticEditTask(s: ChatService, id: string) {
@@ -130,12 +160,16 @@ export function assistantDeliveredOriginal(s: ChatService, conversationId: strin
   if (!task || !sources.success || sources.data.length !== 1) return undefined
   const [, id, version, sha256] = sources.data[0]!.locator.split(':')
   try {
+    const doc = read(task), setup = doc.workspaceSetup
     if (continuation) {
-      const doc = read(task), setup = doc.workspaceSetup
       const source = doc.sourceMessageId && s.projectedMessage(doc.sourceMessageId)
       if (!setup || !source || source.conversationId !== conversationId || source.sequence >= message.sequence ||
           source.origin !== 'human' || source.senderContactId !== s.human().id || isMessageRetracted(s, source.id)) return undefined
       checkAutomaticEditInstructions(s, setup, s.conversation(conversationId, false))
+    } else if (setup) {
+      // A delivered revision remains a historical receipt, but reusing it as
+      // a new original must not bypass the revoked dialogue sources.
+      checkAutomaticEditContext(s, setup, s.conversation(conversationId, false))
     }
     const library = new ResearchLibraryService(s.db, s.c.actor)
     const { row, metadata } = library.pageSource(id!, Number(version!.slice(1)))
