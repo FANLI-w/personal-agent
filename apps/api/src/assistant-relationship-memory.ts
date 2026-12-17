@@ -69,7 +69,8 @@ export function topicPromptSourcesCurrent(s: ChatService, topicId: string) {
     topicRelationshipSourcesCurrent(s, topicId)
 }
 
-export function trackTopicRelationshipSources(s: ChatService, topicId: string, ids: string[]) {
+export function trackTopicRelationshipSources(s: ChatService, topicId: string, ids: string[],
+  sourceTopic?: { id: string; entryIds: string[] }) {
   const attach = s.db.prepare('INSERT INTO assistant_topic_memory_sources VALUES (?,?) ON CONFLICT DO NOTHING')
   // A prior reply can carry source context from outside the curator's window.
   // Keep that provenance with a derived topic too.
@@ -82,12 +83,32 @@ export function trackTopicRelationshipSources(s: ChatService, topicId: string, i
     JOIN assistant_topics topic ON topic.id=source.topic_id AND topic.owner_id=? WHERE source.topic_id!=?
     ON CONFLICT DO NOTHING`)
   const rememberedSource = s.db.prepare('SELECT message_id FROM assistant_relationship_memories WHERE id=? AND owner_id=?')
+  const referencedEntries = s.db.prepare(`SELECT DISTINCT entry.topic_id,entry.source_kind,entry.source_id
+    FROM json_each(?) ids JOIN assistant_topic_entries entry ON entry.id=ids.value
+    JOIN assistant_topics topic ON topic.id=entry.topic_id AND topic.owner_id=?`)
+  const inheritEntries = (entryIds: string[]) => {
+    const topics = new Set<string>()
+    for (const entry of referencedEntries.all(JSON.stringify(entryIds), s.c.actor.id)) {
+      // Preserve the entry-level visibility of the target's existing assertions.
+      // A new topic or rewritten topic-level text can carry those assertions
+      // outside their original entry, so retain their source at topic level.
+      if (entry.topic_id === topicId && sourceTopic?.id !== topicId) continue
+      topics.add(String(entry.topic_id))
+      if (entry.source_kind === 'message' && entry.source_id) attach.run(topicId, entry.source_id)
+    }
+    if (topics.size) inherited.run(topicId, JSON.stringify([...topics]), s.c.actor.id, topicId)
+  }
+  if (sourceTopic) {
+    inherited.run(topicId, JSON.stringify([sourceTopic.id]), s.c.actor.id, topicId)
+    inheritEntries(sourceTopic.entryIds)
+  }
   for (const id of ids) {
     attach.run(topicId, id)
     const reply = replyInputs.get(id, s.c.actor.id)
     if (!reply) continue
     const input = JSON.parse(String(reply.request_json)) as TurnInput
     if (input.relationshipTopicIds?.length) inherited.run(topicId, JSON.stringify(input.relationshipTopicIds), s.c.actor.id, topicId)
+    if (input.topicReplyEntryIds?.length) inheritEntries(input.topicReplyEntryIds)
     for (const source of input.dialogueSources ?? []) attach.run(topicId, source.id)
     for (const source of input.relationshipMemorySources ?? []) {
       const value = rememberedSource.get(source.id, s.c.actor.id)

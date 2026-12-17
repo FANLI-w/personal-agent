@@ -14,6 +14,7 @@ import { queueTopicCuration, topicIndexWanted } from '../src/topic-curator-queue
 import { TopicCuratorWorker } from '../src/topic-curator-worker.js'
 import { ChatWorker } from '../src/chat-worker.js'
 import { expireRelationshipMemories, fitRelationshipContext, relationshipReminder } from '../src/assistant-relationship-memory.js'
+import { topicReference } from '../src/topic-context.js'
 
 const cleanup: (() => void)[] = []
 afterEach(() => { for (const fn of cleanup.splice(0).reverse()) fn() })
@@ -496,6 +497,101 @@ it('drops curator patches when an individual entry loses its source and keeps th
   expect(f.readTopic().entries).toEqual([expect.objectContaining({ text: retained, status: 'resolved' })])
   expect(f.db.prepare('SELECT text,status FROM assistant_topic_entries WHERE source_id=?').get(source.id))
     .toMatchObject({ text: withdrawn, status: 'active' })
+})
+
+it('keeps cross-topic derived text usable until its original entry source is withdrawn', async () => {
+  const f = await fixture()
+  f.config.constitutionRules = true
+  const source = f.message('合成决定来源', 'human')
+  const hiddenSource = f.message('另一条已撤回的合成来源', 'human')
+  const marker = 'CROSS_TOPIC_ENTRY_CANARY'
+  const independent = '仍有效的独立记录'
+  const excluded = 'EXCLUDED_TOPIC_ENTRY_CANARY'
+  f.call('updateAssistantTopic', { expectedVersion: 1, add: [
+    { section: 'decision', text: marker, sourceMessageId: source.id },
+    { section: 'next', text: independent },
+    { section: 'constraint', text: excluded, sourceMessageId: hiddenSource.id },
+  ] }, f.topic.id)
+  const withdraw = (id: string) => transaction(f.db, () => f.service.run('withdrawChatMessage', {
+    params: { id: f.conversation.id, messageId: id }, body: { expectedVersion: 1 },
+    query: {}, headers: { 'Idempotency-Key': randomUUID() },
+  }))
+  withdraw(hiddenSource.id)
+  // Source messages are older than the curator's dialogue window; the marker
+  // is available only through the original topic entry.
+  for (let i = 0; i < 12; i++) f.message('合成过渡消息 ' + i, 'human')
+  const first = f.queue('开始讨论一个子话题')
+  const split = new TopicCuratorWorker(f.db, f.config, Date.now, async input => {
+    const prompt = JSON.parse(input.prompt)
+    expect(prompt.currentTopic.entries).toContainEqual(expect.objectContaining({ text: marker }))
+    expect(input.prompt).not.toContain(excluded)
+    expect(prompt.messages.map((message: { id: string }) => message.id)).not.toContain(source.id)
+    expect(JSON.stringify(prompt.messages)).not.toContain(marker)
+    return result({ action: 'new_topic', title: '派生话题', summary: marker,
+      body: { context: marker, add: [{ section: 'decision', text: marker }] } })
+  })
+  expect(await split.tick()).toBe(true)
+  const derived = JSON.parse(f.job(first).result_json!)
+  expect(derived).toMatchObject({ action: 'new_topic', version: 1 })
+  expect(f.db.prepare('SELECT 1 FROM assistant_topic_memory_sources WHERE topic_id=? AND message_id=?')
+    .get(derived.topicId, hiddenSource.id)).toBeUndefined()
+  const detail = (id: string) => f.call('assistantTopic', null, id, undefined, { view: 'entries' }).data
+  const history = (id: string) => f.call('assistantTopicHistory', null, id, undefined, { view: 'entries' }).data
+  const index = () => f.call('assistantTopics', null, undefined, undefined, { assistantId: f.agent.id }).data
+  expect(JSON.stringify(detail(derived.topicId))).toContain(marker)
+  expect(JSON.stringify(history(derived.topicId))).toContain(marker)
+  expect(JSON.stringify(index())).toContain(marker)
+  const continued = await sendDaily(f, '接下来继续讨论这个子话题。', prompt => {
+    expect(JSON.stringify(prompt)).toContain(marker)
+  })
+
+  // Transfer the first derived topic again, without a direct source-bearing
+  // entry in that topic. Its inherited topic-level source must survive.
+  expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async input => {
+    expect(JSON.parse(input.prompt).currentTopic.summary).toBe(marker)
+    return result({ action: 'new_topic', title: '进一步派生', summary: marker,
+      body: { context: marker, add: [{ section: 'next', text: marker }] } })
+  }).tick()).toBe(true)
+  const transitive = JSON.parse(f.job(continued.turn.id).result_json!)
+  expect(transitive).toMatchObject({ action: 'new_topic', version: 1 })
+  expect(JSON.stringify(detail(transitive.topicId))).toContain(marker)
+
+  withdraw(source.id)
+  expect(f.readTopic().entries).toEqual([expect.objectContaining({ text: independent })])
+  for (const id of [derived.topicId, transitive.topicId]) {
+    expect(JSON.stringify(detail(id))).not.toContain(marker)
+    expect(JSON.stringify(history(id))).not.toContain(marker)
+  }
+  expect(JSON.stringify(index())).not.toContain(marker)
+  expect(JSON.stringify(topicReference(f.service, f.agent.id, 'personal', { includeIndex: true }))).not.toContain(marker)
+  await sendDaily(f, '继续讨论现在可用的记录。', prompt => {
+    expect(JSON.stringify(prompt)).not.toContain(marker)
+  })
+})
+
+it('tracks entry sources when the curator rewrites topic text using the existing assertions', async () => {
+  const f = await fixture()
+  const source = f.message('合成来源', 'human')
+  const marker = 'REWRITTEN_TOPIC_ENTRY_CANARY'
+  const saved = f.call('updateAssistantTopic', { expectedVersion: 1,
+    add: [{ section: 'decision', text: marker, sourceMessageId: source.id }] }, f.topic.id).data
+  for (let i = 0; i < 12; i++) f.message('合成过渡消息 ' + i, 'human')
+  const turnId = f.queue('整理这次讨论的摘要')
+  expect(await new TopicCuratorWorker(f.db, f.config, Date.now, async input => {
+    const prompt = JSON.parse(input.prompt)
+    expect(prompt.currentTopic.entries).toContainEqual(expect.objectContaining({ text: marker }))
+    expect(prompt.messages.map((message: { id: string }) => message.id)).not.toContain(source.id)
+    return result({ action: 'update_topic', topicId: f.topic.id, baseVersion: saved.version,
+      summary: marker, body: { context: marker, retire: [{ id: 'd1', resolution: 'superseded' }] } })
+  }).tick()).toBe(true)
+  expect(JSON.parse(f.job(turnId).result_json!)).toMatchObject({ action: 'update_topic', version: saved.version + 1 })
+  expect(f.readTopic()).toMatchObject({ summary: marker, context: marker })
+  transaction(f.db, () => f.service.run('withdrawChatMessage', {
+    params: { id: f.conversation.id, messageId: source.id }, body: { expectedVersion: 1 },
+    query: {}, headers: { 'Idempotency-Key': randomUUID() },
+  }))
+  expect(JSON.stringify(f.readTopic())).not.toContain(marker)
+  expect(JSON.stringify(f.call('assistantTopicHistory', null, f.topic.id, undefined, { view: 'entries' }).data)).not.toContain(marker)
 })
 
 it('fails invalid model output and unavailable models without touching the topic', { timeout: 30000 }, async () => {
