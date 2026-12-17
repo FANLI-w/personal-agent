@@ -2571,7 +2571,12 @@ describe('personal to-do write authority with rules enabled', () => {
    ['帮我把提交论文加到我的待办，暂时不要加了', '加到我的待办'],
    ['帮我把提交论文加到我的待办，但不要现在加', '加到我的待办'],
    ['把提交论文加到我的待办只是个例子', '加到我的待办'],
-  ]) {
+   ['帮我把提交论文加到我的待办，算了', '加到我的待办'],
+   ['帮我把提交论文加到我的待办，不用了', '加到我的待办'],
+   ['在待办里面怎么添加提交论文', '添加提交论文'],
+   ['把提交论文加到我的待办的操作要怎么弄', '加到我的待办'],
+   ['把提交论文加到我的待办是个好主意', '加到我的待办'],
+  ] as const) {
    const turn = await add(text, quote)
    expect(turn.assistantReceipt, text).toBeUndefined()
    expect(s.count('personal_work_tasks'), text).toBe(0)
@@ -2593,14 +2598,18 @@ describe('personal to-do write authority with rules enabled', () => {
    ['不要把提交论文这条待办标为完成', '标为完成'],
    ['提交论文这件事先不用标为完成', '标为完成'],
    ['这条待办提交论文已经标为完成', '标为完成'],
-  ]) {
+   ['这条待办提交论文应该标为完成', '标为完成'],
+   ['这条待办提交论文可以标为完成', '标为完成'],
+   ['把提交论文标为完成那件事暂时取消', '标为完成'],
+   ['把提交论文标为完成的操作加到我的待办', '标为完成'],
+  ] as const) {
    await complete(text, quote)
    expect((await s.call('personalWorkTask',null,{id:taskId})).value.data, text).toMatchObject({status:'ready', version:1})
   }
   await complete('请把提交论文这条待办标为完成')
   expect((await s.call('personalWorkTask',null,{id:taskId})).value.data).toMatchObject({status:'completed', version:2})
   expect(s.count('personal_work_tasks')).toBe(1)
- })
+ }, 60000)
 
  it('preserves short instructions and polite requests in question form', async () => {
   const s = await setup(true, { constitutionRules: true }), { conversation: { id } } = await s.own()
@@ -2608,6 +2617,7 @@ describe('personal to-do write authority with rules enabled', () => {
   for (const [index, text] of [
    '给我记个待办，提交论文', '帮我记一下待办：提交论文',
    '能不能把提交论文加到我的待办？', '把提交论文加到我的待办可以吗？',
+   '提交论文这件事加到我的待办', '把提交论文记成待办',
   ].entries()) {
    const sent = await s.send(id, text)
    await s.tick(async () => modelResult(JSON.stringify({kind:'personal_todo',action:'add',
@@ -2616,6 +2626,26 @@ describe('personal to-do write authority with rules enabled', () => {
    expect(turn, text).toMatchObject({status:'succeeded',assistantReceipt:{kind:'work_task'}})
    expect((await s.call('personalWorkTask',null,{id:turn.assistantReceipt.taskId})).value.data).toMatchObject({title,status:'ready'})
    expect(s.count('personal_work_tasks')).toBe(index + 1)
+  }
+ })
+
+ it('accepts object-first and ordinary completion instructions', async () => {
+  const s = await setup(true, { constitutionRules: true }), { conversation: { id } } = await s.own()
+  for (const [title, completion] of [
+   ['提交论文', '提交论文这条待办帮我勾掉'],
+   ['核对封面', '核对封面标为完成'],
+   ['确认颜色', '帮我把确认颜色这条待办打个勾'],
+   ['verify labels', 'Complete the todo verify labels'],
+  ] as const) {
+   const text = `帮我新增待办：${title}`, sent = await s.send(id, text)
+   await s.tick(async () => modelResult(JSON.stringify({kind:'personal_todo',action:'add',
+    authority:{messageId:sent.message.id,quote:text},content:{messageId:sent.message.id,quote:title}})))
+   const created = await s.turn(sent.turn.id)
+   expect(created).toMatchObject({status:'succeeded',assistantReceipt:{kind:'work_task'}})
+   const taskId = created.assistantReceipt.taskId, done = await s.send(id, completion)
+   await s.tick(async () => modelResult(JSON.stringify({kind:'personal_todo',action:'complete',taskId,reference:'named',target:title,
+    authority:{messageId:done.message.id,quote:completion}})))
+   expect((await s.call('personalWorkTask',null,{id:taskId})).value.data, completion).toMatchObject({status:'completed',version:2})
   }
  })
 

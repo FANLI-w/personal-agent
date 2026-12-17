@@ -52,29 +52,67 @@ const completeSignal = /(?:标(?:记|为)|设为|改为|打钩|打勾|勾|结案
 
 // The model may identify an item, but it must not turn a mention of the
 // operation into permission. Require an imperative in the owner's own words.
-const directivePrefix = /^(?:(?:请(?:你)?|麻烦(?:你)?|劳驾|拜托(?:你)?|(?:帮|替|为)我|给我(?!的)|我(?:想请|需要|要)你|你来|那就|就|先|再|顺便|现在)\s*)+/u
+const directivePrefix = /^(?:(?:请(?:你)?|麻烦(?:你)?|劳驾|拜托(?:你)?|(?:你)?(?:帮|替|为)我|给我(?!的)|我(?:想请|需要|要|希望)你|你来|那就|就|先|再|顺便|现在)\s*)+/u
 const politeDirective = /^(?:请问\s*)?(?:你\s*)?(?:能否|能不能|可不可以|可以不可以|是否可以|可以|能)\s*(?:(?:帮|替|为|给)我\s*)?/u
 const politeEnding = /(?:可以吗|行吗|好吗|好么|行不行|可不可以)\s*[？?]?$/u
-const chineseDestination = /^(?:把|将|给|在|往|向|(?:我的|个人)?(?:待办|任务清单|任务列表|备忘清单|清单)|记(?:下|住)?|加|添|写入|列|录|保存|放|收|登记|建|新增|创建|加入|纳入)/u
-const additionChange = /(?:记(?:下|住|到|进|入|为|作|一下|(?:一)?[条项个]|这个|这条|那条)|加|添|写入|列(?:入|进|到|为|在)|录入|保存|放(?:到|进|入)|收(?:进|入)|登记|新建|新增|创建|加入|纳入)|\b(?:add|put|save|log|create|record|note|enter)\b/iu
-const completionChange = /(?:标(?:记)?[^，,。；;！？!?\n]{0,100}?(?:为|成)\s*(?:已)?完成|标记完成|(?:设为|改为)(?:已)?完成|打钩|打勾|勾(?:掉|上|选)|结案|结掉|销项|划掉|办结|关闭)|\b(?:mark\b[^.!?;\n]{0,100}\b(?:done|complete|completed)|check\b[^.!?;\n]{0,100}\boff|cross\b[^.!?;\n]{0,100}\boff|close off)\b/iu
-const chineseCompletion = /^(?:把|将|给|为|标|设为|改为|打钩|打勾|勾|结案|结掉|销项|划掉|办结|关闭|(?:这|那|刚才|刚刚|上面|上一)[^，,。；;！？!?\n]{0,100})/u
-const englishDirective = /^(?:(?:(?:could|can|would|will) you|please)\s+)*(?:help me\s+)?(?:add|put|save|log|create|record|note|enter|mark|check|cross|close)\b/iu
-const discussion = /(?:^|[，,。；;：:\n])\s*(?:比如|例如|举(?:个)?例(?:子)?|假设|假如|(?:如果)?只是举例|(?:我|你|他|她|老师|同事)(?:刚才|之前|曾经)?(?:在考虑|正在考虑|在想|想问|想知道|想了解|想讨论|说|问|建议)|(?:请问|请教|告诉我|讲讲|解释|说明)\s*(?:如何|怎么|是否|能否|能不能)|(?:for example|suppose|hypothetically|what if|I was considering|I am considering|I wonder|should I|do you think)\b)|(?:只是|仅是|仅仅是)(?:个|一个)?(?:例子|示例|举例)|\b(?:just|only) (?:an? )?example\b/iu
-const advisoryQuestion = /(?:是不是|是否|要不要|该不该|应不应该|有没有必要|应该不应该|合不合适|是否合适|好不好|怎么样|怎么做|怎么样做)|(?:吗|么|还是[^，,。；;！？!?\n]*)\s*[。！？!?]*$/u
-const reportedChange = /(?:已经|已被|曾经|已经被|已)\s*(?:添加|新增|创建|加到|加进|列入|存入|设为|改为|标记|标为|勾掉|完成)|(?:加(?:进|入|到)|添加|新增|记下|记入|标(?:记)?(?:为|成)|设为|改为|勾掉|销项|完成)[^，,。；;：:！？!?\n]{0,60}了\s*$/u
-const cancelledDirective = /(?:^|[，,。；;！？!?\n])\s*(?:(?:但|不过|其实|请|先|暂时|现在)\s*)*(?:别|不要|不用|不必|无需|不需要|不想|不打算|暂不|先不|取消)(?:再|去)?(?:把|将|帮我|替我|给我)|(?:别|不要|不用|不必|无需|不需要|不想|不打算|暂不|先不)\s*(?:(?:再|去|先|现在|马上|暂时)\s*)*(?:记|存|添|加|列|建|标|改|设|打勾|勾|创建|完成|操作)|\b(?:don't|do not|never|no need to|need not)\s+(?:add|put|save|log|create|record|mark|complete|check|cross|close)\b/iu
+const englishPolite = /^(?:(?:could|can|would|will) you\s+)(?:please\s+)?/iu
+const statementSubject = /^(?:(?:我|你|他|她)(?:们)?(?!的)|老师|同事|(?:I|we|he|she|they|you)\b)/iu
+const uncertainOperation = /(?:怎么|如何|怎样|为什么|是否|是不是|要不要|该不该|应该|应当|可以|需要|建议|可能|准备|打算|考虑|已经|已被|已|曾经)\s*$/u
+const advisoryQuestion = /(?:是不是|是否|要不要|该不该|应不应该|有没有必要|好不好|怎么样|怎么弄|怎么做)|(?:吗|么|还是[^，,。；;！？!?\n]*)\s*[。！？!?]*$/u
+const discussion = /^(?:比如|例如|举(?:个)?例(?:子)?|假设|假如|(?:如果)?只是举例|(?:我|你|他|她|老师|同事)(?:刚才|之前|曾经|只是|正在|在)*(?:考虑|想问|想知道|想了解|想讨论|讨论|说|问|建议)|(?:请问|请教|(?:请|帮我)?(?:告诉我|讲讲|解释|说明))\s*(?:如何|怎么|怎样|是否|能否|能不能)|(?:for example|suppose|hypothetically|what if|I was considering|I am considering|I wonder|should I|do you think)\b)|(?:只是|仅是|仅仅是)(?:个|一个)?(?:例子|示例|举例)|\b(?:just|only) (?:an? )?example\b/iu
+const negativeOperation = /(?:别|不要|不用|不必|无需|不需要|不想|不打算|暂不|先不)\s*(?:(?:再|去|先|现在|马上|暂时)\s*)*(?:把|将|帮我|替我|给我|记|存|添|加|列|建|标|改|设|打勾|勾|创建|完成|操作)|\b(?:don't|do not|never|no need to|need not)\s+(?:add|put|save|log|create|record|mark|complete|check|cross|close)\b/iu
+const cancelledRequest = /^(?:(?:但|不过|其实|请|先|暂时|现在)\s*)*(?:算了|不用了|别了|先不(?:了|做了)?|暂时先?别|取消(?:吧|这次|这个|这条)?|never mind|no thanks|cancel)\s*[。！？!?]*$|(?:暂时|先|现在)\s*(?:取消|别做了|不用了)\s*[。！？!?]*$/iu
+
+const chineseList = '(?:我的|个人)?(?:待办(?:清单|列表|事项)?|任务清单|任务列表|备忘清单|清单)'
+const addVerb = '(?:记(?:下|住)?|添加|增加|加|添|写|列|录|保存|放|收|登记|新建|新增|创建|建|加入|纳入)'
+const listPosition = '(?:里|中|内|上|里面)?'
+const imperativeEnding = '(?:去|吧|一下|哈|谢谢)?\\s*$'
+const addToList = new RegExp(`${addVerb}(?:到|进|入|在|成|为|作)?(?:一下|一?[条项个]|[这那](?:一)?[条项个])?\\s*${chineseList}${listPosition}${imperativeEnding}`, 'u')
+const addInList = new RegExp(`^(?:(?:给|在|往|向)\\s*${chineseList}${listPosition}|${chineseList}(?:里|中|内|上|里面))\\s*(?:再|先)?\\s*${addVerb}(?!了|过|的)`, 'u')
+const englishAddition = /^(?:add|put|save|log|create|record|note|enter)\b[^.!?;\n]{0,120}\b(?:my\s+(?:task\s+)?list|(?:to[ -]?do|task)\s+list|checklist|to[ -]?do)\b(?:\s+(?:for\b.*|please))?$/iu
+
+const completionVerb = '(?:标(?:记)?(?:为|成)?(?:已)?完成|(?:设为|改为)(?:已)?完成|打(?:个)?[钩勾]|勾(?:掉|上|选)|结案|结掉|销项|划掉|办结|关闭)'
+const completionAtEnd = new RegExp(`${completionVerb}${imperativeEnding}`, 'u')
+const completionAtStart = new RegExp(`^${completionVerb}(?!了|过|的)`, 'u')
+const separatedCompletion = /^标(?:记)?[^，,。；;！？!?\n]{0,100}(?:为|成)(?:已)?完成\s*$/u
+const englishCompletion = /^(?:mark\b[^.!?;\n]{0,100}\b(?:done|complete|completed)|(?:check|cross)\b[^.!?;\n]{0,100}\boff|complete\s+(?:(?:the|this|that|my)\s+)?(?:to[ -]?do|task|item)\b|close off\b)/iu
+
+function todoClauses(text: string) {
+  return (text.match(/[^，,。；;！？!?\n]+[！？!?]?/gu) ?? []).map(part => {
+    const [body, ...content] = part.trim().split(/[：:]/u)
+    return { body: body!.trim(), label: content.length > 0 }
+  })
+}
+
+function disclaimsTodoWrite(text: string) {
+  return todoClauses(text).some(({body}) => discussion.test(body) || withdrew.test(body) ||
+    cancelledRequest.test(body) || negativeOperation.test(body))
+}
+
+function directiveBody(clause: string) {
+  const polite = politeDirective.test(clause) || politeEnding.test(clause) || englishPolite.test(clause)
+  const command = clause.replace(politeDirective, '').replace(politeEnding, '').replace(englishPolite, '')
+    .replace(/^(?:please\s+|help me\s+)+/iu, '').replace(directivePrefix, '').replace(/[！？!?]$/u, '').trim()
+  if (statementSubject.test(command) || nonInstruction.test(command) || advisoryQuestion.test(command) ||
+    !polite && /[？?]$/u.test(clause)) return
+  return command
+}
 
 function explicitTodoAuthority(text: string, intent: 'add' | 'complete') {
-  if (discussion.test(text) || withdrew.test(text) || cancelledDirective.test(text)) return false
-  return (text.match(/[^，,。；;！？!?\n]+[！？!?]?/gu) ?? []).some(part => {
-    const clause = part.trim()
-    const polite = politeDirective.test(clause) || politeEnding.test(clause) || /^(?:could|can|would|will) you\s/iu.test(clause)
-    const command = clause.replace(politeDirective, '').replace(politeEnding, '').replace(directivePrefix, '').trimStart()
-    if (nonInstruction.test(clause) || advisoryQuestion.test(command) || !polite && /[？?]$/u.test(clause)) return false
-    if (!englishDirective.test(command) && !(intent === 'add' ? chineseDestination : chineseCompletion).test(command)) return false
-    if (reportedChange.test(command.split(/[：:]/u)[0]!)) return false
-    return intent === 'add' ? todoObject.test(clause) && (additionChange.test(command) || /^(?:我的|个人)?待办\s*[：:]/u.test(command)) : completionChange.test(command)
+  if (disclaimsTodoWrite(text)) return false
+  return todoClauses(text).some(({body, label}) => {
+    const command = directiveBody(body)
+    if (!command) return false
+    const addition = (label && /^(?:我的|个人)?待办$/u.test(command)) || addInList.test(command) || englishAddition.test(command)
+    const destination = addToList.exec(command)
+    const addsItem = addition || !!destination && !uncertainOperation.test(command.slice(0, destination.index))
+    if (intent === 'add') return addsItem
+    // A to-do can itself describe changing a task's state. Its requested
+    // destination decides the operation, rather than the words in the item.
+    if (addsItem) return false
+    const completion = completionAtEnd.exec(command)
+    return !!completion && !uncertainOperation.test(command.slice(0, completion.index)) ||
+      completionAtStart.test(command) || separatedCompletion.test(command) || englishCompletion.test(command)
   })
 }
 
@@ -204,8 +242,7 @@ export function applyTodoOutput(s: ChatService, turn: AgentTurn, input: TurnInpu
     ...((explicit || continuing) ? { clarification: { intent, authorizationMessageId: continuing ? pending.authorizationMessageId : output.authority.messageId } } : {}),
   })
   const turnText = unquotedOwnerText(currentTurnText(s, turn.id))
-  if (!inventory || !quote || !command.includes(quote) || nonInstruction.test(command) || discussion.test(command) ||
-    withdrew.test(turnText) || cancelledDirective.test(turnText) || (!explicit && !continuing) ||
+  if (!inventory || !quote || !command.includes(quote) || nonInstruction.test(command) || disclaimsTodoWrite(turnText) || (!explicit && !continuing) ||
     (continuing && !explicit && (/[？?]/u.test(command) || advisoryQuestion.test(command) ||
       /^(?:算了|不用了|别了|先不|往后再|取消|never mind|no thanks|cancel)/iu.test(command)))) {
     return { text: '我还没有修改个人待办。你可以直接告诉我要添加或完成哪一项。' }
