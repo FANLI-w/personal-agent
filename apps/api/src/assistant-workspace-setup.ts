@@ -115,7 +115,7 @@ function checkAutomaticEditContext(s: ChatService, setup: AssistantWorkspaceSetu
     if (!previousId) break
     if (visited.has(previousId)) fail('FORBIDDEN')
     visited.add(previousId)
-    const previous = s.db.prepare(`SELECT document FROM personal_work_tasks WHERE id=? AND owner_id=? AND conversation_id=?
+    const previous: Row | undefined = s.db.prepare(`SELECT document FROM personal_work_tasks WHERE id=? AND owner_id=? AND conversation_id=?
       AND json_extract(document,'$.sourceConversationId')=?`).get(previousId, s.c.actor.id, group.id, group.id)
     if (!previous) fail('FORBIDDEN')
     current = read(previous).workspaceSetup

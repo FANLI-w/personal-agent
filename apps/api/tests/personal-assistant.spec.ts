@@ -506,16 +506,23 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
   expect((await s.call('personalWorkTask',null,{id})).value.data).toMatchObject({status:'ready',version:1})
  })
 
- it('loads the canonical colleague documents for the coordinator and every research, project and IP specialist in actual bounded model input',async()=>{
-  const s=await setup(),own=await s.own()
+ it.each([false,true])('loads the canonical colleague documents for the coordinator and every research, project and IP specialist in actual bounded model input (rules=%s)',async constitutionRules=>{
+  const s=await setup(true,{constitutionRules}),own=await s.own()
   const personal=agentRoles.find(role=>role.id===roleDefaults.coordinator)!
   const first=await s.send(own.conversation.id,'你好，一起看看今天的研究')
   await s.tick(async input=>{
    const p=JSON.parse(input.prompt)
    expect(p.requestedAgent.profile.personality).toBe(personal.profile.personality)
    expect(p.requestedAgent.profile.capabilityDescription).toBe(personal.profile.capabilityDescription)
-   expect(input.system).toContain(researchConversationPolicy)
-   expect(input.system).toContain(conversationDialoguePolicy.owner)
+   if(constitutionRules){
+    expect(input.system).toContain(PLATFORM_WORK_RULE.content)
+    expect(input.system).toContain('Use the profile\'s style')
+    expect(input.system).toContain('Keep private context')
+    expect(p).not.toHaveProperty('projectEntrySources')
+   }else{
+    expect(input.system).toContain(researchConversationPolicy)
+    expect(input.system).toContain(conversationDialoguePolicy.owner)
+   }
    expect(input.system).not.toContain(conversationDialoguePolicy.consultation)
    expect(input.system).not.toContain(conversationDialoguePolicy.group)
    expect(chatInputTokenBound(input.system,input.prompt)+input.maxTokens).toBeLessThanOrEqual(first.turn.budget.maxTokens)
@@ -541,13 +548,17 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
   }
  })
 
- it('adapts ordinary personal replies using earlier owner turns without creating permanent entries', async () => {
-  const s = await setup(), own = await s.own()
+ it.each([false,true])('adapts ordinary personal replies using earlier owner turns without creating permanent entries (rules=%s)', async constitutionRules => {
+  const s = await setup(true,{constitutionRules}), own = await s.own()
   await s.send(own.conversation.id, '这次说得口语一点。')
   await s.tick(async () => modelResult('好。'))
   const next = await s.send(own.conversation.id, '那明天呢？')
   await s.tick(async input => {
-   expect(input.system).toContain('Adapt reply length')
+   if(constitutionRules){
+    expect(input.system).toContain('Follow the relevant thread and its latest correction')
+    expect(input.system).toContain('Use the profile\'s style')
+    expect(JSON.parse(input.prompt)).not.toHaveProperty('projectEntrySources')
+   }else expect(input.system).toContain('Adapt reply length')
    expect(input.prompt).toContain('这次说得口语一点。')
    return modelResult('明天再接着聊。')
   })
@@ -565,8 +576,8 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
   expect(readAssistantStickerReply('```json\n{"status":"ok"}\n```')).toBeUndefined()
   expect(readAssistantStickerReply('优先考虑混合效应模型，并明确被试内的相关性。')).toBeUndefined()
  })
- it('preserves custom tone and readable replies for invalid sticker output and scientific answers',async()=>{
-  const s=await setup(),own=await s.own(),id=own.conversation.id
+ it.each([false,true])('preserves custom tone and readable replies for invalid sticker output and scientific answers (rules=%s)',async constitutionRules=>{
+  const s=await setup(true,{constitutionRules}),own=await s.own(),id=own.conversation.id
   const personality='语气直接，严肃讨论不发表情。'
   const edited=await s.call('updateContactProfile',{displayName:own.agent.displayName,introduction:'',capabilityDescription:'',personality,expectedVersion:own.agent.profile.version},{id:own.agent.id})
   expect(edited.status,edited.text).toBe(200)
@@ -580,8 +591,14 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
    const sent=await s.send(id,request)
    await s.tick(async(input)=>{
     expect(JSON.parse(input.prompt).requestedAgent.profile.personality).toBe(personality)
-    expect(input.system).toContain('Use the owner’s saved style')
-    expect(input.system).toContain('Use plain text for serious discussion')
+    if(constitutionRules&&request!=='发表情吧。'){
+     expect(input.system).toContain('Use the profile\'s style')
+     expect(input.system).toContain('Use plain text, up to 8000 characters')
+     expect(JSON.parse(input.prompt)).not.toHaveProperty('projectEntrySources')
+    }else{
+     expect(input.system).toContain('Use the owner’s saved style')
+     expect(input.system).toContain('Use plain text for serious discussion')
+    }
     return modelResult(output)
    })
    const progress=(await s.call('chatTurnProgress',null,{id:sent.turn.id})).value.data
@@ -985,8 +1002,8 @@ describe('personal assistant actual HTTP/SQLite; model callbacks are synthetic',
   expect((await s.call('changePersonalFollowup',{expectedVersion:created.version,action:'cancel'},{id:created.id})).status).toBe(200)
   expect(await new PersonalFollowupWorker(s.db,s.config,()=>Date.parse(created.nextDeliveryAt)+1).tick()).toBe(false);expect(s.count('chat_messages')).toBe(0)
  })
- it.each([0,1,2,3])('dispatches default4000 with five complete existing profiles and preferences, and updates the parent receipt after child retry %i',async variant=>{
-  const s=await setup(),own=await s.own(),targets:{id:string}[]=[]
+ it.each([0,1,2,3].flatMap(variant=>[false,true].map(constitutionRules=>({variant,constitutionRules}))))('dispatches default4000 with five complete existing profiles and preferences, and updates the parent receipt after child retry $variant (rules=$constitutionRules)',async({variant,constitutionRules})=>{
+  const s=await setup(true,{constitutionRules}),own=await s.own(),targets:{id:string}[]=[]
   if(variant)expect((await s.call('updateContactProfile',{displayName:own.agent.displayName+'甲'.repeat(variant),introduction:own.agent.profile.introduction,capabilityDescription:own.agent.profile.capabilityDescription,personality:own.agent.profile.personality,expectedVersion:own.agent.profile.version},{id:own.agent.id})).status).toBe(200)
   for(const [index,name] of ['论文结构','阅读文献','项目分析','研究设计','代码讨论'].entries())targets.push((await s.call('createPersonalAgent',{...profile,displayName:`合成${name}助手`,introduction:`讨论用户提供的${name}文字。`,capabilityDescription:`仅讨论${name}。\n${agentCreationBoundary}`,personality:'先结论，说明未知。'})).value.data)
   for(const [topic,content] of [['回复方式','先给结论，再简要解释。'],['称呼','叫我小罗。'],['语言','使用中文。']])await s.call('createPersonalMemory',{topic,content,scope:'general'})
@@ -1354,8 +1371,8 @@ describe('model-driven project entry from the actual personal chat',{timeout:300
   }
   expect(s.count('assistant_projects')).toBe(0);expect(s.count('personal_work_tasks')).toBe(0)
  })
- it('keeps a deadline and unclear goal conversational even when the model proposes a project or records a reply',async()=>{
-  const s=await setup(),own=await s.own()
+ it.each([false,true])('keeps a deadline and unclear goal conversational even when the model proposes a project or records a reply (rules=%s)',async constitutionRules=>{
+  const s=await setup(true,{constitutionRules}),own=await s.own()
   for(const text of [
    '组内要求我们周四汇报，现在目标还不太明确，我们应该怎么开展？',
    '组内要求我们周四汇报。现在目标还不太明确。',
@@ -1363,7 +1380,10 @@ describe('model-driven project entry from the actual personal chat',{timeout:300
   ]){
    const sent=await s.send(own.conversation.id,text)
    await s.tick(async input=>{
-    expect(input.system).toContain('dates alone')
+    if(constitutionRules&&!text.startsWith('这份报告')){
+     expect(input.system).toContain('Authorization comes from the current owner\'s instruction')
+     expect(JSON.parse(input.prompt)).not.toHaveProperty('projectEntrySources')
+    }else expect(input.system).toContain('dates alone')
     return modelResult(JSON.stringify(project(text,sent.message.id,
      text.startsWith('这份报告') ? {authorizationEvidence:'交给你持续跟进'} : {})))
    })
@@ -1471,8 +1491,8 @@ describe('model-driven project entry from the actual personal chat',{timeout:300
  it.each([
   {mode:'ordinary',text:'下周组会研究讨论稿交给你持续盯着，按现有研究记录准备，整理好后给我验收。',budget:16000,reserve:4096},
   {mode:'coordinate',text:'帮我整理组会研究讨论稿并持续跟进，按现有研究记录准备，整理好后给我验收。',budget:4000,reserve:512},
- ])('keeps available specialists ahead of optional history at the default $mode budget',async({mode,text,budget,reserve})=>{
-  const s=await setup(),own=await s.own()
+ ].flatMap(test=>[false,true].map(constitutionRules=>({...test,constitutionRules}))))('keeps available specialists ahead of optional history at the default $mode budget (rules=$constitutionRules)',async({mode,text,budget,reserve,constitutionRules})=>{
+  const s=await setup(true,{constitutionRules}),own=await s.own()
   for(const title of ['旧材料核对','旧图表说明']){
    const prior=`${title}交给你持续跟进`,sent=await s.send(own.conversation.id,prior)
    await s.tick(async()=>modelResult(JSON.stringify(project(prior,sent.message.id,{title}))))
@@ -1513,8 +1533,8 @@ describe('model-driven project entry from the actual personal chat',{timeout:300
   expect(s.db.prepare('SELECT contact_id FROM assistant_project_commitments ORDER BY rowid DESC LIMIT 1').get()!.contact_id).toBe(specialist.id)
   expect(s.count('assistant_projects')).toBe(3)
  },60000)
- it('keeps optional inventory inside the actual budget for an established account with many active commitments',async()=>{
-  const s=await setup(),own=await s.own()
+ it.each([false,true])('keeps optional inventory inside the actual budget for an established account with many active commitments (rules=%s)',async constitutionRules=>{
+  const s=await setup(true,{constitutionRules}),own=await s.own()
   for(let index=0;index<6;index++){
    const text=`第${index}项长期准备交给你持续推进`,sent=await s.send(own.conversation.id,text),base=project(text,sent.message.id)
    base.project.title=`项目${index}`+'合成资料'.repeat(30)
@@ -1525,12 +1545,12 @@ describe('model-driven project entry from the actual personal chat',{timeout:300
    expect(stored.map(row=>JSON.parse(String(row.document)))).toEqual(base.project.commitments.map(item=>expect.objectContaining({title:item.title,instructions:item.instructions,acceptanceCriteria:item.acceptanceCriteria})))
   }
   const sent=await s.send(own.conversation.id,'今天只聊一下这段文字的意思。')
-  await s.tick(async input=>{const p=JSON.parse(input.prompt);expect(p.projectEntrySources.projects.length).toBeLessThan(6);expect(chatInputTokenBound(input.system,input.prompt)+input.maxTokens).toBeLessThanOrEqual(sent.turn.budget.maxTokens);return modelResult('好，我们就看这段文字。')})
+  await s.tick(async input=>{const p=JSON.parse(input.prompt);if(constitutionRules)expect(p).not.toHaveProperty('projectEntrySources');else expect(p.projectEntrySources.projects.length).toBeLessThan(6);expect(chatInputTokenBound(input.system,input.prompt)+input.maxTokens).toBeLessThanOrEqual(sent.turn.budget.maxTokens);return modelResult('好，我们就看这段文字。')})
   expect(await s.turn(sent.turn.id)).toMatchObject({status:'succeeded'})
   expect(s.count('assistant_projects')).toBe(6);expect(s.count('personal_work_tasks')).toBe(6)
  },60000)
- it('binds a fresh owner decision to the selected project and commitment instead of the newest project',async()=>{
-  const s=await setup(),own=await s.own()
+ it.each([false,true])('binds a fresh owner decision to the selected project and commitment instead of the newest project (rules=%s)',async constitutionRules=>{
+  const s=await setup(true,{constitutionRules}),own=await s.own()
   for(const title of ['较早项目','较新项目']){const text=`${title}交给你持续跟进`,sent=await s.send(own.conversation.id,text);await s.tick(async()=>modelResult(JSON.stringify(project(text,sent.message.id,{title}))))}
   const rows=s.db.prepare('SELECT id,document FROM assistant_projects ORDER BY rowid').all(),first=rows[0]!,second=rows[1]!,commitment=s.db.prepare('SELECT id FROM assistant_project_commitments WHERE project_id=?').get(first.id!)!
   s.db.prepare("UPDATE assistant_project_commitments SET status='blocked',failure='OWNER_DECISION' WHERE id=?").run(commitment.id!)
