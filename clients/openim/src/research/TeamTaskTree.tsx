@@ -233,8 +233,14 @@ export function TeamTaskTree({
   const [quickTitle, setQuickTitle] = useState("");
   const [quickBusy, setQuickBusy] = useState(false);
   const [quickError, setQuickError] = useState("");
-  const quickFlight = useRef(false);
+  const quickFlight = useRef<symbol>();
+  const quickAttempt = useRef<{ title: string; key: string }>();
   const quickOperation = usePersonalOperation(true, `team-quick-create:${labId}`);
+  useLayoutEffect(() => {
+    quickFlight.current = undefined;
+    setQuickBusy(false);
+    setQuickError("");
+  }, [quickOperation.scope]);
 
   useEffect(() => {
     if (rootCreationRequested) {
@@ -296,22 +302,29 @@ export function TeamTaskTree({
     const title = quickTitle.trim();
     const { isCurrent } = quickOperation.capture();
     if (!title || quickFlight.current || !isCurrent()) return;
-    quickFlight.current = true;
+    if (quickAttempt.current?.title !== title)
+      quickAttempt.current = { title, key: crypto.randomUUID() };
+    const ticket = Symbol();
+    quickFlight.current = ticket;
     setQuickBusy(true);
     setQuickError("");
     try {
       const { data: created } = await researchApi("createTeamTaskNode", {
         params: { id: labId },
         body: { kind: "task", title, parentId: null },
+        idempotencyKey: quickAttempt.current.key,
       });
       if (!isCurrent()) return;
       setQuickTitle("");
+      quickAttempt.current = undefined;
       onCreated(created);
     } catch (error) {
       if (isCurrent()) setQuickError(error instanceof Error ? error.message : "创建任务失败，请重试。");
     } finally {
-      quickFlight.current = false;
-      if (isCurrent()) setQuickBusy(false);
+      if (quickFlight.current === ticket) {
+        quickFlight.current = undefined;
+        if (isCurrent()) setQuickBusy(false);
+      }
     }
   };
 

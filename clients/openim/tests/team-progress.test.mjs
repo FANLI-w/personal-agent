@@ -314,10 +314,11 @@ test("the canvas keeps independent roots aligned, separates unclassified tasks a
   assert.deepEqual(collapsed.nodes.map(({ node }) => node.id), ["first", "project", "second", "third-task"]);
 });
 
-test("quick creation sends only a root task title and reveals the saved draft in the unclassified strip", async () => {
+async function quickCreationFixture(deferred = false) {
   const source = await readFile(new URL("../src/research/TeamTaskTree.tsx", import.meta.url), "utf8");
-  const states = [], refs = [], calls = [];
-  let cursor = 0, refCursor = 0;
+  const states = [], refs = [], calls = [], pending = [], layoutEffects = [], layoutDependencies = [];
+  let cursor = 0, refCursor = 0, layoutCursor = 0;
+  let scope = "team-list", epoch = 0;
   const draft = treeNode("draft-id", null, "task", "核对结果");
   const jsx = (type, props) => ({ type, props });
   const select = (state) => (selector) => selector(state);
@@ -326,6 +327,12 @@ test("quick creation sends only a root task title and reveals the saved draft in
       useState(initial) { const at = cursor++; if (!(at in states)) states[at] = initial; return [states[at], (value) => { states[at] = value; }]; },
       useRef(current) { const at = refCursor++; return refs[at] ||= { current }; },
       useMemo: (evaluate) => evaluate(), useEffect() {}, useId: () => "unclassified",
+      useLayoutEffect(effect, dependencies) {
+        const at = layoutCursor++;
+        const previous = layoutDependencies[at];
+        layoutDependencies[at] = dependencies;
+        if (!previous || dependencies.some((value, index) => value !== previous[index])) layoutEffects.push(effect);
+      },
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "@/store": {
@@ -334,11 +341,21 @@ test("quick creation sends only a root task title and reveals the saved draft in
       useUserStore: select({ selfInfo: {} }),
     },
     antd: { Input: "Input" },
-    "./api": { researchApi: async (...args) => { calls.push(args); return { data: draft }; } },
+    "./api": { researchApi: async (...args) => {
+      calls.push(args);
+      if (deferred) return new Promise(resolve => pending.push(resolve));
+      return { data: draft };
+    } },
     "./research-team": team,
     "./store": { useResearchStore: select({ contacts: [] }) },
     "./team-task-tree": tree,
-    "./usePersonalOperation": { usePersonalOperation: () => ({ capture: () => ({ isCurrent: () => true }) }) },
+    "./usePersonalOperation": { usePersonalOperation: () => ({
+      scope,
+      capture: () => {
+        const captured = epoch;
+        return { isCurrent: () => captured === epoch };
+      },
+    }) },
   };
   const module = { exports: {} };
   vm.runInThisContext(`(function(module,exports,require){${ts.transpileModule(source, {
@@ -352,12 +369,29 @@ test("quick creation sends only a root task title and reveals the saved draft in
   };
   const flatten = (node) => Array.isArray(node) ? node.flatMap(flatten) :
     node && typeof node === "object" ? [node, ...flatten(node.props?.children)] : [];
-  const render = () => { cursor = 0; refCursor = 0; return flatten(module.exports.TeamTaskTree(props)); };
+  const renderOnce = () => { cursor = 0; refCursor = 0; layoutCursor = 0; return flatten(module.exports.TeamTaskTree(props)); };
+  const render = () => {
+    const view = renderOnce();
+    if (!layoutEffects.length) return view;
+    for (const effect of layoutEffects.splice(0)) effect();
+    return renderOnce();
+  };
+  return {
+    calls, pending, props, draft, render,
+    navigate(next) { scope = next; epoch++; },
+    input: () => render().find(({ type }) => type === "Input").props,
+    submit: () => render().find(({ type }) => type === "form").props.onSubmit({ preventDefault() {} }),
+  };
+}
+
+test("quick creation sends only a root task title and reveals the saved draft in the unclassified strip", async () => {
+  const { calls, props, draft, render } = await quickCreationFixture();
   render().find(({ type }) => type === "Input").props.onChange({ target: { value: "  核对结果  " } });
   render().find(({ type }) => type === "form").props.onSubmit({ preventDefault() {} });
   await new Promise(setImmediate);
+  assert.match(calls[0][1].idempotencyKey, /^[\da-f-]{36}$/u);
   assert.deepEqual(calls, [
-    ["createTeamTaskNode", { params: { id: "lab-1" }, body: { kind: "task", title: "核对结果", parentId: null } }],
+    ["createTeamTaskNode", { params: { id: "lab-1" }, body: { kind: "task", title: "核对结果", parentId: null }, idempotencyKey: calls[0][1].idempotencyKey }],
     "reset", "refresh",
   ]);
   props.data = { nodes: [treeNode("earlier-draft", null, "task", "已有任务"), draft], truncated: false };
@@ -366,4 +400,37 @@ test("quick creation sends only a root task title and reveals the saved draft in
   assert.equal(treeView.find(({ props }) => props?.className === "team-canvas-unclassified-label").props["aria-expanded"], true);
   assert.deepEqual(treeView.filter(({ type }) => type === "strong").map(({ props }) => props.children), ["核对结果", "已有任务"]);
   assert.equal(treeView.some(({ type }) => type?.name === "TreeCanvas"), false);
+});
+
+test("quick creation unlocks after a task-route change and isolates old receipts from the new submission", async () => {
+  const fixture = await quickCreationFixture(true);
+  fixture.input().onChange({ target: { value: "核对结果" } });
+  fixture.submit();
+  assert.equal(fixture.input().readOnly, true);
+  fixture.navigate("team-task-detail");
+  assert.equal(fixture.input().readOnly, false);
+  assert.equal(fixture.input().value, "核对结果");
+  // Retrying an unconfirmed title must use the original idempotency key.
+  fixture.submit();
+  assert.equal(fixture.calls[0][1].idempotencyKey, fixture.calls[1][1].idempotencyKey);
+  assert.equal(fixture.input().readOnly, true);
+  fixture.pending[0]({ data: fixture.draft });
+  await new Promise(setImmediate);
+  assert.equal(fixture.input().readOnly, true);
+  assert.equal(fixture.input().value, "核对结果");
+  assert.equal(fixture.calls.length, 2);
+  fixture.pending[1]({ data: fixture.draft });
+  await new Promise(setImmediate);
+  assert.equal(fixture.input().readOnly, false);
+  assert.equal(fixture.input().value, "");
+  assert.deepEqual(fixture.calls.slice(2), ["reset", "refresh"]);
+  fixture.input().onChange({ target: { value: "下一项任务" } });
+  fixture.submit();
+  assert.notEqual(fixture.calls[4][1].idempotencyKey, fixture.calls[0][1].idempotencyKey);
+  fixture.navigate("team-list");
+  fixture.pending[2]({ data: treeNode("next", null, "task", "下一项任务") });
+  await new Promise(setImmediate);
+  assert.equal(fixture.input().readOnly, false);
+  assert.equal(fixture.input().value, "下一项任务");
+  assert.equal(fixture.calls.length, 5);
 });
