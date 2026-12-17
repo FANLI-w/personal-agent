@@ -121,6 +121,41 @@ async function setup(enabled = true, representativeMembers = 0) {
 }
 
 describe('local transcript change synchronization',()=>{
+  it('does not run simultaneous model turns from different members of the same conversation', async () => {
+    const s = await setup(), { group, agents } = await colleagueGroup(s)
+    const first = await s.ask(group.id, agents[0]!.id, [], '合成群聊请求甲', 0)
+    const second = await s.ask(group.id, agents[0]!.id, [], '合成群聊请求乙', 1)
+    let release!: (value: Awaited<ReturnType<ModelCall>>) => void
+    let entered!: () => void
+    const started = new Promise<void>(resolve => { entered = resolve })
+    let calls = 0
+    const call: ModelCall = async () => {
+      calls++
+      if (calls === 1) {
+        entered()
+        return new Promise(resolve => { release = resolve })
+      }
+      return { text: JSON.stringify({ answer: '乙的回答', requests: [] }), failure: null, inputTokens: 1, outputTokens: 1, elapsedMs: 1 }
+    }
+    const worker = new ChatWorker(s.db, s.config, call)
+    const separateConnection = openDatabase(s.config.databasePath)
+    cleanup.push(() => separateConnection.close())
+    const secondWorker = new ChatWorker(separateConnection, s.config, call)
+    const running = worker.tick(true)
+    try {
+      await Promise.race([started, running])
+      expect(calls).toBe(1)
+      expect(await secondWorker.tick(true)).toBe(false)
+      expect((await s.call('chatTurn', null, { id: second.turn.id }, 1)).value.data.status).toBe('queued')
+    } finally {
+      release?.({ text: JSON.stringify({ answer: '甲的回答', requests: [] }), failure: null, inputTokens: 1, outputTokens: 1, elapsedMs: 1 })
+      await running
+    }
+    expect(await secondWorker.tick(true)).toBe(true)
+    expect((await s.call('chatTurn', null, { id: first.turn.id }, 0)).value.data.status).toBe('succeeded')
+    expect((await s.call('chatTurn', null, { id: second.turn.id }, 1)).value.data.status).toBe('succeeded')
+    expect(calls).toBe(2)
+  })
   it('returns only changed snapshots, keeps private turns requester-only, and never starts a model',async()=>{
     const s=await setup(),sent=await s.ask(s.personal.id,s.agent('member_A').id)
     const known=[{messageId:sent.message.id,revision:null}]

@@ -15,23 +15,18 @@ import { MemoryCompressionWorker } from './memory-compression-worker.js'
 import { TopicCuratorWorker } from './topic-curator-worker.js'
 import { ScopedMemoryWorker } from './scoped-memory-worker.js'
 import { waitForWorkerDatabase, workerStep } from './worker-database.js'
+import { runWorkerStages } from './worker-scheduler.js'
 const config=readConfig()
 const releaseProcess=processGuard(config.databasePath);process.once('exit',releaseProcess)
 const db=openDatabase(config.databasePath)
 // Yield during competing API writes instead of blocking lease timers for 2s.
 db.exec('PRAGMA busy_timeout=50')
 await waitForWorkerDatabase(() => checkDatabase(db))
-let stopping=false
+const stopping=new AbortController()
 const catalogWorker=new CommunityCatalogWorker(db,config)
-let catalogFlight:Promise<unknown>|undefined
-let memoryFlight:Promise<unknown>|undefined
-let topicFlight:Promise<unknown>|undefined
-let scopedMemoryFlight:Promise<unknown>|undefined
-let greetingFlight:Promise<boolean|void>|undefined
-let pushFlight:Promise<boolean|void>|undefined
 const feedbackWorker = new FeedbackWorker(db, config)
-let feedbackFlight: Promise<void> | undefined
-const stop=()=>{stopping=true;catalogWorker.close()}
+const stop=()=>stopping.abort()
+stopping.signal.addEventListener('abort', () => catalogWorker.close(), { once: true })
 process.once('SIGINT',stop);process.once('SIGTERM',stop)
 const worker=new ExecutionWorker(db,config)
 const chatWorker=new ChatWorker(db,config)
@@ -44,38 +39,34 @@ const invitationWorker=new TaskInvitationWorker(db,config)
 const memoryWorker=new MemoryCompressionWorker(db,config)
 const topicWorker=new TopicCuratorWorker(db,config)
 const scopedMemoryWorker=new ScopedMemoryWorker(db,config)
+const once = process.argv.includes('--once')
 console.log('B3 worker started; task invitation notices enabled; historical notification kinds remain dormant.')
+const bestEffort = (operation: () => Promise<boolean>, message: string) => async () => {
+  try { return await operation() } catch {
+    console.error(message)
+    return false
+  }
+}
 try {
-  do {
-    if (!catalogFlight && !stopping) catalogFlight = catalogWorker.tick().catch(() => {
-      console.error('Community catalog synchronization failed; prior catalog preserved.')
-    }).finally(() => { catalogFlight = undefined })
-    if (!memoryFlight && !stopping) memoryFlight = memoryWorker.tick().catch(() => {
-      console.error('Assistant memory compression failed; prior memories preserved.')
-    }).finally(() => { memoryFlight = undefined })
-    if (!topicFlight && !stopping) topicFlight = topicWorker.tick().catch(() => {
-      console.error('Assistant topic curation failed; prior topics preserved.')
-    }).finally(() => { topicFlight = undefined })
-    if (!scopedMemoryFlight && !stopping) scopedMemoryFlight = scopedMemoryWorker.tick().catch(() => {
-      console.error('Scoped memory reconciliation failed.')
-    }).finally(() => { scopedMemoryFlight = undefined })
-    const invitation = await workerStep('INVITATION', () => invitationWorker.tick())
-    const reminder = await workerStep('FOLLOWUP', () => followupWorker.tick())
-    if (!greetingFlight && !stopping) greetingFlight = workerStep('GREETING', () => greetingWorker.tick()).catch(() => {
-      console.error('Assistant greeting worker unavailable.')
-    }).finally(() => { greetingFlight = undefined })
-    const project = await workerStep('PROJECT', () => projectWorker.tick())
-    const chat = await workerStep('CHAT', () => chatWorker.tick())
-    const execution = await workerStep('EXECUTION', () => worker.tick())
-    if (process.argv.includes('--once')) await greetingFlight
-    if ((config.androidFcmCredentialsFile || config.androidJPushCredentialsFile) && !pushFlight && !stopping) pushFlight = workerStep('ANDROID_PUSH', () => pushWorker.tick()).catch(() => {
-      console.error('Android assistant push worker unavailable.')
-    }).finally(() => { pushFlight = undefined })
-    if (process.argv.includes('--once')) await pushFlight
-    const im = await workerStep('IM', () => imWorker.tick())
-    if (!feedbackFlight && !stopping) feedbackFlight = feedbackWorker.tick().then(() => {}).catch(() => {
-      console.error('Assistant feedback worker unavailable')
-    }).finally(() => { feedbackFlight = undefined })
-    if (!invitation && !reminder && !project && !chat && !execution && !im) await new Promise(resolve => setTimeout(resolve, 1000))
-  } while (!stopping && !process.argv.includes('--once'))
-} finally { catalogWorker.close(); await Promise.all([catalogFlight, memoryFlight, topicFlight, scopedMemoryFlight, greetingFlight, pushFlight, feedbackFlight]); db.close() }
+  await runWorkerStages({
+    catalog: bestEffort(() => catalogWorker.tick(), 'Community catalog synchronization failed; prior catalog preserved.'),
+    memory: bestEffort(() => memoryWorker.tick(), 'Assistant memory compression failed; prior memories preserved.'),
+    topic: bestEffort(() => topicWorker.tick(), 'Assistant topic curation failed; prior topics preserved.'),
+    scopedMemory: bestEffort(() => scopedMemoryWorker.tick(), 'Scoped memory reconciliation failed.'),
+    invitation: () => workerStep('INVITATION', () => invitationWorker.tick()),
+    reminder: () => workerStep('FOLLOWUP', () => followupWorker.tick()),
+    greeting: bestEffort(() => workerStep('GREETING', () => greetingWorker.tick()), 'Assistant greeting worker unavailable.'),
+    project: () => workerStep('PROJECT', () => projectWorker.tick()),
+    chat: () => workerStep('CHAT', () => chatWorker.tick(true)),
+    ...(!once ? { chatIndependent: () => workerStep('CHAT', () => chatWorker.tick(true)) } : {}),
+    execution: () => workerStep('EXECUTION', () => worker.tick()),
+    ...(config.androidFcmCredentialsFile || config.androidJPushCredentialsFile ? {
+      push: bestEffort(() => workerStep('ANDROID_PUSH', () => pushWorker.tick()), 'Android assistant push worker unavailable.'),
+    } : {}),
+    im: () => workerStep('IM', () => imWorker.tick()),
+    feedback: bestEffort(() => feedbackWorker.tick(), 'Assistant feedback worker unavailable'),
+  }, stopping, { once })
+} finally {
+  stop()
+  db.close()
+}

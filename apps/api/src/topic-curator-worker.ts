@@ -321,8 +321,22 @@ export class TopicCuratorWorker {
           !runtime.enabled || runtime.fingerprint !== prepared.runtime.fingerprint ||
           (output.action === 'update_topic' && output.topicId !== activeId)
         if (stale) { this.finish(job, { action: 'stale', modelSource }); return }
+        const currentTopic = prepared.input!.currentTopic
+        // Topic-level text in a split or rewrite can incorporate any of the
+        // visible assertions supplied to the model, even without a source id.
+        const derivesTopicText = output.action === 'new_topic' ||
+          output.action === 'update_topic' && !!currentTopic && (
+            output.title !== undefined && output.title !== currentTopic.title ||
+            output.summary !== undefined && output.summary !== currentTopic.summary ||
+            output.body?.context !== undefined && output.body.context !== currentTopic.context
+          )
+        const sourceTopic = currentTopic && derivesTopicText ? {
+          id: currentTopic.id,
+          entryIds: curatorTopicEntries(service, currentTopic.id).map(([, entry]) => entry.id),
+        } : undefined
         const result: Result = prepared.input!.relationshipOnly ? { action: 'relationship_only' } : this.apply(service, job, output)
-        if (result.topicId && result.version) trackTopicRelationshipSources(service, result.topicId, prepared.input!.messages.map(message => message.id))
+        if (result.topicId && result.version) trackTopicRelationshipSources(service, result.topicId,
+          prepared.input!.messages.map(message => message.id), sourceTopic)
         if (prepared.input!.relationship) {
           const conversation = service.conversation(job.conversation_id, false)
           applyRelationshipCuration(service, conversation, job.assistant_id,

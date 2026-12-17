@@ -233,6 +233,7 @@ const plainChatText = (text: string) => text.replace(/\s+/gu, ' ').replace(/[\\`
 
 export class ChatWorker {
   readonly owner = randomUUID()
+  private readonly activeScopes = new Set<{ ownerId: string; conversationId: string }>()
   constructor(readonly db: DatabaseSync, readonly config: Config, readonly call: ModelCall = callHarness, readonly externalCall:ExternalAgentCall=callExternalAgent,readonly clock:()=>number=Date.now,readonly paperSearch: ArxivSearch = searchArxiv) {}
 
   private maintainLease(job: { id: string; fence: number }, controller: AbortController, continuous: boolean) {
@@ -307,11 +308,40 @@ export class ChatWorker {
     return true
   }
 
-  async tick() {
-    const job = await waitForWorkerDatabase(() => transaction(this.db, () => {
+  async tick(isolate = false) {
+    if (!isolate) return this.tickJob()
+    let reserved: { ownerId: string; conversationId: string } | undefined
+    try {
+      return await this.tickJob(scope => {
+        reserved = scope
+        this.activeScopes.add(scope)
+      })
+    } finally {
+      if (reserved) this.activeScopes.delete(reserved)
+    }
+  }
+
+  private async tickJob(reserve?: (scope: { ownerId: string; conversationId: string }) => void) {
+    let selectedScope: { ownerId: string; conversationId: string } | undefined
+    const claim = () => transaction(this.db, () => {
       reconcileChat(this.db, this.config)
-      const row = this.db.prepare("SELECT * FROM chat_turns WHERE status='queued' AND (json_extract(request_json,'$.continuous.dueAt') IS NULL OR json_extract(request_json,'$.continuous.dueAt')<=?) ORDER BY rowid LIMIT 1").get(this.clock())
+      // Keep selection and the running transition in the same transaction.
+      // A cancelled job may still be unwinding its local model call, so also
+      // exclude this worker's reservations until its tick actually settles.
+      const isolated = reserve ? `AND NOT EXISTS (
+        SELECT 1 FROM chat_turns running WHERE running.status='running' AND
+          (running.owner_id=queued.owner_id OR running.conversation_id=queued.conversation_id)
+      ) AND NOT EXISTS (
+        SELECT 1 FROM json_each(?) active WHERE
+          json_extract(active.value,'$.ownerId')=queued.owner_id OR
+          json_extract(active.value,'$.conversationId')=queued.conversation_id
+      )` : ''
+      const row = this.db.prepare(`SELECT queued.* FROM chat_turns queued WHERE status='queued'
+        AND (json_extract(request_json,'$.continuous.dueAt') IS NULL OR json_extract(request_json,'$.continuous.dueAt')<=?)
+        ${isolated} ORDER BY queued.rowid LIMIT 1`)
+        .get(this.clock(), ...(reserve ? [JSON.stringify([...this.activeScopes])] : []))
       if (!row) return null
+      selectedScope = { ownerId: String(row.owner_id), conversationId: String(row.conversation_id) }
       const s = service(this.db, String(row.owner_id), this.config,String(row.id)), { turn, input, group } = s.checkTurnInput(String(row.id))
       if (input.topicEntrySnapshot) {
         delete input.topicEntrySnapshot
@@ -441,13 +471,17 @@ export class ChatWorker {
         system=personalAssistantSystem+'\n'+conversationDialoguePolicy.owner
         if(input.assistantProjectEntry)system+='\n'+assistantProjectCompactSystem+(complex?'\n'+assistantTeamProposalSystem:'')
         system+=rulesSuffix
-        const baseSystem=system,contextSystem=(selection:DialogueLayers)=>baseSystem+projectDecisionSuffix()+(selection.notes.summary.length||selection.notes.recalled.length||selection.tasks.length?'\n'+dialogueContextSystem:'\nAnswer currentRequest only; forwarded names may differ from the sender.')
+        const baseSystem=system,contextSystem=(selection:DialogueLayers)=>baseSystem+projectDecisionSuffix()+(selection.notes.summary.length||selection.notes.recalled.length||selection.tasks.length?'\n'+dialogueContextSystem:'')
         system=contextSystem(layers)
         const candidates=rankedAssistantCandidates(s,current),shown:typeof candidates=[]
         const collaboratingAgents=complex?assistantTeamAgents(s):[]
         shownTeamAgentIds=collaboratingAgents.map(agent=>agent.id)
         const profile=modelAgentProfile(agentContext.agent,true)
-        const serialize=(selection=layers)=>JSON.stringify({currentRequest:current,...(input.assistantProjectEntry?{projectEntrySources:projectSources}:{}),requestedAgent:{id:agentContext.agent.id,displayName:agentContext.agent.displayName,profile:Object.fromEntries(Object.entries(profile).filter(([key,value])=>key!=='version'&&value!==''))},...(personal.records.length?{personalMemories:personal.records}:{}),...(personal.omitted?{personalMemoriesOmitted:true}:{}),...(agentContext.memories.length?{memories:agentContext.memories}:{}),localSpecialists:shown,...(shown.length<candidates.length?{specialistsOmitted:true}:{}),...(complex?{labId:s.c.actor.labId,collaboratingHumans:assistantPeople(s),collaboratingAgents}:{}),...(selection.messages.some(m=>!required.has(m.id))?{recentDialogue:selection.messages.filter(m=>!required.has(m.id))}:{}),...(selection.notes.summary.length||selection.notes.recalled.length?{dialogueContext:selection.notes}:{}),...(selection.tasks.length?{taskState:selection.tasks.map(t=>t.value)}:{})})
+        // Preference applicability and provenance are already checked by the
+        // service; the compact route needs their full wording, topics and IDs.
+        const preferences=personal.records.map(({id,topic,content})=>({id,topic,content}))
+        const compactSources=()=>projectSources&&Object.fromEntries(Object.entries(projectSources).filter(([key,value])=>key==='messages'||!Array.isArray(value)||value.length))
+        const serialize=(selection=layers)=>JSON.stringify({currentRequest:current,...(input.assistantProjectEntry?{projectEntrySources:compactSources()}:{}),requestedAgent:{id:agentContext.agent.id,displayName:agentContext.agent.displayName,profile:Object.fromEntries(Object.entries(profile).filter(([key,value])=>key!=='version'&&value!==''))},...(preferences.length?{personalMemories:preferences}:{}),...(personal.omitted?{personalMemoriesOmitted:true}:{}),...(agentContext.memories.length?{memories:agentContext.memories}:{}),localSpecialists:shown,...(shown.length<candidates.length?{specialistsOmitted:true}:{}),...(complex?{labId:s.c.actor.labId,collaboratingHumans:assistantPeople(s),collaboratingAgents}:{}),...(selection.messages.some(m=>!required.has(m.id))?{recentDialogue:selection.messages.filter(m=>!required.has(m.id))}:{}),...(selection.notes.summary.length||selection.notes.recalled.length?{dialogueContext:selection.notes}:{}),...(selection.tasks.length?{taskState:selection.tasks.map(t=>t.value)}:{})})
         prompt=serialize()
         const replyReserve=chatReplyTokenReserve(system,prompt,input.budget.maxTokens)
         for(const candidate of candidates){if(shown.length>=3)break;shown.push(candidate);const trial=serialize();if(input.budget.maxTokens-chatInputTokenBound(system,trial)>=replyReserve)prompt=trial;else shown.pop()}
@@ -781,7 +815,14 @@ export class ChatWorker {
       // Bounded file/project text work needs visible output: provider-default
       // reasoning can otherwise consume the entire 4096-token output cap.
       return { kind: 'model' as const, id: turn.id, conversationId: group.id, ownerId: String(row.owner_id), fence, input,assistantStickers,workbenchRequest,shownTeamAgentIds,todoOnly,promptMode:todoOnly?'owner_legacy' as const:promptMode,ownerFallback:todoOnly?'todo':ownerFallback,externalEndpoint:external?.endpoint, modelInput: { provider:selected.provider,...(selected.provider==='deepseek'&&input.dailyChat&&(input.fileSource||input.projectExecution||input.intakeOutputLimitRecovery||workbenchRequest||todoOnly)?{reasoningEffort:'off' as const}:{}),system, prompt, model:external?.model??selected.model, maxTokens: Math.min(4096,remainingOutput), timeoutMs: input.budget.maxSeconds * 1000 }, credential: { apiKey } }
-    }))
+    })
+    const job = await waitForWorkerDatabase(() => {
+      const claimed = claim()
+      // Reserve only a successfully committed claim, before yielding back to
+      // the other chat lane.
+      if (claimed && selectedScope) reserve?.(selectedScope)
+      return claimed
+    })
     if (!job) return false
     if (job.kind === 'literature') return this.completeLiteratureJob(job)
     const controller = new AbortController(), started = Date.now(),unregister=registerChatCall(job.id,controller)

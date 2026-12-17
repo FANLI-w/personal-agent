@@ -4,9 +4,8 @@ import { z } from 'zod'
 import { workbenchHtmlEditMaxBytes } from '@research-agent-platform/contracts'
 import type { ChatService, TurnInput } from './chat.js'
 import { isMessageRetracted } from './chat-message-actions.js'
-import { scopedMemoryMessageRefs, scopedMemoryReferencesCurrent } from './scoped-memory-context.js'
 import { assistantChatOriginal, assistantEditChatUploads, assistantEditNamesFile, isRecentAssistantChatMessage, readAssistantChatOriginal } from './assistant-chat-originals.js'
-import { assistantDeliveredOriginal, precedingOwnerMessage, reviewedChatUpload, type AssistantWorkspaceSetup } from './assistant-workspace-setup.js'
+import { assistantDeliveredOriginal, assistantWorkspaceResultNotice, assistantWorkspaceTextCurrent, precedingOwnerMessage, reviewedChatUpload, type AssistantWorkspaceSetup } from './assistant-workspace-setup.js'
 import { assistantHtmlEditCancelled, assistantHtmlEditSelection, assistantWorkspaceNamesLibraryOriginal, assistantWorkspaceOriginalName,
   delegationFormatName, delegationOutputFilename, personalFileDelegationRequest } from './assistant-workbench-intent.js'
 import { pageNumbersFromQuestion } from './agent-files.js'
@@ -39,9 +38,9 @@ function recentDialogueTarget(s: ChatService, message: ChatMessage, agentId: str
   const turn = owner.turnId && s.db.prepare(`SELECT document FROM chat_turns WHERE id=? AND owner_id=? AND conversation_id=?
     AND status='succeeded' AND json_extract(document,'$.agentContactId')=?`).get(owner.turnId, s.c.actor.id, message.conversationId, agentId)
   const replyId: unknown = turn && JSON.parse(String(turn.document)).outputMessageId
-  if (typeof replyId === 'string' && !isMessageRetracted(s, replyId)) {
+  if (typeof replyId === 'string') {
     const reply = s.projectedMessage(replyId)
-    if (reply.sequence < message.sequence && reply.origin === 'model' && reply.text && scopedMemoryReferencesCurrent(s, scopedMemoryMessageRefs(s, reply.id))) return reply
+    if (reply.sequence < message.sequence && reply.origin === 'model') return reply
   }
   return owner
 }
@@ -173,12 +172,16 @@ export function assistantFileDelegationChat(s: ChatService, message: ChatMessage
   if (syntax?.overwriteOriginal || syntax?.preserveOriginal && format !== 'html')
     return say('我可以按可读内容另存一份新文件。原地覆盖，或完整保留原版式、公式和宏，目前办不到。')
 
-  const replyIsText = reply && reply.origin !== 'service' && !reply.files?.length && !isMessageRetracted(s, reply.id) && scopedMemoryReferencesCurrent(s, scopedMemoryMessageRefs(s, reply.id)) &&
+  const replyIsText = reply && reply.origin !== 'service' && !reply.files?.length &&
     (reply.senderContactId === message.senderContactId || reply.senderContactId === agentId)
   const textContext = !filename && !named && !directId && !uploads.length && !deliveryChoices.length && (usesPrior || replyIsText || currentContext)
     ? replyIsText ? reply : reply ? undefined : currentContext ?? recentDialogueTarget(s, message, agentId, recent) : undefined
-  const needsInput = !!(syntax?.needsInput || named || namesLibrary || proposal && proposal.source !== 'none' || explicitSelection || reply?.files?.length)
-  const reusableText = textContext && textContext.id !== requestMessage.id && !!textContext.text?.trim()
+  const needsInput = !!(syntax?.needsInput || named || namesLibrary || proposal && proposal.source !== 'none' || explicitSelection || reply?.files?.length ||
+    reply?.origin === 'service' && assistantWorkspaceResultNotice(s, reply, false))
+  const reusableText = textContext && textContext.id !== requestMessage.id && !!textContext.text?.trim() &&
+    assistantWorkspaceTextCurrent(s, textContext, message.conversationId)
+  if (textContext && !reusableText)
+    return ask('这条回复或文字的来源已不可用。请重新提供有权使用的内容，或引用可用的文件。')
   if (syntax?.unsupportedInput) { clear(); return say('我现在读不了这种原件。请发来可读的 Word（.docx）、PDF、文本或 HTML，或引用这段聊天中我已经交回的文件。') }
   if (directId && !chatOriginal || uploads.length > 1 || deliveryChoices.length > 1) {
     const names = [...new Set([...choices, ...deliveryChoices].map(file => file.filename))]
