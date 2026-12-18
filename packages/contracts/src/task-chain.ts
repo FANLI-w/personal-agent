@@ -56,7 +56,7 @@ export const TaskChainPoint = z.strictObject({
   sourceId: Id.nullable(),
   sourceVersion: Version.nullable(),
   detail: z.string().trim().min(1).max(2000),
-  contentRefs: z.array(TaskChainContentRef).max(20).optional(),
+  contentRefs: z.array(TaskChainContentRef).max(101).optional(),
 })
 export type TaskChainPoint = z.infer<typeof TaskChainPoint>
 
@@ -101,8 +101,9 @@ export type TaskChainHeader = z.infer<typeof TaskChainHeader>
 
 export const TaskChainRoute = z.strictObject({
   nodes: z.array(TaskChainNode).max(100),
-  edges: z.array(TaskChainEdge).max(200),
+  edges: z.array(TaskChainEdge).max(10000),
   points: z.array(TaskChainPoint).max(200),
+  nextBeforeSeq: z.number().int().positive().nullable(),
 })
 export type TaskChainRoute = z.infer<typeof TaskChainRoute>
 
@@ -124,6 +125,12 @@ const taskChainListQuery = z.strictObject({
   scope: TaskChainScope.optional(),
   limit: z.number().int().min(1).max(100).default(30),
 })
+const taskChainDetailQuery = z.strictObject({
+  taskScope: TaskChainScope.optional(),
+  beforeSeq: z.number().int().positive().optional(),
+  limit: z.number().int().min(1).max(200).default(200),
+})
+export type TaskChainDetailQuery = z.input<typeof taskChainDetailQuery>
 
 export const taskChainRoutes = {
   taskChains: {
@@ -148,8 +155,8 @@ export const taskChainRoutes = {
     access: 'session',
     implemented: true,
     idempotent: false,
-    rule: 'Current session and current source authority. Team plan title and goal are plan-owner-only; task ACL filters full nodes, summary nodes, edges, points and referenced content. Personal goals and results are hidden for summary-only participation. Missing visibility is NOT_FOUND.',
-    request: z.strictObject({ params: taskChainParams, query: empty, headers: empty, body: z.null() }),
+    rule: 'Current session and current source authority. With taskScope, id identifies a task and history is scoped to that task. Points are paged newest first with beforeSeq as an exclusive cursor and returned in ascending sequence order. Team plan title and goal are plan-owner-only; task ACL filters full nodes, summary nodes, edges, points and referenced content before pagination. Personal goals and results are hidden for summary-only participation. Missing visibility is NOT_FOUND.',
+    request: z.strictObject({ params: taskChainParams, query: taskChainDetailQuery, headers: empty, body: z.null() }),
     response: data(TaskChainDetail),
     errors: ErrorResponse,
     errorStatuses: errorStatus,

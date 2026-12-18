@@ -138,6 +138,7 @@ export function createServer(config: Config, options:{imClient?:OpenImClient;ext
       const query = { ...request.query as Record<string, unknown> }
       if ('limit' in query && typeof query.limit === 'string' && /^\d+$/.test(query.limit)) query.limit = Number(query.limit)
       if ('afterSequence' in query && typeof query.afterSequence === 'string' && /^\d+$/.test(query.afterSequence)) query.afterSequence = Number(query.afterSequence)
+      if ('beforeSeq' in query && typeof query.beforeSeq === 'string' && /^\d+$/.test(query.beforeSeq)) query.beforeSeq = Number(query.beforeSeq)
       if(name==='researchFileContent')for(const field of ['version','offset','length'])if(typeof query[field]==='string'&&/^\d+$/.test(query[field] as string))query[field]=Number(query[field])
       if(name==='researchFileExcerpt')for(const field of ['version','pageNumber','start','end'])if(typeof query[field]==='string'&&/^\d+$/.test(query[field] as string))query[field]=Number(query[field])
       if((name==='upload'||name==='agentFileMessage') && typeof (request.body as {contentBase64?:unknown})?.contentBase64==='string' && (request.body as {contentBase64:string}).contentBase64.length>13981016) fail(name==='agentFileMessage'?'FILE_TOO_LARGE':'PAYLOAD_TOO_LARGE')
@@ -304,8 +305,8 @@ export function createServer(config: Config, options:{imClient?:OpenImClient;ext
             const { query } = parsed.data as RequestFor<'taskChains'>
             return routes.taskChains.response.parse({ data: listTaskChains(chat, query) })
           }
-          const { params } = parsed.data as RequestFor<'taskChain'>
-          return routes.taskChain.response.parse({ data: readTaskChain(chat, params.id) })
+          const { params, query } = parsed.data as RequestFor<'taskChain'>
+          return routes.taskChain.response.parse({ data: readTaskChain(chat, params.id, query) })
         }
         if (route.stage === 'MEMORY1') {
           const chat = new ChatService(new Collaboration(connection, actor, config.blobRoot), config)

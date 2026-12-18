@@ -65112,7 +65112,7 @@
     "/api/v1/task-chains/{id}": {
       "get": {
         "operationId": "taskChain",
-        "description": "Current session and current source authority. Team plan title and goal are plan-owner-only; task ACL filters full nodes, summary nodes, edges, points and referenced content. Personal goals and results are hidden for summary-only participation. Missing visibility is NOT_FOUND.",
+        "description": "Current session and current source authority. With taskScope, id identifies a task and history is scoped to that task. Points are paged newest first with beforeSeq as an exclusive cursor and returned in ascending sequence order. Team plan title and goal are plan-owner-only; task ACL filters full nodes, summary nodes, edges, points and referenced content before pagination. Personal goals and results are hidden for summary-only participation. Missing visibility is NOT_FOUND.",
         "x-stage": "TASKCHAIN1",
         "x-implemented": true,
         "security": [
@@ -65128,6 +65128,39 @@
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            }
+          },
+          {
+            "name": "taskScope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "personal",
+                "lab"
+              ]
+            }
+          },
+          {
+            "name": "beforeSeq",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "default": 200,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
             }
           }
         ],
@@ -65334,7 +65367,7 @@
                               }
                             },
                             "edges": {
-                              "maxItems": 200,
+                              "maxItems": 10000,
                               "type": "array",
                               "items": {
                                 "type": "object",
@@ -65474,7 +65507,7 @@
                                     "maxLength": 2000
                                   },
                                   "contentRefs": {
-                                    "maxItems": 20,
+                                    "maxItems": 101,
                                     "type": "array",
                                     "items": {
                                       "type": "object",
@@ -65546,12 +65579,25 @@
                                 ],
                                 "additionalProperties": false
                               }
+                            },
+                            "nextBeforeSeq": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
                             }
                           },
                           "required": [
                             "nodes",
                             "edges",
-                            "points"
+                            "points",
+                            "nextBeforeSeq"
                           ],
                           "additionalProperties": false
                         }
@@ -65596,7 +65642,8 @@
                     "route": {
                       "nodes": [],
                       "edges": [],
-                      "points": []
+                      "points": [],
+                      "nextBeforeSeq": null
                     }
                   }
                 }

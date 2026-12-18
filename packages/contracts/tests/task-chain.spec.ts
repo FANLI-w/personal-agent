@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { TaskChain, TaskChainDisplayStatus, TaskChainEdge, TaskChainHeader, TaskChainNode, TaskChainPoint, TaskChainScope } from '../src/index.js'
+import { TaskChain, TaskChainDisplayStatus, TaskChainEdge, TaskChainHeader, TaskChainNode, TaskChainPoint, TaskChainRoute, TaskChainScope, taskChainRoutes } from '../src/index.js'
 
 const at = '2026-12-18T00:00:00Z'
 
@@ -38,5 +38,22 @@ describe('task chain contracts', () => {
       action: 'accepted', nodeRef: null, fromStatus: null, toStatus: null,
       sourceKind: 'task', sourceId: null, sourceVersion: null, detail: 'accepted', extra: true,
     }).success).toBe(false)
+  })
+
+  it('supports source task dependency and artifact limits while bounding history pages', () => {
+    const point = {
+      id: 'point_1', chainId: 'chain_1', seq: 1, occurredAt: at, actorId: null,
+      action: 'submitted', nodeRef: 'task_1', fromStatus: 'in_progress', toStatus: 'in_review',
+      sourceKind: 'deliverable', sourceId: 'delivery_1', sourceVersion: 1, detail: 'Submitted',
+      contentRefs: Array.from({length: 101}, (_, i) => ({kind: 'artifact', id: `artifact_${i}`, version: 1, label: null})),
+    }
+    expect(TaskChainPoint.parse(point).contentRefs).toHaveLength(101)
+    const route = {nodes: [], edges: Array.from({length: 201}, (_, i) => ({from: `task_${i}`, to: 'task_1', kind: 'depends_on'})), points: [point], nextBeforeSeq: 1}
+    expect(TaskChainRoute.parse(route).edges).toHaveLength(201)
+    expect(TaskChainRoute.safeParse({...route, points: Array(201).fill(point)}).success).toBe(false)
+    const request = {params:{id:'task_1'},query:{taskScope:'lab',beforeSeq:100,limit:200},headers:{},body:null}
+    expect(taskChainRoutes.taskChain.request.parse(request).query.beforeSeq).toBe(100)
+    expect(taskChainRoutes.taskChain.request.safeParse({...request,query:{beforeSeq:0}}).success).toBe(false)
+    expect(taskChainRoutes.taskChain.request.safeParse({...request,query:{limit:201}}).success).toBe(false)
   })
 })

@@ -25,7 +25,7 @@ const chain = (db: ReturnType<typeof openDatabase>, id: string, scope: 'personal
     .run(id, scope, 'member_A', labId, unitId, 1, 1, '2026-12-18T00:00:00Z', '2026-12-18T00:00:00Z')
 
 const point = (db: ReturnType<typeof openDatabase>, id: string, chainId: string, seq: number) =>
-  db.prepare('INSERT INTO task_chain_points VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+  db.prepare('INSERT INTO task_chain_points (id,chain_id,seq,occurred_at,actor_id,action,node_ref,from_status,to_status,source_kind,source_id,source_version,detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
     .run(id, chainId, seq, '2026-12-18T00:00:00Z', 'member_A', 'accepted', 'task_1', 'awaiting_acceptance', 'ready',
       'task', 'task_1', 2, 'B accepted task')
 

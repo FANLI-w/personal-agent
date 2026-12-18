@@ -144,9 +144,9 @@ export function personalWork(s:ChatService,id:string):PersonalWorkTask{
   personalTodo:true,todoSource:doc.sourceMessageId?'assistant':'manual',dueDate:doc.dueDate??null,notes:doc.notes??''
  }:{}),fileDeliverySupported:!doc.personalTodo,...(workbenchJob?{workbenchJob}:{}),conversationId:full?row.conversation_id:null,sourceConversationId:viewer==='owner'?doc.sourceConversationId:null,sourceMessageId:viewer==='owner'?doc.sourceMessageId:null,agentContactId:full?doc.agentContactId:null,turnId:full?turn?.id??null:null,result,version:row.version,createdAt:row.created_at,updatedAt:[String(row.updated_at),turn?.updatedAt??'',project?String(project.updated_at):''].sort().at(-1)!,allowedActions:actions})
 }
-function recordPersonalTaskChain(s:ChatService,taskId:string,action:string,fromStatus:string|null,toStatus:string|null,detail:string){
+function recordPersonalTaskChain(s:ChatService,taskId:string,action:string,fromStatus:string|null,toStatus:string|null,detail:string,messageRef?:{id:string;label:string}){
  const row=workRow(s,taskId)
- recordPersonalTaskChainPoint(s.db,{ownerId:String(row.owner_id),actorId:s.c.actor.id,taskId,action,fromStatus,toStatus,sourceKind:'personal_task',sourceId:taskId,sourceVersion:Number(row.version),detail,unitSourceVersion:Number(row.version)})
+ recordPersonalTaskChainPoint(s.db,{ownerId:String(row.owner_id),actorId:s.c.actor.id,taskId,action,fromStatus,toStatus,sourceKind:'personal_task',sourceId:taskId,sourceVersion:Number(row.version),detail,unitSourceVersion:Number(row.version),messageRef})
 }
 export function recordPersonalTaskActivation(s:ChatService,taskId:string,detail='激活个人任务'){
  recordPersonalTaskChain(s,taskId,'activated','proposed',personalWork(s,taskId).status,detail)
@@ -294,7 +294,7 @@ export function workspaceHandle(s:ChatService,name:string,req:ChatRequest):unkno
  }
  if(['activatePersonalWorkTask','invitePersonalWorkContact','reviewPersonalWorkResult','cancelPersonalWorkTask'].includes(name)&&!owner)fail('FORBIDDEN')
  const chainNames=['activatePersonalWorkTask','decidePersonalWorkTask','invitePersonalWorkContact','runPersonalWorkTask','submitPersonalWorkResult','reviewPersonalWorkResult','cancelPersonalWorkTask']
- let chainBefore:string|null=null,chainEvent:{action:string;detail:string}|null=null
+ let chainBefore:string|null=null,chainEvent:{action:string;detail:string;messageRef?:{id:string;label:string}}|null=null
  if(chainNames.includes(name))chainBefore=personalWork(s,id).status
  if(name==='activatePersonalWorkTask'){
   if(row.status!=='proposed')fail('INVALID_STATE');validateContacts(s,doc.contactIds)
@@ -339,7 +339,7 @@ export function workspaceHandle(s:ChatService,name:string,req:ChatRequest):unkno
   if(edit&&typeof body.workbenchRequestId==='string')edit.resultMessageId=messageId
   if(job&&!edit&&body.workbenchRequestId===undefined)recordManualWorkbenchResult(s,id,messageId)
   doc.resultMessageId=messageId;doc.resultSources={messageId,sources};doc.acceptedMessageId=null;save(s,row,doc)
-  chainEvent={action:'submitted',detail:'提交结果'}
+  chainEvent={action:'submitted',detail:'提交结果',messageRef:{id:messageId,label:'个人任务结果'}}
  }else if(name==='reviewPersonalWorkResult'){
   if(row.status!=='active')fail('INVALID_STATE');const work=personalWork(s,id),current=work.result;if(!current||current.messageId!==body.messageId)fail('VERSION_CONFLICT');if(current.changesRequested||work.workbenchJob&&!work.allowedActions.includes('review'))fail('INVALID_STATE')
   if(work.workbenchJob&&body.decision==='request_changes'&&!(typeof body.comment==='string'&&body.comment.trim()))fail('VALIDATION_ERROR')
@@ -349,14 +349,14 @@ export function workspaceHandle(s:ChatService,name:string,req:ChatRequest):unkno
   if(typeof body.comment==='string'&&body.comment.trim()){reviewMessageId=s.message(String(row.conversation_id),{senderContactId:s.human().id,origin:'human',text:(body.decision==='accept'?'验收意见：':'修改意见：')+body.comment.trim(),mentions:[],resources:[],actionIds:[],turnId:null}).id}
   if(body.decision==='accept'){row.status='completed';doc.acceptedMessageId=String(body.messageId)}else{doc.resultMessageId=String(body.messageId);doc.acceptedMessageId=null;doc.messageId=null;doc.turnId=null}save(s,row,doc)
   if(body.decision==='request_changes'&&reviewMessageId){const project=s.db.prepare('SELECT id FROM assistant_projects WHERE work_task_id=? AND owner_id=?').get(id,s.c.actor.id);if(project)requestAssistantProjectRevision(s,String(project.id),reviewMessageId,String(body.comment).trim())}
-  chainEvent={action:'reviewed',detail:body.decision==='accept'?'验收通过':'退回修改'}
+  chainEvent={action:'reviewed',detail:body.decision==='accept'?'验收通过':'退回修改',messageRef:{id:reviewMessageId??String(body.messageId),label:reviewMessageId?(body.decision==='accept'?'验收意见':'修改意见'):(body.decision==='accept'?'验收结果':'退回结果')}}
  }else if(name==='cancelPersonalWorkTask'){
   if(['completed','cancelled'].includes(String(row.status)))fail('INVALID_STATE');row.status='cancelled';save(s,row,doc)
   for(const t of s.db.prepare("SELECT id FROM chat_turns WHERE json_extract(request_json,'$.workTaskId')=? AND status IN ('queued','running','waiting_input')").all(id)){abortChatCall(String(t.id));const turn=s.materializedTurn(s.db.prepare('SELECT * FROM chat_turns WHERE id=?').get(t.id!)!);turn.status='cancelled';turn.failure='AUTHORITY_CHANGED';turn.version++;turn.updatedAt=instant();s.saveTurn(turn);s.db.prepare('UPDATE chat_turns SET fence=fence+1,lease_owner=NULL,lease_until=NULL WHERE id=?').run(t.id!)}
   chainEvent={action:'cancelled',detail:'取消个人任务'}
  }else fail('NOT_FOUND')
  const finalWork=personalWork(s,id)
- if(chainEvent&&chainBefore!==null)recordPersonalTaskChain(s,id,chainEvent.action,chainBefore,finalWork.status,chainEvent.detail)
+ if(chainEvent&&chainBefore!==null)recordPersonalTaskChain(s,id,chainEvent.action,chainBefore,finalWork.status,chainEvent.detail,chainEvent.messageRef)
  return {data:finalWork}
 }
 function card(s:ChatService,key:string):WorkbenchCard{

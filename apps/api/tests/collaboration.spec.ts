@@ -355,7 +355,7 @@ describe('B1 A1–A5: two real HTTP processes, file SQLite, real passwords', () 
     const view = await request('taskChain', { client: clients.A, params: { id: chainId() } })
     expect(view.status).toBe(200)
     const viewPoints = view.value.data.route.points
-    expect(viewPoints.find(point => point.action === 'submitted')!.contentRefs).toMatchObject([{ kind: 'deliverable', id: first.value.data.id, label: '交付 v1' }])
+    expect(viewPoints.find(point => point.action === 'submitted')!.contentRefs).toMatchObject([{ kind: 'deliverable', id: first.value.data.id, label: '交付 v1', version: 1 }])
     expect(viewPoints.filter(point => point.action === 'reviewed').map(point => point.contentRefs)).toMatchObject([
       [{ kind: 'review', id: first.value.data.id, label: '修改意见' }],
       [{ kind: 'review', id: second.value.data.id, label: '验收意见' }],
@@ -420,5 +420,37 @@ describe('B1 A1–A5: two real HTTP processes, file SQLite, real passwords', () 
     expect((await request('revokeAccess', { client: clients.A, params: { id: taskId }, body: { expectedVersion: task.version, reason: 'Synthetic removal', memberId: 'member_B' } })).status).toBe(200)
     expect((await request('taskChain', { client: clients.B, params: { id: chainId } })).status).toBe(404)
     expect((await request('taskChain', { client: clients.A, params: { id: chainId } })).status).toBe(200)
+  })
+  it('pages task history after applying live visibility and excludes hidden dependencies and activity', async () => {
+    const hidden = item('self', 'hidden_source')
+    const shared = item('invitation', 'shared_target'); shared.dependencies = [hidden.id]
+    const {plan, taskIds} = await createConfirmed([hidden, shared])
+    const [hiddenId, sharedId] = taskIds as [string, string]
+    await accept(sharedId)
+    const chainId = String(db.prepare('SELECT id FROM task_chains WHERE unit_id=?').get(plan.id)!.id)
+    const before = await request('taskChain', {client: clients.B, params: {id: chainId}})
+    expect(before.value.data.route.nodes[0]!.dependsOn).toEqual([])
+    const insert = db.prepare(`INSERT INTO task_chain_points (id,chain_id,seq,occurred_at,actor_id,action,node_ref,source_kind,detail) VALUES (?,?,?,?,?,?,?,?,?)`)
+    const start = Number(db.prepare('SELECT MAX(seq) seq FROM task_chain_points WHERE chain_id=?').get(chainId)!.seq)
+    for (let n = 1; n <= 205; n++) insert.run(`shared_${n}`,chainId,start+n,'2026-12-18T01:00:00.000Z','member_B','started',sharedId,'task_event','Synthetic shared action')
+    const sharedView = await request('taskChain', {client: clients.B, params: {id: chainId}})
+    for (let n = 1; n <= 205; n++) insert.run(`hidden_${n}`,chainId,start+205+n,'2099-01-01T00:00:00.000Z','member_A','started',hiddenId,'task_event','Synthetic private action')
+    db.prepare('UPDATE task_chains SET updated_at=?,version=version+205 WHERE id=?').run('2099-01-01T00:00:00.000Z',chainId)
+    const page = await request('taskChain', {client: clients.B, params: {id: chainId}})
+    expect(page.status).toBe(200)
+    expect(page.value.data).toEqual(sharedView.value.data)
+    expect(page.value.data.route.points).toHaveLength(200)
+    expect(page.value.data.route.points.every(point=>point.nodeRef===sharedId)).toBe(true)
+    const nextBeforeSeq = page.value.data.route.nextBeforeSeq
+    expect(nextBeforeSeq).toBe(page.value.data.route.points[0]!.seq)
+    const older = await request('taskChain', {client: clients.B, params: {id: sharedId},query:{taskScope:'lab',beforeSeq:nextBeforeSeq,limit:200}})
+    expect(older.status).toBe(200)
+    expect(older.value.data.route.nextBeforeSeq).toBeNull()
+    expect(older.value.data.route.points.length + page.value.data.route.points.length).toBe(207)
+    expect(older.value.data.route.points.every(point=>point.seq<nextBeforeSeq!)).toBe(true)
+    expect((await request('taskChain',{client:clients.B,params:{id:hiddenId},query:{taskScope:'lab'}})).status).toBe(404)
+    const task = (await detail(sharedId)).task
+    expect((await request('revokeAccess',{client:clients.A,params:{id:sharedId}, body:{expectedVersion:task.version,reason:'Synthetic removal',memberId:'member_B'}})).status).toBe(200)
+    expect((await request('taskChain',{client:clients.B,params:{id:sharedId},query:{taskScope:'lab',beforeSeq:nextBeforeSeq}})).status).toBe(404)
   })
 })

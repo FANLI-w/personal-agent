@@ -5621,7 +5621,9 @@
         "params": {
           "id": "synthetic"
         },
-        "query": {},
+        "query": {
+          "limit": 200
+        },
         "headers": {},
         "body": null
       },
@@ -5649,7 +5651,8 @@
           "route": {
             "nodes": [],
             "edges": [],
-            "points": []
+            "points": [],
+            "nextBeforeSeq": null
           }
         }
       }

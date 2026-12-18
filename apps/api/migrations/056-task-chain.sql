@@ -33,7 +33,11 @@ CREATE TABLE task_chain_points (
  source_id TEXT,
  source_version INTEGER CHECK(source_version IS NULL OR source_version>0),
  detail TEXT NOT NULL CHECK(length(trim(detail))>0 AND length(detail)<=2000),
+ message_ref_id TEXT,
+ message_ref_label TEXT,
+ CHECK ((message_ref_id IS NULL) = (message_ref_label IS NULL)),
  UNIQUE(chain_id, seq)
 ) STRICT;
 CREATE INDEX task_chain_points_chain_time ON task_chain_points(chain_id, occurred_at, seq);
 CREATE INDEX task_chain_points_source ON task_chain_points(source_kind, source_id);
+CREATE INDEX task_chain_points_node_seq ON task_chain_points(chain_id, node_ref, seq);

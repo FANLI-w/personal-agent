@@ -43,6 +43,7 @@ export type PersonalTaskChainPointInput = {
   sourceVersion: number | null
   detail: string
   unitSourceVersion: number
+  messageRef?: {id: string; label: string}
 }
 
 type TaskChainUnitInput = {
@@ -63,6 +64,7 @@ type TaskChainRecordInput = TaskChainUnitInput & {
   sourceId: string | null
   sourceVersion: number | null
   detail: string
+  messageRef?: {id: string; label: string}
 }
 
 function ensureTaskChain(db: DatabaseSync, input: TaskChainUnitInput): string {
@@ -91,10 +93,10 @@ export function recordTaskChainPoint(db: DatabaseSync, input: TaskChainRecordInp
   const pointId = randomUUID()
   const occurredAt = new Date().toISOString()
   db.prepare(`INSERT INTO task_chain_points
-    (id, chain_id, seq, occurred_at, actor_id, action, node_ref, from_status, to_status, source_kind, source_id, source_version, detail)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    (id, chain_id, seq, occurred_at, actor_id, action, node_ref, from_status, to_status, source_kind, source_id, source_version, detail, message_ref_id, message_ref_label)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     pointId, chainId, seq, occurredAt, input.actorId, input.action, input.nodeRef, input.fromStatus, input.toStatus,
-    input.sourceKind, input.sourceId, input.sourceVersion, input.detail,
+    input.sourceKind, input.sourceId, input.sourceVersion, input.detail, input.messageRef?.id ?? null, input.messageRef?.label ?? null,
   )
   db.prepare('UPDATE task_chains SET version=version+1, updated_at=? WHERE id=?').run(occurredAt, chainId)
   return pointId
@@ -141,5 +143,6 @@ export function recordPersonalTaskChainPoint(db: DatabaseSync, input: PersonalTa
     sourceId: input.sourceId,
     sourceVersion: input.sourceVersion,
     detail: input.detail,
+    messageRef: input.messageRef,
   })
 }
