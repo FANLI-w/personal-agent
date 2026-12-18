@@ -1,14 +1,14 @@
 import { Alert, Button } from "antd";
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import type {
-  TaskChainContentRef,
-  TaskChainDetail,
   TaskChainDisplayStatus,
   TaskChainIndex,
   TaskChainStatusCounts,
 } from "@research-agent-platform/contracts";
 import { researchApi } from "./api";
 import { useResearchRead } from "./useResearchRead";
+import { useTaskChainHistory } from "./task-chain-history";
+import { TaskChainPoints } from "./TaskExecutionRecords";
 import "./personal-memory.scss";
 
 const statusLabel: Record<TaskChainDisplayStatus, string> = {
@@ -16,20 +16,6 @@ const statusLabel: Record<TaskChainDisplayStatus, string> = {
   active: "进行中",
   blocked: "阻塞",
   in_review: "待审阅",
-  changes_requested: "待修改",
-  completed: "已完成",
-  cancelled: "已取消",
-};
-
-const rawStatusLabel: Record<string, string> = {
-  proposed: "待开始",
-  unassigned: "待承接",
-  awaiting_acceptance: "待承接",
-  ready: "待开始",
-  in_progress: "进行中",
-  running: "进行中",
-  in_review: "待审阅",
-  awaiting_review: "待审阅",
   changes_requested: "待修改",
   completed: "已完成",
   cancelled: "已取消",
@@ -45,15 +31,6 @@ const countKeys: [keyof TaskChainStatusCounts, string][] = [
   ["cancelled", "已取消"],
 ];
 
-const contentKindLabel: Record<TaskChainContentRef["kind"], string> = {
-  deliverable: "交付",
-  artifact: "附件",
-  review: "评审",
-  task_event: "任务事件",
-  change_proposal: "变更",
-  message: "结果",
-};
-
 const localTime = (value: string) => new Date(value).toLocaleString("zh-CN");
 
 function statusSummary(counts: TaskChainStatusCounts) {
@@ -63,52 +40,8 @@ function statusSummary(counts: TaskChainStatusCounts) {
   return parts.length ? parts.join(" · ") : "暂无节点";
 }
 
-function PointList({ chain, nodeId }: { chain: TaskChainDetail; nodeId: string }) {
-  const points = chain.route.points.filter((point) => point.nodeRef === nodeId);
-  if (!points.length) return <p className="habit-row-meta">暂无记录点。</p>;
-  return (
-    <ol className="task-chain-points">
-      {points.map((point) => {
-        const transition =
-          point.fromStatus !== point.toStatus && (point.fromStatus || point.toStatus)
-            ? `${rawStatusLabel[point.fromStatus ?? ""] ?? point.fromStatus ?? ""} → ${
-                rawStatusLabel[point.toStatus ?? ""] ?? point.toStatus ?? ""
-              }`
-            : null;
-        return (
-          <li key={point.id}>
-            <p>{point.detail}</p>
-            <p className="habit-row-meta">
-              {localTime(point.occurredAt)}
-              {transition ? ` · ${transition}` : ""}
-              {point.actorId ? ` · 操作者 ${point.actorId}` : ""}
-            </p>
-            {point.contentRefs?.length ? (
-              <ul className="task-chain-content-refs">
-                {point.contentRefs.map((ref) => (
-                  <li key={`${ref.kind}:${ref.id}:${ref.version ?? ""}`}>
-                    {contentKindLabel[ref.kind]}
-                    {ref.label ? `：${ref.label}` : ""}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
 function TaskChainDetailView({ id }: { id: string }) {
-  const detail = useResearchRead(
-    async (signal) => {
-      const result = await researchApi("taskChain", { signal, params: { id } });
-      if (result.data.id !== id) throw new Error("返回的任务链与当前选择不符。");
-      return result.data;
-    },
-    `task-chain:${id}`,
-  );
+  const detail = useTaskChainHistory(id);
   if (detail.error) {
     return (
       <Alert
@@ -133,7 +66,7 @@ function TaskChainDetailView({ id }: { id: string }) {
   const chain = detail.data;
   const nodeTitle = new Map(chain.route.nodes.map((node) => [node.id, node.title]));
   const edgeText = chain.route.edges
-    .map((edge) => `${nodeTitle.get(edge.from) ?? edge.from} → ${nodeTitle.get(edge.to) ?? edge.to}`)
+    .map((edge) => `${nodeTitle.get(edge.from) ?? "任务名称暂不可读"} → ${nodeTitle.get(edge.to) ?? "任务名称暂不可读"}`)
     .join("；");
   return (
     <div className="task-chain-detail" aria-label="任务链详情">
@@ -142,6 +75,10 @@ function TaskChainDetailView({ id }: { id: string }) {
         {statusSummary(chain.header.statusCounts)} · 更新 {localTime(chain.header.updatedAt)}
       </p>
       {edgeText ? <p className="habit-row-meta">依赖：{edgeText}</p> : null}
+      <div className="task-chain-page-actions">
+        {chain.route.nextBeforeSeq != null && <Button size="small" loading={detail.loading} onClick={detail.loadOlder}>更早记录</Button>}
+        {detail.hasNewer && <Button size="small" loading={detail.loading} onClick={detail.loadNewer}>较新记录</Button>}
+      </div>
       {chain.route.nodes.map((node) => (
         <details key={node.id} className="task-chain-node">
           <summary>
@@ -154,10 +91,12 @@ function TaskChainDetailView({ id }: { id: string }) {
             <>
               {node.dependsOn.length ? (
                 <p className="habit-row-meta">
-                  依赖任务：{node.dependsOn.map((taskId) => nodeTitle.get(taskId) ?? taskId).join("、")}
+                  依赖任务：{node.dependsOn.map((taskId) => nodeTitle.get(taskId) ?? "任务名称暂不可读").join("、")}
                 </p>
               ) : null}
-              <PointList chain={chain} nodeId={node.id} />
+              <Suspense fallback={<p role="status" className="habit-row-meta">正在显示执行记录…</p>}>
+                <TaskChainPoints points={chain.route.points.filter(point => point.nodeRef === node.id)} />
+              </Suspense>
             </>
           )}
         </details>
@@ -211,7 +150,7 @@ function TaskChainBrowser() {
                 {open ? "收起路线" : "查看路线"}
               </Button>
             </div>
-            {open ? <TaskChainDetailView id={chain.id} /> : null}
+            {open ? <TaskChainDetailView key={chain.id} id={chain.id} /> : null}
           </article>
         );
       })}
