@@ -245,6 +245,31 @@ describe('social workspace actual HTTP/SQLite; model and IM transport deliberate
   expect(recorded[2]).toMatchObject({from_status:'ready',to_status:'ready',source_kind:'personal_task'})
   expect(recorded[3]).toMatchObject({from_status:'ready',to_status:'awaiting_review',source_kind:'personal_task'})
   expect(recorded[4]).toMatchObject({from_status:'awaiting_review',to_status:'completed',source_kind:'personal_task'})
+  const view=await s.ok('taskChain',null,{id:chain.id})
+  expect(view.route.points.find((point:{action:string})=>point.action==='submitted').contentRefs).toMatchObject([{kind:'message',label:'个人任务结果'}])
+  expect(view.route.points.find((point:{action:string})=>point.action==='reviewed').contentRefs).toMatchObject([{kind:'message',label:'验收意见'}])
+ })
+ it('task chain reads hide personal goals and history from invited and unrelated accounts',async()=>{
+  const s=await setup(),foreign=await s.human(1);await s.accept(foreign.id)
+  const task=await s.ok('createPersonalWorkTask',{title:'Synthetic private goal title',goal:'Owner private chain goal',contactIds:[foreign.id],agentContactId:null})
+  const active=await s.ok('activatePersonalWorkTask',{expectedVersion:task.version},{id:task.id})
+  const chainId=String((s.db.prepare('SELECT id FROM task_chains WHERE unit_id=?').get(task.id) as {id:string}).id)
+  const owner=(await s.call('taskChain',null,{id:chainId},0)).value.data
+  expect(owner.header.goal).toBe('Owner private chain goal')
+  expect(owner.route.nodes).toEqual([expect.objectContaining({id:task.id,summaryOnly:false,displayStatus:'pending'})])
+  expect(owner.route.points.map((point:{action:string})=>point.action)).toEqual(['activated'])
+  const invited=(await s.call('taskChain',null,{id:chainId},1)).value.data
+  expect(invited.header).toMatchObject({title:'Synthetic private goal title',goal:null})
+  expect(invited.route.nodes).toEqual([expect.objectContaining({id:task.id,summaryOnly:true,displayStatus:'pending'})])
+  expect(invited.route.points).toEqual([])
+  expect((await s.ok('taskChains',null,{},1,'?scope=personal&limit=100')).some((chain:{id:string})=>chain.id===chainId)).toBe(true)
+  await s.ok('decidePersonalWorkTask',{expectedVersion:active.version,decision:'accept'},{id:task.id},1)
+  const full=(await s.call('taskChain',null,{id:chainId},1)).value.data
+  expect(full.header.goal).toBe('Owner private chain goal')
+  expect(full.route.nodes[0]).toMatchObject({summaryOnly:false})
+  expect(full.route.points.map((point:{action:string})=>point.action)).toEqual(['activated','accepted'])
+  expect((await s.call('taskChain',null,{id:chainId},2)).status).toBe(404)
+  expect((await s.ok('taskChains',null,{},2,'?scope=personal&limit=100')).some((chain:{id:string})=>chain.id===chainId)).toBe(false)
  })
  it('020 adds only new tables/indexes and preserves all019 rows/checksums on repeated migration',async()=>{
   const s=await setup();await s.own();s.db.exec(rewindCompanionMigrations+'DROP TABLE IF EXISTS agent_consultations; DELETE FROM schema_migrations WHERE version=43; DROP TABLE IF EXISTS assistant_greetings; DELETE FROM schema_migrations WHERE version=42; DROP TABLE IF EXISTS assistant_topic_curator_jobs; DROP TABLE IF EXISTS assistant_topic_revisions; DROP TABLE IF EXISTS assistant_topics; DELETE FROM schema_migrations WHERE version=41; DROP TABLE IF EXISTS assistant_project_events; DROP TABLE IF EXISTS assistant_project_commitments; DROP TABLE IF EXISTS assistant_projects; DELETE FROM schema_migrations WHERE version=40; DROP VIEW IF EXISTS assistant_memory_index; DROP TABLE IF EXISTS assistant_memory_compression_jobs; DROP TABLE IF EXISTS assistant_memory_revisions; DROP TABLE IF EXISTS assistant_memories; DELETE FROM schema_migrations WHERE version>=37; DROP TABLE IF EXISTS assistant_feedback; DROP TABLE IF EXISTS group_dialogue_preferences; DELETE FROM schema_migrations WHERE version=36; DROP TABLE IF EXISTS group_notices; DROP TABLE IF EXISTS group_governance_events; DROP TABLE IF EXISTS group_retired_agents; DELETE FROM schema_migrations WHERE version=35; DROP TABLE IF EXISTS personal_work_rule_revisions; DROP TABLE IF EXISTS personal_work_rules; DELETE FROM schema_migrations WHERE version=34; DROP TABLE IF EXISTS team_library_repositories; DELETE FROM schema_migrations WHERE version=33; DROP TABLE IF EXISTS library_index_entries; DELETE FROM schema_migrations WHERE version=32; DROP TABLE task_handoffs; DELETE FROM schema_migrations WHERE version=31; DROP TABLE team_work; DROP TABLE work_executions; DROP TABLE work_devices; DELETE FROM schema_migrations WHERE version=30; DROP TABLE work_context_revisions; DROP TABLE work_context_records; DELETE FROM schema_migrations WHERE version=29; DROP TABLE chat_message_retractions; DROP TABLE chat_message_relations; DELETE FROM schema_migrations WHERE version=28; DROP TABLE deleted_personal_agents; DROP TABLE peer_library_signals; DROP TABLE peer_library_requests; DROP TABLE peer_library_devices; DROP TABLE chat_turn_lab_contexts; DROP TABLE research_collection_labs; DROP TABLE lab_member_invitations; DROP TABLE member_lab_contexts; DROP VIEW effective_lab_memberships; DROP TABLE lab_memberships; DROP TABLE feishu_library_sources; DROP TABLE feishu_previews; DROP TABLE feishu_connections; DROP TABLE feishu_oauth_states; DROP TABLE research_agent_bindings; DROP TABLE research_file_pages; DROP TABLE research_file_versions; DROP TABLE research_files; DROP TABLE research_collections; DROP TABLE installed_skill_uses; DROP TABLE installed_skill_versions; DROP TABLE installed_skills; DROP TABLE social_groups; DROP TABLE personal_work_participants; DROP TABLE personal_work_tasks; DROP TABLE capability_publications; DELETE FROM schema_migrations WHERE version>=20')

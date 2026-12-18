@@ -46,6 +46,7 @@ import { labAiRuntime, labAiSettings, updateLabAiSettings } from './lab-ai-setti
 import { extractAgentFile } from './agent-files.js'
 import { assistantWorkspaceChatSourceContent } from './assistant-workspace-setup.js'
 import { ChatService } from './chat.js'
+import { listTaskChains, readTaskChain } from './task-chain-read.js'
 import { readAssistantTopicInspection } from './assistant-topics.js'
 import { beginConnectionProbe, finishConnectionProbe } from './agent-connections.js'
 import { callExternalAgent, type ExternalAgentCall } from './external-agent-client.js'
@@ -297,6 +298,15 @@ export function createServer(config: Config, options:{imClient?:OpenImClient;ext
         const actor = authenticate(connection, token)
         if (route.method !== 'GET') requireCsrf(actor, request.headers['x-csrf-token'])
         if (name === 'session') return routes.session.response.parse({ data: { member: new Collaboration(connection, actor).member(actor.id), csrfToken: csrfToken(connection, token), expiresAt: actor.expiresAt, isLabManager:isLabManager(connection,actor), spaceKind:connection.prepare('SELECT 1 FROM personal_spaces WHERE lab_id=?').get(teamLabId(actor))?'personal':'laboratory' } })
+        if (route.stage === 'TASKCHAIN1') {
+          const chat = new ChatService(new Collaboration(connection, actor, config.blobRoot), config)
+          if (name === 'taskChains') {
+            const { query } = parsed.data as RequestFor<'taskChains'>
+            return routes.taskChains.response.parse({ data: listTaskChains(chat, query) })
+          }
+          const { params } = parsed.data as RequestFor<'taskChain'>
+          return routes.taskChain.response.parse({ data: readTaskChain(chat, params.id) })
+        }
         if (route.stage === 'MEMORY1') {
           const chat = new ChatService(new Collaboration(connection, actor, config.blobRoot), config)
           switch (name) {

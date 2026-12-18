@@ -19,7 +19,7 @@ describe('task chain contracts', () => {
     }).detail).toBe('B accepted task one')
     expect(TaskChainNode.parse({
       id: 'task_1', title: '核对缺失值', status: 'ready', displayStatus: 'pending',
-      ownerId: 'member_B', dependsOn: ['task_0'],
+      ownerId: 'member_B', dependsOn: ['task_0'], summaryOnly: false,
     }).displayStatus).toBe('pending')
     expect(TaskChainEdge.parse({ from: 'task_0', to: 'task_1', kind: 'depends_on' }).kind).toBe('depends_on')
     expect(TaskChainHeader.parse({

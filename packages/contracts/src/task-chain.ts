@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { Id, Instant, Text, Title, Version } from './models.js'
+import { Id, Instant, Text, Title, Version, ErrorResponse, errorStatus, data } from './models.js'
 
 /**
  * Task chains are short execution records for a plan or personal work task.
@@ -33,6 +33,15 @@ export const TaskChainDisplayStatus = z.enum([
 ])
 export type TaskChainDisplayStatus = z.infer<typeof TaskChainDisplayStatus>
 
+export const TaskChainContentRefKind = z.enum(['deliverable', 'artifact', 'review', 'task_event', 'change_proposal', 'message'])
+export const TaskChainContentRef = z.strictObject({
+  kind: TaskChainContentRefKind,
+  id: Id,
+  version: Version.nullable(),
+  label: Title.nullable(),
+})
+export type TaskChainContentRef = z.infer<typeof TaskChainContentRef>
+
 export const TaskChainPoint = z.strictObject({
   id: Id,
   chainId: Id,
@@ -47,6 +56,7 @@ export const TaskChainPoint = z.strictObject({
   sourceId: Id.nullable(),
   sourceVersion: Version.nullable(),
   detail: z.string().trim().min(1).max(2000),
+  contentRefs: z.array(TaskChainContentRef).max(20).optional(),
 })
 export type TaskChainPoint = z.infer<typeof TaskChainPoint>
 
@@ -57,6 +67,7 @@ export const TaskChainNode = z.strictObject({
   displayStatus: TaskChainDisplayStatus,
   ownerId: Id.nullable(),
   dependsOn: z.array(Id).max(100),
+  summaryOnly: z.boolean(),
 })
 export type TaskChainNode = z.infer<typeof TaskChainNode>
 
@@ -87,3 +98,60 @@ export const TaskChainHeader = z.strictObject({
   updatedAt: Instant,
 })
 export type TaskChainHeader = z.infer<typeof TaskChainHeader>
+
+export const TaskChainRoute = z.strictObject({
+  nodes: z.array(TaskChainNode).max(100),
+  edges: z.array(TaskChainEdge).max(200),
+  points: z.array(TaskChainPoint).max(200),
+})
+export type TaskChainRoute = z.infer<typeof TaskChainRoute>
+
+export const TaskChainIndex = z.strictObject({
+  id: Id,
+  scope: TaskChainScope,
+  unitId: Id,
+  version: Version,
+  header: TaskChainHeader,
+})
+export type TaskChainIndex = z.infer<typeof TaskChainIndex>
+
+export const TaskChainDetail = TaskChainIndex.extend({ route: TaskChainRoute })
+export type TaskChainDetail = z.infer<typeof TaskChainDetail>
+
+const empty = z.strictObject({})
+const taskChainParams = z.strictObject({ id: Id })
+const taskChainListQuery = z.strictObject({
+  scope: TaskChainScope.optional(),
+  limit: z.number().int().min(1).max(100).default(30),
+})
+
+export const taskChainRoutes = {
+  taskChains: {
+    method: 'GET' as const,
+    path: '/api/v1/task-chains',
+    stage: 'TASKCHAIN1' as const,
+    status: 200,
+    access: 'session',
+    implemented: true,
+    idempotent: false,
+    rule: 'Current session only. Return only chains with a visible unit: plan owner or current task ACL; personal owner or current participant visibility. Summary-only members receive limited nodes without private fields or history, and no chain appears without visible source authority.',
+    request: z.strictObject({ params: empty, query: taskChainListQuery, headers: empty, body: z.null() }),
+    response: data(z.array(TaskChainIndex).max(100)),
+    errors: ErrorResponse,
+    errorStatuses: errorStatus,
+  },
+  taskChain: {
+    method: 'GET' as const,
+    path: '/api/v1/task-chains/{id}',
+    stage: 'TASKCHAIN1' as const,
+    status: 200,
+    access: 'session',
+    implemented: true,
+    idempotent: false,
+    rule: 'Current session and current source authority. Team plan title and goal are plan-owner-only; task ACL filters full nodes, summary nodes, edges, points and referenced content. Personal goals and results are hidden for summary-only participation. Missing visibility is NOT_FOUND.',
+    request: z.strictObject({ params: taskChainParams, query: empty, headers: empty, body: z.null() }),
+    response: data(TaskChainDetail),
+    errors: ErrorResponse,
+    errorStatuses: errorStatus,
+  },
+} as const
