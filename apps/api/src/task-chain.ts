@@ -31,6 +31,20 @@ export type TeamTaskChainPointInput = {
   detail: string
 }
 
+export type PersonalTaskChainPointInput = {
+  ownerId: string
+  actorId: string | null
+  taskId: string
+  action: string
+  fromStatus: string | null
+  toStatus: string | null
+  sourceKind: string
+  sourceId: string | null
+  sourceVersion: number | null
+  detail: string
+  unitSourceVersion: number
+}
+
 type TaskChainUnitInput = {
   scope: 'personal' | 'lab'
   ownerId: string
@@ -98,6 +112,26 @@ export function recordTeamTaskChainPoint(db: DatabaseSync, input: TeamTaskChainP
     labId: plan.labId,
     unitId: plan.id,
     unitSourceVersion: plan.version,
+    actorId: input.actorId,
+    action: input.action,
+    nodeRef: input.taskId,
+    fromStatus: input.fromStatus,
+    toStatus: input.toStatus,
+    sourceKind: input.sourceKind,
+    sourceId: input.sourceId,
+    sourceVersion: input.sourceVersion,
+    detail: input.detail,
+  })
+}
+
+/** Personal work tasks are their own chain unit; manual to-dos never call this entry. */
+export function recordPersonalTaskChainPoint(db: DatabaseSync, input: PersonalTaskChainPointInput): string {
+  return recordTaskChainPoint(db, {
+    scope: 'personal',
+    ownerId: input.ownerId,
+    labId: null,
+    unitId: input.taskId,
+    unitSourceVersion: input.unitSourceVersion,
     actorId: input.actorId,
     action: input.action,
     nodeRef: input.taskId,
