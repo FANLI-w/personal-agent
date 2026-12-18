@@ -122,6 +122,14 @@ export function checkCurrentDocs({ readme, productStatus, currentState, website 
   expectRelease(readmeUrls, paths.readme)
   expectRelease(productUrls, paths.productStatus)
   expectUrl(websiteLinks.map(({ url }) => url), release, paths.website)
+  const navigationLinks = Array.from(website.matchAll(/<nav\b[^>]*>([\s\S]*?)<\/nav>/gi), ([, content]) => htmlLinks(content)).flat()
+  if (navigationLinks.some(({ url }) => url.startsWith(releases) && url !== release)) {
+    errors.push(`${paths.website}: release links in the navigation must point to ${release}`)
+  }
+  const updateVersions = versions(textById(website, 'updates-title'))
+  if (updateVersions.some((version) => version !== windowsVersion)) {
+    errors.push(`${paths.website}: expected the update heading to display version ${windowsVersion}`)
+  }
 
   const downloads = [{ kind: 'Windows', version: windowsVersion, fileName: `DeepChat_${windowsVersion}.exe` }]
   if (androidVersion) downloads.push({ kind: 'Android', version: androidVersion, fileName: `DeepChat-${androidVersion}-preview-arm64.apk` })
