@@ -19,6 +19,7 @@ import { captureResearchSnapshot, libraryHistoryCurrent } from './research-chat-
 import { ResearchLibraryService } from './research-library.js'
 import type { ResearchContextSnapshot, ResearchReadReceipt, AssistantPagePromptContext } from '@research-agent-platform/contracts'
 import { randomUUID, createHmac } from 'node:crypto'
+import type { SQLOutputValue } from 'node:sqlite'
 import { z } from 'zod'
 import { Contact, Conversation, ConversationMember, ConversationViewerState, ChatMessage, ChatAction, AgentTurn, SendChatMessage, ChatResource, routes, chatRoutes, agentIntegrationRoutes, personalAssistantRoutes, assistantMemoryRoutes, assistantRelationshipMemoryRoutes, assistantTopicRoutes, workspaceRoutes } from '@research-agent-platform/contracts'
 import { assistantMemoryCommands, assistantMemoryReplay, authorizeAssistantMemory, handleAssistantMemory } from './assistant-memories.js'
@@ -259,7 +260,13 @@ export class ChatService {
   }
   checkTurnInput(turnId: string, exact = true) {
     const row = this.db.prepare('SELECT * FROM chat_turns WHERE id=?').get(turnId); if (!row) fail('NOT_FOUND')
-    const input = decode(row.request_json) as TurnInput, turn = this.materializedTurn(row)
+    return this.checkTurnInputRow(row, exact)
+  }
+  // A row selected for this operation inside the current write transaction
+  // can be checked without another lookup. No validated state survives it.
+  checkTurnInputRow(row: Record<string, SQLOutputValue>, exact = true) {
+    const turnId = String(row.id)
+    const input = decode(row.request_json) as TurnInput, turn = this.materializedTurn(row, input)
     if(exact && (input.continuous?.messageIds ?? [turn.inputMessageId]).some(id=>isMessageRetracted(this,id)))fail('VERSION_CONFLICT')
     const group = this.conversation(turn.conversationId, false)
     const consultation = group.kind === 'direct' && visitorAgent(this, this.contact(turn.agentContactId))
@@ -275,7 +282,7 @@ export class ChatService {
       validateAssistantPageReference(this,input.pageContext)
     }
     const retired=!exact&&group.kind==='group'&&turn.status==='succeeded'&&this.db.prepare('SELECT 1 FROM group_retired_agents WHERE conversation_id=? AND contact_id=?').get(group.id,turn.agentContactId)
-    if(!retired&&(!consultation||exact))this.joinedAgent(group, turn.agentContactId)
+    const joined = !retired&&(!consultation||exact) ? this.joinedAgent(group, turn.agentContactId) : undefined
     // Explicit instruction Skills must never reuse an assistant/creation route,
     // including inconsistent batches persisted by an older merge implementation.
     if(input.skill&&(input.purpose||input.assistantMode||input.personalAssistant))fail('VERSION_CONFLICT')
@@ -321,7 +328,10 @@ export class ChatService {
       const local = personalModelRuntime(this.db,this.c.actor,this.config).fingerprint
       if (input.modelSelectionFingerprint !== (consultation ? local : chatModelFingerprint(this,turn.agentContactId,local))) fail('VERSION_CONFLICT')
     }
-    if (exact && !input.externalAgent && !input.delegatedByTurnId && input.agentContextFingerprint && input.agentContextFingerprint!==this.directory.modelContext(turn.agentContactId,group.id).fingerprint)fail('VERSION_CONFLICT')
+    if (exact && !input.externalAgent && !input.delegatedByTurnId && input.agentContextFingerprint) {
+      const context = this.db.isTransaction ? this.directory.modelContextFor(joined!, group) : this.directory.modelContext(turn.agentContactId, group.id)
+      if (input.agentContextFingerprint !== context.fingerprint) fail('VERSION_CONFLICT')
+    }
     for (const ref of input.context) this.checkResource(ref, group.id, exact, true)
     return { row, turn, input, group }
   }
@@ -357,15 +367,16 @@ export class ChatService {
     try{
       const {group}=this.checkTurnInput(id,true);turn.availability=this.joinedAgent(group,turn.agentContactId).availability
       if(['queued','running','waiting_input'].includes(turn.status))turn.allowedActions.push('cancel')
-      const active=!!this.db.prepare("SELECT 1 FROM chat_turns WHERE root_id=? AND status IN ('queued','running','waiting_input')").get(row.root_id!)
-      const latest=this.db.prepare('SELECT id FROM chat_turns WHERE root_id=? ORDER BY rowid DESC LIMIT 1').get(row.root_id!)
-      if(!((decode(row.request_json) as TurnInput).continuous?.supersededBy)&&latest?.id===turn.id&&!active&&turn.availability.status==='available'&&turn.remainingBudget&&attempts.length<3&&['unavailable','failed','interrupted','cancelled'].includes(turn.status))turn.allowedActions.push('retry')
+      if(['unavailable','failed','interrupted','cancelled'].includes(turn.status)&&turn.availability.status==='available'&&turn.remainingBudget&&attempts.length<3&&!(decode(row.request_json) as TurnInput).continuous?.supersededBy){
+        const active=!!this.db.prepare("SELECT 1 FROM chat_turns WHERE root_id=? AND status IN ('queued','running','waiting_input')").get(row.root_id!)
+        const latest=this.db.prepare('SELECT id FROM chat_turns WHERE root_id=? ORDER BY rowid DESC LIMIT 1').get(row.root_id!)
+        if(latest?.id===turn.id&&!active)turn.allowedActions.push('retry')
+      }
     }catch{/* Failure state is visible, but no operation may reuse lost context authority. */}
     // Status remains visible after source/agent revocation; output content has separate live ACL checks.
     return turn
   }
-  materializedTurn(row:Record<string,unknown>):AgentTurn {
-    const input=decode(row.request_json) as TurnInput
+  materializedTurn(row:Record<string,unknown>, input=decode(row.request_json) as TurnInput):AgentTurn {
     return AgentTurn.parse({...decode(row.document),...(input.libraryRead?{libraryRead:input.libraryRead}:{}),...(input.fileRead?{fileRead:input.fileRead}:{}),...(input.assistantReceipt?{assistantReceipt:input.assistantReceipt}:{}),...(input.assistantFailure?{failure:input.assistantFailure}:{}),...(input.memoryReceipt?{memoryReceipt:input.memoryReceipt}:{}),...(input.followupReceipt?{followupReceipt:input.followupReceipt}:{}),...(input.purpose==='create_agent'?{purpose:'create_agent',createdAgent:input.createdAgent??null,...(input.creationFailure?{failure:input.creationFailure}:{})}:{})})
   }
   saveTurn(turn: AgentTurn) {

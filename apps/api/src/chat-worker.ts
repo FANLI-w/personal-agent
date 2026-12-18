@@ -13,7 +13,7 @@ import { z } from 'zod'
 import { AgentTurn, ChatActionPayload, PlanInput, Title, Text, Id, SharedContext, ModelUsage } from '@research-agent-platform/contracts'
 import { ChatService, type TurnInput } from './chat.js'
 import { transaction } from './database.js'
-import { serviceFor, callHarness } from './execution-worker.js'
+import { callHarness } from './execution-worker.js'
 import type { ModelCall, ModelResult } from './execution-worker.js'
 import { personalModelKey, personalModelRuntime } from './personal-models.js'
 import { instant } from './ai.js'
@@ -52,6 +52,8 @@ import { isMessageRetracted, linkMessageReply } from './chat-message-actions.js'
 import { applyTodoOutput, explicitTodoDestination, PersonalTodoOutput, personalTodoCompactSystem, personalTodoSystem, prioritizeTodoInventory, todoInventory } from './assistant-todos.js'
 import { fitScopedChatMemory, scopedMemoryMessageRefs, scopedMemoryReferencesCurrent } from './scoped-memory-context.js'
 import { currentResumedTopic, resumedTopicSystem } from './assistant-continuation.js'
+import { chatServiceForTurn as service, reconcileChat } from './chat-reconciliation.js'
+export { reconcileChat } from './chat-reconciliation.js'
 
 // Local model protocol: validated JSON, no model-side tools or business authority.
 export const ChatModelOutput = z.strictObject({
@@ -59,25 +61,6 @@ export const ChatModelOutput = z.strictObject({
   group: z.strictObject({ title: Title, plan: PlanInput, contactIds: z.array(Id).min(1).max(99), sharedContext: SharedContext }).nullable(),
   actions: z.array(ChatActionPayload).max(5),
 })
-function service(db: DatabaseSync, owner: string, config: Config,turnId?:string) { const context=turnId?db.prepare('SELECT lab_id FROM chat_turn_lab_contexts WHERE turn_id=?').get(turnId):null;return new ChatService(serviceFor(db, owner, config,context?String(context.lab_id):undefined).c, config) }
-export function reconcileChat(db: DatabaseSync, config: Config) {
-  for (const row of db.prepare("SELECT * FROM chat_turns WHERE status IN ('queued','running')").all()) {
-    const turn = AgentTurn.parse(JSON.parse(String(row.document)))
-    let failure: AgentTurn['failure'] = null
-    try {
-      const s = service(db, String(row.owner_id), config,String(row.id))
-      const { group } = s.checkTurnInput(turn.id)
-      if (s.joinedAgent(group,turn.agentContactId).availability.status !== 'available') failure = 'MODEL_UNAVAILABLE'
-    } catch (error) { failure = error instanceof ApiError && error.code==='VERSION_CONFLICT' ? 'INPUT_CHANGED' : 'AUTHORITY_CHANGED' }
-    if (!failure && row.status === 'running' && Number(row.lease_until) <= Date.now()) failure = 'LEASE_EXPIRED_USAGE_UNCERTAIN'
-    if (failure) {
-      turn.status = failure === 'MODEL_UNAVAILABLE' ? 'unavailable' : failure === 'LEASE_EXPIRED_USAGE_UNCERTAIN' ? 'interrupted' : 'cancelled'
-      turn.failure = failure; turn.version++; turn.updatedAt = instant()
-      db.prepare('UPDATE chat_turns SET status=?,document=?,fence=fence+1,lease_owner=NULL,lease_until=NULL WHERE id=?').run(turn.status, JSON.stringify(legacyTurnDocument(turn)), turn.id)
-      db.prepare("UPDATE chat_turns SET request_json=json_set(request_json,'$.pageContext.evidence',json('[]')) WHERE id=? AND json_type(request_json,'$.pageContext.evidence')='array'").run(turn.id)
-    }
-  }
-}
 function topicMemoryTurn(input: TurnInput) {
   return input.dailyChat && !input.externalConsent && !input.fileSource && !input.skill &&
     !input.purpose && !input.scheduledFollowupId && !input.assistantMode &&
@@ -342,7 +325,7 @@ export class ChatWorker {
         .get(this.clock(), ...(reserve ? [JSON.stringify([...this.activeScopes])] : []))
       if (!row) return null
       selectedScope = { ownerId: String(row.owner_id), conversationId: String(row.conversation_id) }
-      const s = service(this.db, String(row.owner_id), this.config,String(row.id)), { turn, input, group } = s.checkTurnInput(String(row.id))
+      const s = service(this.db, String(row.owner_id), this.config,String(row.id)), { turn, input, group } = s.checkTurnInputRow(row)
       if (input.topicEntrySnapshot) {
         delete input.topicEntrySnapshot
         delete input.relationshipTopicIds
@@ -864,7 +847,7 @@ export class ChatWorker {
         }
         return
       }
-      const s = service(this.db, job.ownerId, this.config,job.id), { turn, group } = s.checkTurnInput(job.id)
+      const s = service(this.db, job.ownerId, this.config,job.id), { turn, group } = s.checkTurnInputRow(row)
       let handledTodo = false
       let intakeReply = false
       const saveIntakeReply = (text:string) => {
