@@ -28,7 +28,8 @@ Windows x64 正式版为 **${version}**。Android 是 **0.4.0 ARM64 预览版**�
 ## 开发去向
 | Windows x64 | 1.0.99 | 仅本地开发 |`,
     website: `
-<a href="${release}">版本变化</a>
+<nav><a href="${release}">版本变化</a></nav>
+<h2 id="updates-title">Windows ${version} 更新</h2>
 <a download href='./download/DeepChat_${version}.exe' aria-describedby="windows-version">Windows</a>
 <p class="version" id="windows-version">${version} · x64</p>
 <a aria-describedby="android-version android-note" href="./download/DeepChat-0.4.0-preview-arm64.apk">Android</a>
@@ -86,6 +87,16 @@ test('reports stale website display text and an Android download mismatch', () =
   assert.deepEqual(checkCurrentDocs(docs), [
     'site/deepchat/index.html: expected Windows download to display version 1.0.30',
     `site/deepchat/index.html: expected current Android download to link to ${site}download/DeepChat-0.4.0-preview-arm64.apk`,
+  ])
+})
+
+test('reports a stale navigation release link and update heading even if download links agree', () => {
+  const docs = fixture()
+  docs.website += `<nav><a href="${releases}v1.0.29">页脚发布说明</a></nav>`
+  docs.website = docs.website.replace('Windows 1.0.30 更新', 'Windows 1.0.29 更新')
+  assert.deepEqual(checkCurrentDocs(docs), [
+    `site/deepchat/index.html: release links in the navigation must point to ${releases}v1.0.30`,
+    'site/deepchat/index.html: expected the update heading to display version 1.0.30',
   ])
 })
 
