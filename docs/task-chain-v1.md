@@ -1,6 +1,6 @@
 # 任务链 v1 · 执行记录、读取与权限
 
-这份说明供代码审阅人和后续接手人使用。它不只列出第一版做了什么，也记录为什么这样取舍、旧任务模块哪里不足、当前与旧实现怎样并存，以及其他模块暂时造成的阻塞。长期框架见[框架总纲](framework.md)，线上版本和发布状态以[当前状态](current-state.md)为准。本文对应 `feat/task-chain-v1` 分支的实现；尚未合并、部署或发布。
+这份说明供代码审阅人和后续接手人使用。它不只列出第一版做了什么，也记录为什么这样取舍、旧任务模块哪里不足、当前与旧实现怎样并存，以及其他模块暂时造成的阻塞。长期框架见[框架总纲](framework.md)，线上版本和发布状态以[当前状态](current-state.md)为准。本文对应 [PR #391](https://github.com/luoyan96/personal-agent/pull/391)。
 
 ## 定位
 
@@ -40,11 +40,11 @@
 
 `task_chains` 保存身份和来源，`task_chain_points` 保存简短动作记录。`header`、`route` 和状态计数在读取时从任务、计划和记录点组成，不另存第二份路线。这样不会在每次任务更新时再维护一份任务状态副本，也让摘要权限、来源撤回和任务删除的影响在下次读取生效。第一版不生成模型摘要；`detail` 只是动作短文本，不是交付全文或评审内容。团队计划没有独立标题字段，计划所有者的标题暂取 `goal`；其他参与者不返回计划级标题和目标。
 
-内容同样不复制。记录点上的 `source_kind`、`source_id`、`source_version` 提供主来源索引，读取结果可以带可选的 `contentRefs`，指向交付、仍可用的附件、评审、变更提案、任务事件或个人的当前结果消息。它们只在来源仍可见、仍可用时返回；文件字节和正文仍通过原任务或资料接口读取。
+记录点用 `source_kind`、`source_id` 和 `source_version` 标识来源。个人任务提交和评审时还保存当次的消息引用。退回后再次提交，第一次提交仍关联原稿。读取时重新检查来源可见性。缺少可靠引用时仅展示动作，不用最新版补齐。可选的 `contentRefs` 只提供来源索引，文件和正文仍由原接口提供。
 
-### 为什么临时入口放在个人助理的话题里
+### 从任务查看执行记录
 
-第一版不做独立页面或新的导航入口。用户从个人助理资料卡进入「管理助理专属记忆」，再进入已有的「话题」页签，在顶部看到「任务链（只读）」卡片。点击「查看任务链」才读取列表，点击某条链的「查看路线」再读取详情；节点可展开查看记录。这个位置和交互是临时验证入口，利用现有的 assistant card、记忆管理和话题页面，不改变个人助理的提示词或让模型自动读取任务链。
+在团队任务和个人工作任务详情中展开「执行记录」，查看这项任务的历史。个人手动待办不建链。需要浏览多项任务时，仍可从个人助理资料卡的「管理助理专属记忆 → 话题」打开只读列表。两个入口都按需读取，不会触发执行或把历史自动注入提示词。
 
 ## 与旧实现和旧权限的兼容
 
@@ -96,14 +96,14 @@ v1 的任务权限适配不是统一权限的终点，以下问题不能靠增�
 | 表 | 主要字段 |
 |---|---|
 | `task_chains` | `id`、`scope`、`owner_id`、`lab_id`、`unit_id`、`source_version`、`version`、`created_at`、`updated_at` |
-| `task_chain_points` | `id`、`chain_id`、`seq`、`occurred_at`、`actor_id`、`action`、`node_ref`、`from_status`、`to_status`、`source_kind`、`source_id`、`source_version`、`detail` |
+| `task_chain_points` | `id`、`chain_id`、`seq`、`occurred_at`、`actor_id`、`action`、`node_ref`、`from_status`、`to_status`、`source_kind`、`source_id`、`source_version`、`message_ref_id`、`message_ref_label`、`detail` |
 
 `scope` 区分 `personal` 和 `lab`，`lab` 对应科研计划，`personal` 对应个人工作任务；`task_chains` 以 `(scope, unit_id)` 唯一。`detail` 是动作产生的短文本，不是 `header` 摘要，也不是交付正文或评审正文。
 
 读取服务在 [`apps/api/src/task-chain-read.ts`](../apps/api/src/task-chain-read.ts)，接口见 [`task-chain.ts`](../packages/contracts/src/task-chain.ts)：
 
 - `GET /api/v1/task-chains`：列出当前账号可读的链，可选 `scope` 和 `limit`。
-- `GET /api/v1/task-chains/{id}`：返回 `header` 与 `route`；记录点在 `route.points` 中，不另设分页记录点接口。
+- `GET /api/v1/task-chains/{id}` 返回概况与可见路线。带 `taskScope=personal` 或 `taskScope=lab` 时按任务 ID 查找，省略时按链 ID 查找。首次读取最近的可见记录，每页最多 200 条，页内按序号升序排列。用 `route.nextBeforeSeq` 作为下一次的 `beforeSeq` 读取更早的记录，游标为空时结束。
 
 `header` 包含标题、目标、成员、状态计数和更新时间；`route.nodes` 是可见任务节点，`header.statusCounts` 和 `route.edges` 也按可见范围生成；`contentRefs` 只来自当前完整可见节点，并再次检查来源。没有可见节点时返回 `NOT_FOUND`；任务、来源或参与者失去权限后，下一次读取立即按当前权限过滤。摘要权限节点不包含记录点、依赖历史或私有目标。
 
