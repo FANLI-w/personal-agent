@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { migrate, openDatabase, seed } from '../src/database.js'
+import { recordTaskChainPoint } from '../src/task-chain.js'
 
 const cleanup: (() => unknown)[] = []
 afterEach(() => {
@@ -50,5 +51,19 @@ describe('task chain schema', () => {
     point(db, 'point_1', 'chain_lab', 1)
     expect(() => point(db, 'point_2', 'chain_lab', 1)).toThrow()
     expect(() => point(db, 'point_3', 'missing_chain', 1)).toThrow()
+  })
+
+  it('keeps an internal write idempotent and advances the chain version once', () => {
+    const db = setup()
+    const input = {
+      scope: 'lab' as const, ownerId: 'member_A', labId: 'lab_synthetic', unitId: 'plan_unit', unitSourceVersion: 1,
+      actorId: 'member_A', action: 'confirmed', nodeRef: 'task_1', fromStatus: null, toStatus: 'ready',
+      sourceKind: 'task_event', sourceId: 'event_1', sourceVersion: 1, detail: '任务确认',
+    }
+    const first = recordTaskChainPoint(db, input)
+    const retried = recordTaskChainPoint(db, input)
+    expect(retried).toBe(first)
+    expect(db.prepare('SELECT count(*) n FROM task_chain_points').get()!.n).toBe(1)
+    expect(db.prepare('SELECT version FROM task_chains').get()!.version).toBe(2)
   })
 })
