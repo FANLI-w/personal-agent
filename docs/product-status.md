@@ -1,6 +1,6 @@
 # DeepChat 版本与试用说明
 
-截至 2026-12-16，Windows x64 正式版为 **1.0.31**，广州 API 与 worker 提供契约 **0.70.0**。Android 为 **0.4.0 ARM64 预览版**。下载入口集中在[官网](https://deepchat.acceptcat.com/)与[项目首页](../README.md)。[Windows 发布说明](https://github.com/luoyan96/personal-agent/releases/tag/v1.0.31) · [部署与核验状态](current-state.md)
+截至 2026-12-17，Windows x64 正式版为 **1.0.32**，广州 API 与 worker 提供契约 **0.70.0**。Android 为 **0.4.0 ARM64 预览版**。下载入口集中在[官网](https://deepchat.acceptcat.com/)与[项目首页](../README.md)。[Windows 发布说明](https://github.com/luoyan96/personal-agent/releases/tag/v1.0.32) · [部署与核验状态](current-state.md)
 
 | 场景 | 现有入口与能力 |
 | --- | --- |
@@ -8,9 +8,9 @@
 | 我的待办 | 只填标题即可新建个人待办。之后可编辑标题、日期和备注，已完成事项可以重新打开。 |
 | 团队任务 | 在「任务 → 团队任务」按方向、项目和任务查看工作。可以先存标题草稿，明确交付物和验收标准后安排承接。提交、退回、再交和验收都关联具体版本。 |
 | 群聊与交接 | 群成员可以 @ 群助理梳理本群讨论。成员身份、群归属和具体授权决定可读范围。群助理向个人助理转交带出处的讨论摘录仍在设计。 |
-| 文件与资料 | Windows 工作台处理获准的本机文件。明确委托 Word、PPT、Excel、PDF、TeX 或已有 HTML 修订后，实际提交的成果可在原私聊下载，并从「去工作台查看」返回执行会话。共享资料按授权和版本取用。 |
+| 文件与资料 | Windows 工作台处理获准的本机文件。明确委托 Word、PPT、Excel、PDF、TeX 或已有 HTML 修订后，实际提交的成果可在原私聊下载，并从「去工作台查看」返回执行会话。共享资料按授权和版本取用。资料来源随回复、续改和派生话题保留，后续引用时重新核对访问权限。 |
 | Android 预览 | 支持用同一账号接续助理文字私聊。系统离线推送仍待启用和真机验证。 |
 
-Windows 正式版已核对发布附件、官网和更新清单。覆盖安装、自动升级和真实模型交流仍需实测。来源撤回在工作台显式引用旧回复、跨话题整理中的传播还需复测。[部署与核验状态](current-state.md) · [权限核对](development/owner-permissions.md)
+Windows 正式版已核对发布附件、官网和更新清单。资料来源撤回、个人待办意图和独立账号对话调度通过隔离回归。覆盖安装、自动升级、真实模型交流和实际账号多端协作仍需实测。[部署与核验状态](current-state.md) · [权限核对](development/owner-permissions.md)
 
 [第一次使用](first-use.md) · [产品总览](project-overview.md) · [历史版本说明](history/product-status-before-20261215.md)
