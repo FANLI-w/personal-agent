@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { routes } from '@research-agent-platform/contracts'
 import type { RouteName, Contact, ChatAction, Conversation } from '@research-agent-platform/contracts'
 import { readConfig } from '../src/config.js'
@@ -263,6 +263,75 @@ describe('group Agent mentions and shared status',()=>{
 })
 
 describe('CHAT1 real service with synthetic ModelCall', {timeout:15000}, () => {
+  it('reconciles active turns across accounts with long terminal history', {timeout: 60000}, async () => {
+    const s = await setup()
+    const pending: { id: string; owner: string }[] = []
+    for (const [index, account] of s.accounts.entries()) {
+      const conversation = (await s.call('personalConversation', {}, {}, index)).value.data.conversation
+      const sent = await s.ask(conversation.id, s.agent(account.memberId).id, [], '合成历史中的参考请求', index)
+      // Build the history from actual legacy turn/request documents. These
+      // synthetic terminal rows are outside the reconciliation sweep.
+      transaction(s.db, () => s.db.prepare(`WITH RECURSIVE history(n) AS (
+        SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n<2000
+      ) INSERT INTO chat_turns(id, conversation_id, owner_id, root_id, status, request_json, document)
+        SELECT id||'-history-'||n, conversation_id, owner_id, id||'-history-'||n, 'succeeded', request_json,
+          json_set(document,'$.id',id||'-history-'||n,'$.status','succeeded')
+        FROM history, chat_turns WHERE id=?`).run(sent.turn.id))
+      pending.push({ id: sent.turn.id, owner: account.memberId })
+      for (let extra = 1; extra < 4; extra++) {
+        const next = await s.ask(conversation.id, s.agent(account.memberId).id, [], `合成排队${extra}`, index)
+        pending.push({ id: next.turn.id, owner: account.memberId })
+      }
+    }
+    const benchmark = process.env.DEEPCHAT_CHAT_RECONCILE_BENCH === '1'
+    if (benchmark) {
+      const plan = (sql: string) => s.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => row.detail)
+      console.log('CHAT_RECONCILE_PLAN', JSON.stringify({ active: plan("SELECT * FROM chat_turns WHERE status IN ('queued','running')"),
+        attempts: plan("SELECT turn_id,usage_json FROM chat_attempts WHERE root_id='synthetic'"),
+        latest: plan("SELECT id FROM chat_turns WHERE root_id='synthetic' ORDER BY rowid DESC LIMIT 1") }))
+    }
+    const prepare = vi.spyOn(s.db, 'prepare')
+    try {
+      const elapsed = []
+      for (let run = 0; run < (benchmark ? 8 : 1); run++) {
+        const started = performance.now()
+        transaction(s.db, () => reconcileChat(s.db, s.config))
+        elapsed.push(performance.now() - started)
+      }
+      if (benchmark) console.log('CHAT_RECONCILE_BENCH', JSON.stringify({ active: pending.length, terminal: 6000,
+        preparedStatementsPerRun: prepare.mock.calls.length / elapsed.length,
+        medianMs: elapsed.sort((a,b) => a-b)[Math.floor(elapsed.length / 2)] }))
+      expect(prepare.mock.calls.some(([sql]) => /INSERT INTO chat_contact_profiles/.test(sql))).toBe(false)
+    } finally { prepare.mockRestore() }
+    expect(s.db.prepare("SELECT count(*) n FROM chat_turns WHERE status='queued'").get()?.n).toBe(pending.length)
+    const expired = pending[0]!, revoked = pending.find(item => item.owner === s.accounts[1]!.memberId)!
+    s.db.prepare("UPDATE chat_turns SET status='running',fence=3,lease_owner='expired',lease_until=0,document=json_set(document,'$.status','running') WHERE id=?").run(expired.id)
+    transaction(s.db, () => reconcileChat(s.db, s.config))
+    const status = (id: string) => s.db.prepare('SELECT status,fence,lease_owner,lease_until,json_extract(document,\'$.failure\') failure FROM chat_turns WHERE id=?').get(id)
+    expect(status(expired.id)).toMatchObject({ status:'interrupted', fence:4, lease_owner:null, lease_until:null, failure:'LEASE_EXPIRED_USAGE_UNCERTAIN' })
+    expect(s.db.prepare("SELECT count(*) n FROM chat_turns WHERE status='queued'").get()?.n).toBe(11)
+    s.db.prepare('UPDATE auth_accounts SET disabled=1 WHERE member_id=?').run(revoked.owner)
+    transaction(s.db, () => reconcileChat(s.db, s.config))
+    expect(status(revoked.id)).toMatchObject({ status:'cancelled', fence:1, lease_owner:null, lease_until:null, failure:'AUTHORITY_CHANGED' })
+    // Disabling a peer also changes the shared lab's coordinator roster;
+    // queued prompts carrying the previous roster version must be fenced.
+    for (const item of pending.filter(item => item.id !== expired.id && item.owner !== revoked.owner)) {
+      expect(status(item.id)).toMatchObject({ status:'cancelled', fence:1, failure:'INPUT_CHANGED' })
+    }
+    expect(s.db.prepare("SELECT count(*) n FROM chat_turns WHERE status='succeeded'").get()?.n).toBe(6000)
+    expect(s.db.prepare("SELECT count(*) n FROM chat_turns WHERE status='queued'").get()?.n).toBe(0)
+  })
+  it('initializes a missing legacy contact profile while preserving stored custom fields', async () => {
+    const s = await setup()
+    const chat = new ChatService(serviceFor(s.db, 'member_A', s.config).c, s.config)
+    const coordinator = s.agent('member_A').id
+    const human = s.human('member_A').id
+    s.db.prepare('DELETE FROM chat_contact_profiles WHERE contact_id=?').run(human)
+    expect(transaction(s.db, () => chat.directory.profile(human))).toMatchObject({ role: 'human', version: 1 })
+    s.db.prepare('UPDATE chat_contact_profiles SET display_name=?,personality=?,version=5 WHERE contact_id=?').run('自定义合成名称','自定义合成偏好',coordinator)
+    expect(transaction(s.db, () => chat.directory.profile(coordinator))).toMatchObject({ role:'coordinator', displayName:'自定义合成名称', personality:'自定义合成偏好', version:5 })
+    expect(transaction(s.db, () => chat.directory.profile(coordinator))).toMatchObject({ displayName:'自定义合成名称', version:5 })
+  })
   it('coordinates an accepted lab human through a real proposal and direct group membership, without personal memory in group model inputs',async()=>{
     const s=await setup();await s.connect(s.human('member_B').id)
     await s.call('createPersonalMemory',{topic:'回复方式',content:'OWNER_PERSONAL_PREF_NOT_GROUP',scope:'general'})

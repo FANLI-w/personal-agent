@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { Contact, ContactProfile, ContactRequest, ChatMemory } from '@research-agent-platform/contracts'
+import { Contact, ContactProfile, ContactRequest, ChatMemory, type Conversation } from '@research-agent-platform/contracts'
 import type { RequestFor } from '@research-agent-platform/contracts'
 import type { ChatService, ChatCommand, ChatRequest } from './chat.js'
 import { canonical, instant } from './ai.js'
@@ -18,11 +18,17 @@ export class ContactDirectory {
   get db() { return this.chat.db }
   get actor() { return this.chat.c.actor }
   profile(id: string): ContactProfile & {displayName:string|null} {
-    const row = this.db.prepare('SELECT * FROM chat_contacts WHERE id=?').get(id)
+    const row = this.db.prepare(`SELECT c.kind,c.principal,c.owner_id,p.* FROM chat_contacts c
+      LEFT JOIN chat_contact_profiles p ON p.contact_id=c.id WHERE c.id=?`).get(id)
     if (!row) fail('NOT_FOUND')
-    const role = row.kind === 'human' ? 'human' : row.kind === 'public_agent' ? 'public_capability' : row.principal === row.owner_id ? 'coordinator' : 'specialist'
-    this.db.prepare('INSERT INTO chat_contact_profiles(contact_id,role) VALUES (?,?) ON CONFLICT(contact_id) DO NOTHING').run(id, role)
-    const p = this.db.prepare('SELECT * FROM chat_contact_profiles WHERE contact_id=?').get(id)!
+    let p = row
+    if (row.contact_id === null) {
+      // Older contacts may predate their first profile read. Keep lazy role
+      // initialization and preserve a profile created by another connection.
+      const role = row.kind === 'human' ? 'human' : row.kind === 'public_agent' ? 'public_capability' : row.principal === row.owner_id ? 'coordinator' : 'specialist'
+      this.db.prepare('INSERT INTO chat_contact_profiles(contact_id,role) VALUES (?,?) ON CONFLICT(contact_id) DO NOTHING').run(id, role)
+      p = this.db.prepare('SELECT * FROM chat_contact_profiles WHERE contact_id=?').get(id)!
+    }
     return { ...ContactProfile.parse({ role:p.role, introduction:p.introduction, capabilityDescription:p.capability_description, personality:p.personality, version:p.version }), displayName: p.display_name as string|null }
   }
   relationKey(contact: Contact) {
@@ -102,6 +108,12 @@ export class ContactDirectory {
   }
   modelContext(agentId:string,conversationId:string) {
     const agent=this.contact(agentId), conversation=this.chat.conversation(conversationId,false)
+    return this.modelContextFor(agent, conversation)
+  }
+  // Only use already authorized, current objects from the same synchronous
+  // operation. The memory, relation and roster checks below still read live.
+  modelContextFor(agent: Contact, conversation: Conversation) {
+    const agentId=agent.id, conversationId=conversation.id
     const privateAllowed=agent.identity.kind==='personal_agent' && agent.identity.ownerMemberId===this.actor.id && (conversation.kind==='personal'||conversation.kind==='direct')
     const consultation = conversation.kind === 'direct' && visitorAgent(this.chat, agent)
     const rows=consultation?[]:this.db.prepare("SELECT id FROM chat_memories WHERE status='active' AND ((scope='conversation' AND scope_id=?) OR (scope='private_agent' AND scope_id=?)) ORDER BY id").all(conversationId,privateAllowed?agentId:'')
