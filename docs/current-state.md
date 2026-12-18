@@ -30,6 +30,8 @@ Windows 1.0.32 支持直接创建、编辑和重新打开个人待办，修复�
 
 [后台查询](https://github.com/luoyan96/personal-agent/pull/385)、[任务状态与资料页](https://github.com/luoyan96/personal-agent/pull/386)、[官网版本核对](https://github.com/luoyan96/personal-agent/pull/387)和[客户端依赖清理](https://github.com/luoyan96/personal-agent/pull/388)完成本地联合验证。状态类型与页面代码已拆分，仍保留历史交付和草稿读取。线上版本、数据库结构和契约未变。合成查询对照及复测范围见[项目日志](project-log.md)。
 
+任务链 v1 在独立分支 `feat/task-chain-v1`，基于 `11c613f0`，待提交 PR；尚未合并、部署或发布。它新增迁移 056、任务链写入和读取接口，以及个人助理资料卡「管理助理专属记忆 → 话题」中的只读入口。设计、权限和限制见[任务链 v1](task-chain-v1.md)，当前待决问题见[未决问题](open-questions.md)。本地未重跑完整检查，PR 检查以 GitHub Actions 为准。
+
 ## 怎么继续工作
 
 #373 至 #379 的文档和客户端清理已随 1.0.31 发布。#382 的资料接续、待办意图、团队快速建任务和后台调度修复已随本次服务与桌面发布。文件夹授权、历史草稿读取、任务依赖检查与确认流程仍保留。

@@ -111,7 +111,7 @@ v1 的任务权限适配不是统一权限的终点，以下问题不能靠增�
 
 已在本分支实现的合成验证包括：迁移表约束、内部写入幂等和失败回滚、团队计划与任务动作、个人工作任务动作、手动待办排除、计划和任务权限过滤、摘要视图、来源引用过滤、临时入口点击展开与摘要节点隐藏。相关测试位于 [`task-chain-schema.spec.ts`](../apps/api/tests/task-chain-schema.spec.ts)、[`collaboration.spec.ts`](../apps/api/tests/collaboration.spec.ts)、[`coordination.spec.ts`](../apps/api/tests/coordination.spec.ts)、[`workspace.spec.ts`](../apps/api/tests/workspace.spec.ts) 和 [`task-chain-panel.test.mjs`](../clients/openim/tests/task-chain-panel.test.mjs)。
 
-完整 `pnpm run ci` 仍待在阶段 6 统一执行；真实浏览器视觉、真实模型、发布和部署未验证。实际检查结果、失败记录和剩余边界将在[项目日志](project-log.md)记录。
+上述本地检查在 rebase 到当前主线之前执行。本分支没有在本地重跑完整 `pnpm run ci`，完整结果以 GitHub Actions 的 PR 检查为准；真实浏览器视觉、真实模型、发布和部署未验证。实际检查记录和剩余边界见[项目日志](project-log.md)。
 
 ## 尚未实现或需要后续决定
 
