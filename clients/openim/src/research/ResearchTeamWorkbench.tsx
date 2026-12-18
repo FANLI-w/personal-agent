@@ -11,7 +11,7 @@ import {
   teamNextStep,
   teamTaskStatus,
 } from "./research-team";
-import { workspaceStatusLabel } from "./workspace-labels";
+import { teamTaskLabel } from "./workspace-labels";
 import { ResearchTeamAccountHint } from "./ResearchTeamAccountHint";
 import { collectTeamWorkspace, teamDirections } from "./team-progress";
 import {
@@ -378,11 +378,7 @@ export function ResearchTeamWorkbench({
                     : "";
                   const canReview = isFullTask(task) && status === "in_review" &&
                     task.allowedActions.includes("review") && delivery && !delivery.review;
-                  const statusText = task.allowedActions.includes("claim") ? "待认领" : ({
-                    ready: "待开始",
-                    in_review: "待验收",
-                    changes_requested: "待修改",
-                  } as Record<string, string>)[status] || workspaceStatusLabel[status] || status;
+                  const statusText = teamTaskLabel(status, task.allowedActions.includes("claim"));
                   return (
                     <div className="blue-team-task" key={task.id}>
                       <button type="button" className="blue-team-columns blue-team-task-row" aria-expanded={expanded}

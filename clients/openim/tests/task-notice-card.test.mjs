@@ -4,7 +4,10 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import ts from "typescript";
 
-async function load(file) {
+import { TaskStatus, PersonalWorkStatus, WorkExecutionPhase, TeamWorkItem } from "@research-agent-platform/contracts";
+import { taskStateLabels, teamTaskLabel, teamWorkLabel, workspaceStatusLabel, deviceExecutionLabels } from "../src/research/workspace-labels.ts";
+
+async function load(file, imports = {}) {
   const source = await readFile(new URL(file, import.meta.url), "utf8");
   const module = { exports: {} };
   vm.runInNewContext(
@@ -18,6 +21,7 @@ async function load(file) {
       module,
       exports: module.exports,
       require: (name) => {
+        if (name in imports) return imports[name];
         throw Error("Unexpected import: " + name);
       },
     },
@@ -27,7 +31,7 @@ async function load(file) {
 }
 
 const { isTaskNotice, splitTaskResources, taskStatusLabel, legacyTaskInvitation, serviceNoticePreview } =
-  await load("../src/research/task-notice.ts");
+  await load("../src/research/task-notice.ts", { "./workspace-labels": await load("../src/research/workspace-labels.ts") });
 
 const task = (id, version = 1) => ({ kind: "task", ref: { id, version } });
 const artifact = (id) => ({ kind: "artifact", ref: { id, version: 1 } });
@@ -120,4 +124,30 @@ test("the message renderer shows the card instead of a duplicated sentence", asy
   assert.match(source, /<LegacyTaskInviteCard text=\{read\.data\.fact\.text\}/);
   assert.match(source, /splitTaskResources\(/);
   assert.match(source, /otherResources\.map/);
+});
+test("the reported task and device status vocabularies have reader labels", () => {
+  for (const status of TaskStatus.options) {
+    assert.ok(taskStateLabels[status], status);
+    assert.ok(workspaceStatusLabel[status], status);
+    assert.ok(teamTaskLabel(status, false), status);
+    assert.notEqual(teamWorkLabel(status), status);
+    assert.ok(taskStatusLabel(status), status);
+  }
+  for (const status of PersonalWorkStatus.options) {
+    assert.ok(workspaceStatusLabel[status], status);
+    assert.ok(taskStatusLabel(status), status);
+  }
+  for (const phase of WorkExecutionPhase.options) {
+    assert.equal(teamWorkLabel(phase), deviceExecutionLabels[phase]);
+    assert.notEqual(teamWorkLabel(phase), phase);
+  }
+  assert.equal(teamTaskLabel("ready", true), "待认领");
+  assert.equal(teamTaskLabel("in_review", false), "待验收");
+  assert.equal(taskStatusLabel("in_review"), taskStatusLabel("awaiting_review"));
+  assert.equal(taskStatusLabel("changes_requested"), "待修改");
+  assert.equal(workspaceStatusLabel.running, "正在处理");
+  assert.equal(deviceExecutionLabels.running, "本机正在执行");
+  assert.equal(deviceExecutionLabels.finished, "本轮结束，待提交成果");
+  assert.equal(TeamWorkItem.shape.status.safeParse("future_state").success, true);
+  assert.equal(teamWorkLabel("future_state"), "future_state");
 });

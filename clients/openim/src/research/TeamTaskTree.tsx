@@ -47,7 +47,7 @@ import {
   type TeamNodeCreation,
 } from "./TeamTaskNodeEditor";
 import { usePersonalOperation } from "./usePersonalOperation";
-import { workspaceStatusLabel } from "./workspace-labels";
+import { teamTaskLabel } from "./workspace-labels";
 
 const kindIcons = {
   direction: NodeIndexOutlined,
@@ -59,14 +59,6 @@ const nodeKinds = Object.entries(teamNodeLabel).map(([key, label]) => ({
   key,
   label: `新建${label}`,
 }));
-
-const statusLabels: Record<string, string> = {
-  ready: "待开始",
-  in_review: "待验收",
-  changes_requested: "待修改",
-  draft: "草稿",
-  unavailable: "状态待读取",
-};
 
 function useTeamAvatars(actorId: string) {
   const contacts = useResearchStore((state) => state.contacts);
@@ -105,9 +97,9 @@ function taskMetadata({
 }) {
   const task = row?.task;
   const status = task ? teamTaskStatus(task) : draft ? "draft" : "unavailable";
-  const statusLabel = task?.allowedActions.includes("claim")
-    ? "待认领"
-    : statusLabels[status] || workspaceStatusLabel[status] || status;
+  const statusLabel = task
+    ? teamTaskLabel(teamTaskStatus(task), task.allowedActions.includes("claim"))
+    : draft ? "草稿" : "状态待读取";
   const memberId =
     row?.acceptedAssignment?.memberId ||
     row?.pendingInvitation?.memberId ||

@@ -1,10 +1,15 @@
 import { z } from 'zod'
-import { Id, Title, Text, Version, Instant, ErrorResponse, errorStatus, data } from './models.js'
+import { Id, Title, Text, Version, Instant, ErrorResponse, errorStatus, data, type TaskStatus } from './models.js'
 import { WorkTarget } from './work-context.js'
 
+export const WorkExecutionPhase = z.enum(['claimed','running','uncertain','finished','failed','stopped'])
+export type WorkExecutionPhase = z.infer<typeof WorkExecutionPhase>
+// The combined projection on TeamWorkItem remains an open string on the wire
+// for compatibility with servers that add states. These are today's known values.
+export type TeamWorkProjectedStatus = TaskStatus | WorkExecutionPhase | 'unavailable'
 export const WorkExecution = z.strictObject({
   id: Id, requestId: Id, deviceId: Id, actorId: Id,
-  phase: z.enum(['claimed','running','uncertain','finished','failed','stopped']),
+  phase: WorkExecutionPhase,
   startedAt: Instant, heartbeatAt: Instant, deadlineAt: Instant,
   rounds: z.number().int().nonnegative(), maxRounds: z.number().int().positive(),
 })

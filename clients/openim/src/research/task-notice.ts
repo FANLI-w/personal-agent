@@ -23,22 +23,7 @@ export function splitTaskResources(resources: ChatResource[]) {
   };
 }
 
-const statusLabels: Record<string, string> = {
-  proposed: "待确认安排",
-  ready: "准备开始",
-  awaiting_acceptance: "待承接",
-  in_progress: "进行中",
-  running: "正在处理",
-  blocked: "需要处理问题",
-  awaiting_review: "结果待确认",
-  completed: "已完成",
-  cancelled: "已结束",
-};
-
-/** Unknown statuses stay silent instead of showing a raw enum to the reader. */
-export function taskStatusLabel(status: string | undefined) {
-  return status ? statusLabels[status] || "" : "";
-}
+export { taskStatusLabel } from "./workspace-labels";
 
 const legacyInvitation = /邀请你承接任务「([^」]+)」/;
 

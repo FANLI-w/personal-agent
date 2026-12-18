@@ -11,7 +11,7 @@ import { usePersonalOperation } from './usePersonalOperation';
 import { useGroupChatRoster, groupContactDescription } from './GroupChatRoster';
 import { useChatTimeline } from './chat-timeline';
 
-export const workStatus:Record<string,string>={awaiting_acceptance:'待负责人承接',ready:'已承接，等待开始',in_progress:'任务进行中',in_review:'成果已提交，待验收',completed:'已验收',cancelled:'已取消',claimed:'设备已领取',running:'本机正在执行',uncertain:'连接中断，结果待核对',finished:'本轮结束，待提交成果',failed:'本轮失败',stopped:'本轮已停止',unavailable:'群成员或来源权限已变化'};
+import { teamWorkLabel } from "./workspace-labels";
 export const useTeamWorkDraft=create<{source?:{conversationId:string;messageId:string;generation:number};choose:(source:{conversationId:string;messageId:string;generation:number})=>void}>((set)=>({choose:source=>set({source})}));
 
 export function TeamWorkPanel({imID}:{imID?:string}){
@@ -51,7 +51,7 @@ export function TeamWorkPanel({imID}:{imID?:string}){
       {list.data?.data.length===0&&<p>还没有从本群消息安排的任务。</p>}
       {list.data?.data.map(item=><article key={item.id} style={{padding:'16px 0',borderBottom:'1px solid #eee'}}>
         <strong>{item.title}</strong><p>{item.agentName} · {item.ownerName}的助手</p>
-        <p><Tag>{workStatus[item.status]||item.status}</Tag><span>{item.deviceOnline?'负责人工作端在线':'负责人工作端离线或未打开'}</span></p>
+        <p><Tag>{teamWorkLabel(item.status)}</Tag><span>{item.deviceOnline?'负责人工作端在线':'负责人工作端离线或未打开'}</span></p>
         {item.execution&&<p>第 {item.execution.rounds} / {item.execution.maxRounds} 轮 · 每轮最多 3 分钟。运行结束后仍需核对、提交与验收。</p>}
         <div style={{display:'flex',gap:16}}>{item.canOpen&&<Link to={workbenchTaskPath(item.taskId,"research")}>打开任务</Link>}
         <Button size="small" onClick={()=>{useChatTimeline.setState({jump:{messageId:item.sourceMessageId}});setDrawer(false);}}>查看原消息</Button></div>

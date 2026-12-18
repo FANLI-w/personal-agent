@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import ts from "typescript";
+import * as workspaceLabels from "../src/research/workspace-labels.ts";
 import * as team from "../src/research/research-team.ts";
 async function loadTeamModule(name) {
   const source = await readFile(
@@ -60,7 +61,7 @@ test("team rows expand first and establish the exact controlled route before mou
     "./useResearchRead": { useResearchRead: (_read, key) => ({ data: key.startsWith("team-progress-members") ? { data: [] } : { data: [taskRow], summary: { total: 1, awaitingReview: 0, accepted: 0 } }, refresh: async () => {} }) },
     "./research-team": team,
     "./team-progress": teamProgress,
-    "./workspace-labels": { workspaceStatusLabel: { in_progress: "进行中" } },
+    "./workspace-labels": workspaceLabels,
     "./TaskWorkspace": { TaskWorkspace: "TaskWorkspace", TaskReadNotice: "TaskReadNotice", WorkspaceTaskDetail: "WorkspaceTaskDetail" },
     "./TaskWeekSchedule": { taskDate: () => "2026-11-26", taskDeadline: () => undefined },
   };
@@ -347,6 +348,7 @@ async function quickCreationFixture(deferred = false) {
       return { data: draft };
     } },
     "./research-team": team,
+    "./workspace-labels": workspaceLabels,
     "./store": { useResearchStore: select({ contacts: [] }) },
     "./team-task-tree": tree,
     "./usePersonalOperation": { usePersonalOperation: () => ({

@@ -35,6 +35,7 @@ export const Plan = PlanInput.extend({ conclusionRefs: z.array(ConclusionBinding
 // blocked is retained only for historical snapshots and older server responses.
 // New workflow writers do not generate it; migration031 restores current tasks.
 export const TaskStatus = z.enum(['unassigned', 'awaiting_acceptance', 'ready', 'in_progress', 'blocked', 'in_review', 'changes_requested', 'completed', 'cancelled'])
+export type TaskStatus = z.infer<typeof TaskStatus>
 export const taskColumns = { unassigned: 'unassigned', awaiting_acceptance: 'unassigned', ready: 'unassigned', in_progress: 'active', blocked: 'active', changes_requested: 'active', in_review: 'review', completed: 'completed', cancelled: null } as const satisfies Record<z.infer<typeof TaskStatus>, string | null>
 export const Action = z.enum(['confirm', 'invite', 'cancel_invitation', 'decide', 'claim', 'start', 'block', 'resume', 'submit', 'review', 'propose_change', 'withdraw', 'cancel', 'run', 'publish', 'disable', 'revoke_access', 'upload', 'acknowledge_impacts', 'retain_conclusion', 'share_feedback', 'decline_feedback'])
 export const Blocker = z.strictObject({ reason: Text, requestedMemberId: Id.nullable(), requestedAction: Text, resumeStatus: z.enum(['ready', 'in_progress', 'changes_requested', 'in_review']) })

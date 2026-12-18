@@ -3,7 +3,7 @@ import "./personal-task-list.scss";
 
 import { CalendarOutlined, CheckCircleOutlined, CheckOutlined, CommentOutlined, EditOutlined, LockOutlined, PaperClipOutlined, ProfileOutlined, RedoOutlined, StarOutlined, UserOutlined } from "@ant-design/icons";
 import { Alert, App, Button, Input, Select } from "antd";
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import type {
@@ -20,8 +20,8 @@ import { deliveryFilename, deliveryDisplaySummary, stagedDeliveryNames } from ".
 import { useWorkspaceConversation } from "./workspace-api";
 import { TaskDeliveryPanel } from "./TaskDeliveryPanel";
 import { TaskDeliveryDownload } from "./TaskDeliveryDownload";
-import { taskStateLabels } from "./task-planning";
-import { workspaceStatusLabel } from "./workspace-labels";
+import { taskWorkState } from "./task-work-state";
+import { Section, TaskBrief } from "./TaskWorkSections";
 import { TaskArchivePanel } from "./TaskArchivePanel";
 import { TaskExecutionStatus } from "./TaskExecutionStatus";
 import { TaskKnowledgePanel } from "./TaskKnowledgePanel";
@@ -39,96 +39,7 @@ const phases = {
   finished: "本轮已结束 · 待核对成果",
   interrupted: "执行中断 · 结果待核对",
   failed: "本轮未完成",
-};
-
-function Section({
-  title,
-  hint,
-  hintTitle,
-  open,
-  onToggle,
-  nodeRef,
-  children,
-}: {
-  title: string;
-  hint?: string;
-  hintTitle?: string;
-  open: boolean;
-  onToggle: () => void;
-  nodeRef?: RefObject<HTMLElement>;
-  children: ReactNode;
-}) {
-  return (
-    <section className="task-work-section" aria-label={title} ref={nodeRef}>
-      <button
-        type="button"
-        className="task-work-section-head"
-        aria-expanded={open}
-        onClick={onToggle}
-      >
-        <span className="task-work-section-title">{title}</span>
-        {hint && (
-          <span className="task-work-section-hint" title={hintTitle}>
-            {hint}
-          </span>
-        )}
-        <span className="task-work-section-toggle" aria-hidden="true">
-          {open ? "收起" : "展开"}
-        </span>
-      </button>
-      {open && <div className="task-work-section-body">{children}</div>}
-    </section>
-  );
-}
-
-/** Long prose hides the actual asks; split them into the few points people scan for. */
-function keyPoints(text: string) {
-  const points: string[] = [];
-  for (const raw of text.replace(/\r/g, "").split(/\n+|(?<=[。；;])/)) {
-    const line = raw
-      .replace(/^[\s\-*+·]+/, "")
-      .replace(/^\d+[.、)]\s*/, "")
-      .replace(/[。；;]$/, "")
-      .trim();
-    if (!line) continue;
-    // "做什么：先 A，再 B" reads better as two points than one long line.
-    const at = line.indexOf("：");
-    if (at >= 6 && line.length - at >= 8)
-      points.push(line.slice(0, at).trim(), line.slice(at + 1).trim());
-    else points.push(line);
-  }
-  return points;
-}
-
-const richText = /```|(^|\n)#{1,6}\s|(^|\n)\|/;
-
-function Points({ text, checklist }: { text: string; checklist?: boolean }) {
-  const points = keyPoints(text),
-    shown = points.slice(0, 5);
-  if (richText.test(text)) return <SafeMessageMarkdown text={text} />;
-  return (
-    <>
-      <ul className={checklist ? "is-checklist" : undefined}>
-        {shown.map((point, index) => (
-          <li key={index}>
-            {checklist && <span className="task-work-check" aria-hidden />}
-            {point}
-          </li>
-        ))}
-      </ul>
-      {points.length > shown.length && (
-        <details>
-          <summary>还有 {points.length - shown.length} 条</summary>
-          <ul>
-            {points.slice(5).map((point, index) => (
-              <li key={index}>{point}</li>
-            ))}
-          </ul>
-        </details>
-      )}
-    </>
-  );
-}
+} satisfies Record<DshTaskState["phase"], string>;
 
 /** A blank note box is one more thing to type; state the phase in one line. */
 function progressNote(state: DshTaskState) {
@@ -140,36 +51,6 @@ function progressNote(state: DshTaskState) {
     return "本轮执行中断，结果待核对；确认没有执行完再继续。";
   if (state.phase === "failed") return "本轮未完成，先核对文件与工具记录再继续。";
   return "";
-}
-
-/** The first thing anyone needs: what this task is for and what counts as done. */
-function TaskBrief({
-  goal,
-  acceptance,
-  accepted,
-}: {
-  goal: string;
-  acceptance: string;
-  accepted: boolean;
-}) {
-  return (
-    <section className="task-work-brief" aria-label="目标与验收">
-      {goal.trim() && (
-        <div className="task-work-goal">
-          <h3>目标</h3>
-          <Points text={goal} />
-        </div>
-      )}
-      {acceptance.trim() && (
-        <div className="task-work-acceptance">
-          <h3>
-            验收标准<span>逐条对照，全部满足才算完成</span>
-          </h3>
-          <Points text={acceptance} checklist={!accepted} />
-        </div>
-      )}
-    </section>
-  );
 }
 
 export function TaskWorkPage({
@@ -297,33 +178,10 @@ export function TaskWorkPage({
   const personalResult =
     kind === "personal" && task && "result" in task ? task.result : undefined;
   const deliveries = detail.data?.deliverables || [];
-  const hasServerDelivery = deliveries.length > 0 || Boolean(personalResult);
-  const latestDelivery = deliveries.reduce<(typeof deliveries)[number] | undefined>(
-    (latest, item) => (!latest || item.revision > latest.revision ? item : latest),
-    undefined,
-  );
-  const latestAccepted = deliveries
-    .filter((item) => item.review?.decision === "accepted")
-    .reduce<(typeof deliveries)[number] | undefined>(
-      (latest, item) => (!latest || item.revision > latest.revision ? item : latest),
-      undefined,
-    );
-  const completed = serviceStatus === "completed" || serviceStatus === "cancelled";
-  const awaitingReview = ["in_review", "awaiting_review"].includes(serviceStatus);
-  const statusLabel =
-    serviceStatus === "completed" &&
-    kind === "research" &&
-    latestDelivery?.review?.decision !== "accepted"
-      ? "已结束 · 验收记录待核对"
-      : kind === "personal"
-      ? serviceStatus === "cancelled"
-        ? workspaceStatusLabel.cancelled
-        : personalResult?.changesRequested
-        ? "待修改"
-        : personalResult?.accepted
-        ? "已验收"
-        : workspaceStatusLabel[serviceStatus] || serviceStatus
-      : taskStateLabels[serviceStatus] || serviceStatus;
+  const {
+    hasServerDelivery, latestDelivery, latestAccepted, completed, awaitingReview,
+    statusLabel, reviewMessageId, reviewDelivery, currentResult, returnedDelivery, returnedResult,
+  } = taskWorkState(kind, serviceStatus, deliveries, personalResult, actions);
   const canWork =
     kind === "research"
       ? actions.includes("submit")
@@ -555,14 +413,6 @@ export function TaskWorkPage({
       : directory
       ? "本机工作文件夹"
       : "本机文件夹与 DSH 会话";
-  const reviewMessageId =
-    actions.includes("review") && !personalResult?.changesRequested
-      ? personalResult?.messageId
-      : undefined;
-  const reviewDelivery =
-    awaitingReview && actions.includes("review") && !latestDelivery?.review
-      ? latestDelivery
-      : undefined;
   const submit = (selectedNames?: string[], summaryText?: string) =>
     command(async () => {
       const { isCurrent } = operation.capture();
@@ -725,10 +575,6 @@ export function TaskWorkPage({
       </section>
     );
   }
-  const currentResult = reviewDelivery || (reviewMessageId ? personalResult : undefined);
-  const returnedDelivery = serviceStatus === "changes_requested" &&
-    latestDelivery?.review?.decision === "changes_requested" ? latestDelivery : undefined;
-  const returnedResult = returnedDelivery || (personalResult?.changesRequested ? personalResult : undefined);
   const submittedBy = memberNames?.get(latestDelivery?.submittedBy || "");
   const feedbackBy = returnedDelivery?.review
     ? memberNames?.get(returnedDelivery.review.reviewerId)
