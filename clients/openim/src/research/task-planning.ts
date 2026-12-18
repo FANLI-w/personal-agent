@@ -60,17 +60,6 @@ export function planDate(value: PlanStep["schedule"]["hardDeadline"]): string {
         day: "2-digit",
       }).format(new Date(value.value.at));
 }
-export const taskStateLabels: Record<string, string> = {
-  unassigned: "待分工",
-  awaiting_acceptance: "等待成员接受",
-  ready: "可以开始",
-  in_progress: "进行中",
-  blocked: "遇到阻碍",
-  in_review: "待验收",
-  changes_requested: "待修订",
-  completed: "已验收",
-  cancelled: "已取消",
-};
 export const requestStateLabels: Record<string, string> = {
   queued: "等待生成",
   running: "正在规划",

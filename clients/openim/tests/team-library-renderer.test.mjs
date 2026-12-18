@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import ts from "typescript";
+import * as libraryNavigation from "../src/research/team-library-navigation.ts";
+import * as libraryLabels from "../src/research/team-library-labels.ts";
 
 const source = await readFile(
   new URL("../src/research/TeamLibraryWorkspace.tsx", import.meta.url),
@@ -195,6 +197,9 @@ function fixture(initial = snapshot()) {
     "./assistant-task-paper": papersModule.exports,
     "./AssistantTaskPaperAction": { AssistantTaskPaperAction: "AssistantTaskPaperAction" },
     "./team-library.scss": {},
+    "./team-library-navigation": libraryNavigation,
+    "./team-library-labels": libraryLabels,
+    "./TeamLibraryEditors": { EntryEditor: "EntryEditor", ProjectEditor: "ProjectEditor" },
   };
   const module = { exports: {} };
   vm.runInNewContext(code, {

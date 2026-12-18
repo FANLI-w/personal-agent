@@ -2,15 +2,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
+import * as workspaceLabels from "../src/research/workspace-labels.ts";
+
 const read = (file) => readFile(new URL(file, import.meta.url), "utf8");
 
 test("the task page leads with goal and acceptance, not a next-step banner", async () => {
   const page = await read("../src/research/TaskWorkPage.tsx");
   assert.doesNotMatch(page, /task-work-next/);
   assert.doesNotMatch(page, />\s*下一步\s*</);
-  assert.match(page, /验收标准/);
-  assert.match(page, /逐条对照，全部满足才算完成/);
-  assert.match(page, /checklist/);
+  assert.match(page, /TaskBrief/);
+  const sections = await read("../src/research/TaskWorkSections.tsx");
+  assert.match(sections, /逐条对照，全部满足才算完成/);
+  assert.match(sections, /checklist/);
   // Only a real blocker keeps an action row, and it is not called a next step.
   assert.match(page, /className="task-work-start"/);
   assert.match(page, /开始这一步/);
@@ -66,6 +69,18 @@ test("rules are summarised instead of asking for more input", async () => {
   assert.doesNotMatch(panel, /管理我的记忆/);
 });
 
+async function loadTaskWorkDependencies(ts, vm, dependencies) {
+  dependencies["./SafeMessageMarkdown"] = { default: "Markdown" };
+  for (const [name, file] of [["./task-work-state", "task-work-state.ts"], ["./TaskWorkSections", "TaskWorkSections.tsx"]]) {
+    const module = { exports: {} };
+    const source = await read("../src/research/" + file);
+    vm.runInNewContext(ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText, { module, exports: module.exports, require: name => dependencies[name] });
+    dependencies[name] = module.exports;
+  }
+}
+
 // Execute the actual work page against returned service snapshots. Transport and
 // the React host are controlled; no account data or desktop IPC is touched.
 async function workPageHost({ kind = "research", status = "completed", deliveries = [], result, localState, allowedActions = [], bridge, materialsOpen = false, cancellation, conversationId, sourceConversationId, onOpenConversation, todo = false, todoSourceDetails, dueDate, notes } = {}) {
@@ -101,9 +116,9 @@ async function workPageHost({ kind = "research", status = "completed", deliverie
     "./useResearchRead": { useResearchRead: (_read, key, enabled) => ({ data: key.startsWith("work-page:") ? { task, artifacts: [], deliverables: deliveries } : key.startsWith("todo-source:") && enabled && todoSourceDetails ? { data: todoSourceDetails } : undefined, refresh: async () => cancellation?.refresh?.(), invalidate: () => cancellation?.invalidate?.() }) },
     "./usePersonalOperation": { usePersonalOperation: () => ({ scope: "synthetic", capture: () => ({ isCurrent: () => cancellation?.isCurrent?.() ?? true }) }) },
     "./task-dsh-events": { taskEventRows: () => [] },
-    "./task-planning": { taskStateLabels: { completed: "已验收" } },
-    "./workspace-labels": { workspaceStatusLabel: { completed: "已完成", cancelled: "已取消" } },
+    "./workspace-labels": workspaceLabels,
   };
+  await loadTaskWorkDependencies(ts, vm, dependencies);
   const module = { exports: {} };
   const context = { module, exports: module.exports, Error, window: { electronAPI: { localDsh: bridge } }, require: name => dependencies[name] || new Proxy({}, { get: (_, key) => String(key) }) };
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, context);
@@ -384,10 +399,10 @@ async function statusHost(readStatus) {
     "./usePersonalOperation": { usePersonalOperation: () => ({ scope: "synthetic", capture: () => ({ isCurrent: () => true }) }) },
     "./useResearchRead": { useResearchRead: (_read, key) => ({ data: key.startsWith("work-page:") ? { task: { id: "synthetic_task", title: "Synthetic task", status: "completed", allowedActions: [] }, artifacts: [], deliverables: [] } : undefined, refresh: async () => {} }) },
     "./task-dsh-events": { taskEventRows: () => [] },
-    "./task-planning": { taskStateLabels: {} },
-    "./workspace-labels": { workspaceStatusLabel: {} },
+    "./workspace-labels": workspaceLabels,
     "./task-status-read": statusModule.exports,
   };
+  await loadTaskWorkDependencies(ts, vm, dependencies);
   const module = { exports: {} };
   vm.runInNewContext(compile(await read("../src/research/TaskWorkPage.tsx")), {
     module, exports: module.exports,

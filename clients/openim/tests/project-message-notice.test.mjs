@@ -14,7 +14,7 @@ async function load(file,imports={},window={}){
  return module.exports;
 }
 const {createProjectNoticeReader,isProjectNoticeCandidate}=await load('../src/research/project-message-notice.ts');
-const taskNotice=await load('../src/research/task-notice.ts');
+const taskNotice=await load('../src/research/task-notice.ts',{'./workspace-labels':await load('../src/research/workspace-labels.ts')});
 const agentProgressState=await load('../src/research/agent-progress-state.ts');
 const workbenchJobStatus=await load('../src/research/workbench-job-status.ts');
 const {agentFileReadCoverage}=await load('../src/research/AgentFileReadSummary.tsx',{'react/jsx-runtime':{}});
